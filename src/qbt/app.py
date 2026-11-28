@@ -6,6 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import __version__
+
 from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
@@ -312,7 +314,7 @@ class MainWindow(QMainWindow):
             except ValueError as exc:
                 self._config_load_error = str(exc)
                 self._app_config = AppConfig()
-        self.setWindowTitle("Gestor qBittorrent — revisión local y consulta remota")
+        self.setWindowTitle(f"Gestor qBittorrent — revisión local y consulta remota (v{__version__})")
         self.setWindowIcon(_load_app_icon())
         self.resize(1000, 780)
         self.busy = False
