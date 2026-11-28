@@ -38,8 +38,9 @@ Para los directorios de Windows, copie la ruta completa de una carpeta existente
 desde el Explorador (Ctrl+L), sin comillas; por ejemplo,
 `C:\Users\Ana\Downloads`, si esa es su ubicación real. El nombre visible «Descargas»
 no permite deducir la ruta; `C:\Descargas` solo sirve si existe esa carpeta.
-Aún no hay importación de la raíz del servidor; los directorios y los destinos
-se asocian al servidor donde se definieron y no se mezclan entre instalaciones.
+Se puede examinar la raíz del servidor con «Examinar…» para elegir una carpeta
+sin teclear la ruta; los directorios y los destinos se asocian al servidor donde
+se definieron y no se mezclan entre instalaciones.
 
 ## Interfaz
 
@@ -72,8 +73,10 @@ a la cabecera de conexión; Revisión local conserva su estilo.
   pulsar el botón manualmente).
 - **Pestaña «Archivos descargados»:** botón «Configurar directorios», que abre
   un diálogo para definir y ajustar todas las rutas de descarga y su tipo
-  (Película, Serie, Libro, Otros o «Sin determinar» como comodín). La lista está
-  vacía en instalaciones nuevas; no se crean carpetas automáticamente. Botón
+  (Película, Serie, Libro, Otros o «Sin determinar» como comodín). Cada fila
+  incluye «Examinar…», que abre un navegador de carpetas del servidor para
+  elegir la ruta sin teclearla. La lista está vacía en instalaciones nuevas;
+  no se crean carpetas automáticamente. Botón
   «Consultar directorios», que consulta **todos** los directorios configurados
   de una vez; cada uno se muestra en su propia pestaña interna con la tabla de
   archivos y carpetas del nivel inmediato. La lectura **no es recursiva**: solo
@@ -155,7 +158,9 @@ los destinos de las filas revisadas.
   un destino elegido a mano no se sobrescribe.
 - **Destinos por usuario:** cada fila permite seleccionar o escribir su destino
   absoluto; también ofrece los directorios configurados de su tipo y los
-  destinos ya guardados del mismo tipo. Películas y libros proponen su
+  destinos ya guardados del mismo tipo. El botón «Examinar destino…» abre el
+  navegador de carpetas del servidor para elegir el destino de la fila
+  seleccionada. Películas y libros proponen su
   directorio, sin crear carpetas por título o autor. Cuando un tipo tiene
   varias alternativas conocidas, no se elige una automáticamente; la excepción
   es que el título ya exista en un destino guardado o, para series, como carpeta
@@ -242,6 +247,13 @@ caduca según sus propios ajustes; no se comparte con el navegador.
   `withMetadata=true` y **solo lista el nivel inmediato**, tal como define la
   API oficial (`src/webui/api/appcontroller.cpp`); no se inventan campos ni
   recursividad.
+- **Examinar carpetas:** el navegador recorre un nivel por consulta con
+  `mode=dirs` (solo carpetas) y depende de los permisos del proceso que ejecuta
+  qBittorrent, no de la sesión de la WebUI. Una carpeta que ese proceso no
+  puede leer se muestra como vacía —la API no informa de permisos—, de modo que
+  «vacía» y «sin permiso de lectura» no se distinguen y así se avisa en el
+  diálogo. En Windows, para una unidad distinta de `C:` escriba su raíz
+  (p. ej. `D:\`) y pulse «Ir».
 - Las respuestas vacías, el JSON malformado, las listas con forma incorrecta y
   los textos de versión no válidos se tratan como error, nunca como éxito. Una
   lista JSON vacía sí es un resultado válido (servidor accesible sin torrents o

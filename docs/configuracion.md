@@ -185,6 +185,20 @@ URL con la que se definieron: al cambiar de servidor solo se ofrecen y consultan
 los del servidor activo. Los destinos guardados con una versión anterior quedan
 «sin servidor» y no se ofrecen automáticamente hasta volver a elegirlos.
 
+## Examinar carpetas del servidor
+
+En **Configurar directorios**, el botón «Examinar…» de cada fila, y en la
+revisión local el botón «Examinar destino…», abren un navegador que recorre las
+carpetas del servidor un nivel por consulta, empezando por la ruta actual o por
+la raíz (`/`). Haga doble clic en una carpeta para entrar, «Subir» para volver
+al nivel anterior y «Seleccionar esta carpeta» para usar la carpeta mostrada.
+
+La lectura depende de los permisos del proceso que ejecuta qBittorrent, no de la
+sesión de la WebUI. Una carpeta que ese proceso no puede leer se muestra como
+vacía: la API no informa de permisos, así que no se distingue de una carpeta
+realmente vacía, y el diálogo lo avisa. En Windows, para una unidad distinta de
+`C:` escriba su raíz (por ejemplo `D:\`) en el campo y pulse «Ir».
+
 ## Qué se conserva y cómo actualizar
 
 Se mantienen tres archivos separados del perfil del usuario:
@@ -235,8 +249,8 @@ a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
   la petición. Cerrar la ventana también espera sin destruir el trabajador.
 
 En esta fase los lotes de consultas aún usan progreso modal y un aviso agregado
-al terminar. El progreso no modal, el almacén seguro opcional de credenciales y
-la importación de la carpeta del servidor son fases posteriores, no funciones ya
-entregadas. El aislamiento de destinos por servidor sí está implementado.
+al terminar. El progreso no modal y el almacén seguro opcional de credenciales
+son fases posteriores, no funciones ya entregadas. El aislamiento de destinos por
+servidor y la importación de la carpeta del servidor sí están implementados.
 
 [Volver al README](../README.md)

@@ -136,6 +136,21 @@ class QBittorrentClient:
                 "no se sigue para no exponer credenciales",
                 status_code=code,
             ) from None
+        if endpoint == "app/getDirectoryContent":
+            # Para directorios, 400 y 404 tienen un significado concreto que el
+            # usuario puede corregir (ruta mal escrita o inexistente), distinto
+            # del mensaje genérico de transporte.
+            if code == 400:
+                raise QBittorrentError(
+                    f"Ruta no válida para {endpoint}: debe ser una ruta absoluta "
+                    "no vacía (HTTP 400)",
+                    status_code=code,
+                ) from None
+            if code == 404:
+                raise QBittorrentError(
+                    f"La ruta no existe en el servidor (HTTP 404) para {endpoint}",
+                    status_code=code,
+                ) from None
         raise QBittorrentError(
             f"qBittorrent devolvió HTTP {code} para {endpoint}", status_code=code
         ) from None
@@ -294,10 +309,17 @@ class QBittorrentClient:
                 raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: destino no válido")
         return entries
 
-    def directory_content(self, path: str, with_metadata: bool = True) -> list[dict]:
-        """Lista solo el nivel inmediato; la API no es recursiva."""
+    def directory_content(self, path: str, with_metadata: bool = True, mode: str = "all") -> list[dict]:
+        """Lista solo el nivel inmediato; la API no es recursiva.
+
+        ``mode`` filtra por tipo de entrada (``dirs``, ``files`` o ``all``).
+        El servidor asume ``all`` cuando el parámetro se omite, así que ``all``
+        no se envía para conservar la URL de las consultas existentes.
+        """
         endpoint = "app/getDirectoryContent"
         params = {"dirPath": path, "withMetadata": str(with_metadata).lower()}
+        if mode != "all":
+            params["mode"] = mode
         entries = self._json_list(endpoint, params)
         if with_metadata:
             for entry in entries:

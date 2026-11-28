@@ -36,6 +36,7 @@ from .config import (
     save as save_config,
 )
 from .connection_dialog import ConnectionDialog, URL_PLACEHOLDER
+from .directory_browser import DirectoryBrowserDialog
 from .directory_dialog import DirectoryConfigDialog
 from .local_review import LocalReviewPanel
 from .qbittorrent import QBittorrentClient, QBittorrentError
@@ -335,7 +336,10 @@ class MainWindow(QMainWindow):
         central = QWidget()
         root = QVBoxLayout(central)
 
-        local_group = LocalReviewPanel(self._settings, self._directories, self._dir_cache, catalog_path, self._current_server)
+        local_group = LocalReviewPanel(
+            self._settings, self._directories, self._dir_cache, catalog_path,
+            self._current_server, browser_opener=self._open_directory_browser,
+        )
         self.local_group = local_group
         self.local_status_label = local_group.status_label
         self.local_table = local_group.table
@@ -597,7 +601,7 @@ class MainWindow(QMainWindow):
         server = self._current_server()
         current = [directory for directory in self._app_config.directories
                    if directory.server == server]
-        dialog = DirectoryConfigDialog(current, self)
+        dialog = DirectoryConfigDialog(current, self, browser_opener=self._open_directory_browser)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         # La lista devuelta se asocia al servidor activo; la de otros servidores
@@ -612,6 +616,27 @@ class MainWindow(QMainWindow):
         self._rebuild_directory_tabs()
         self._restore_column_widths()
         self.local_group._render()
+
+    def _open_directory_browser(self, initial_path: str = "") -> str | None:
+        """Abre el navegador de carpetas del servidor activo y devuelve la ruta elegida."""
+        if self.busy or self._closing:
+            return None
+        server = self._current_server()
+        if not server:
+            QMessageBox.information(
+                self,
+                "Sin conexión",
+                "Configure una conexión a qBittorrent para examinar las carpetas del servidor.",
+            )
+            return None
+        client = self._client_for_url(server)
+        dialog = DirectoryBrowserDialog(client, self, initial_path=initial_path)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            chosen = dialog.selected_path()
+        else:
+            chosen = None
+        dialog.deleteLater()
+        return chosen
 
     def add_files(self) -> None:
         self.local_group.choose_files()

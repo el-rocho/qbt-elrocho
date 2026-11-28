@@ -218,6 +218,34 @@ class QBittorrentClientTests(unittest.TestCase):
         with self.assertRaises(QBittorrentError):
             QBittorrentClient(self.base_url).version()
 
+    def test_directory_content_omits_mode_parameter_by_default(self):
+        self.route(
+            "/api/v2/app/getDirectoryContent?dirPath=%2Fmnt%2Fdescargas&withMetadata=true",
+            json.dumps([{"name": "a", "type": "dir"}]),
+        )
+        QBittorrentClient(self.base_url).directory_content("/mnt/descargas")
+        query = parse_qs(urlsplit(self.server.requests[-1]["path"]).query)
+        self.assertNotIn("mode", query)
+
+    def test_directory_content_dirs_mode_is_sent(self):
+        self.route(
+            "/api/v2/app/getDirectoryContent?dirPath=%2F&withMetadata=true&mode=dirs",
+            json.dumps([{"name": "home", "type": "dir"}]),
+        )
+        entries = QBittorrentClient(self.base_url).directory_content("/", mode="dirs")
+        self.assertEqual([entry["name"] for entry in entries], ["home"])
+        query = parse_qs(urlsplit(self.server.requests[-1]["path"]).query)
+        self.assertEqual(query["mode"], ["dirs"])
+
+    def test_directory_content_404_reports_nonexistent_path(self):
+        self.route(
+            "/api/v2/app/getDirectoryContent?dirPath=%2Fnope&withMetadata=true",
+            b"", status=404,
+        )
+        with self.assertRaises(QBittorrentError) as caught:
+            QBittorrentClient(self.base_url).directory_content("/nope")
+        self.assertIn("no existe", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

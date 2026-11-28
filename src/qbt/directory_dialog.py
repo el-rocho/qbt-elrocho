@@ -24,11 +24,13 @@ from .style import TABLE_SELECTION_QSS
 class DirectoryConfigDialog(QDialog):
     """Edita la lista de directorios (ruta absoluta + tipo) con validación al aceptar."""
 
-    def __init__(self, directories, parent: QWidget | None = None) -> None:
+    def __init__(self, directories, parent: QWidget | None = None, browser_opener=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Configurar directorios de descarga")
-        self.resize(700, 420)
+        self.resize(820, 420)
         self._result: list[DirectoryConfig] | None = None
+        self._browser_opener = browser_opener
+        has_browse = browser_opener is not None
 
         layout = QVBoxLayout(self)
 
@@ -39,12 +41,16 @@ class DirectoryConfigDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Ruta", "Tipo"])
+        self.table = QTableWidget(0, 3 if has_browse else 2)
+        self.table.setHorizontalHeaderLabels(
+            ["Ruta", "Tipo"] + (["Examinar"] if has_browse else [])
+        )
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.setColumnWidth(0, 480)
         self.table.setColumnWidth(1, 140)
+        if has_browse:
+            self.table.setColumnWidth(2, 110)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setStyleSheet(TABLE_SELECTION_QSS)
         self.table.setEditTriggers(
@@ -79,11 +85,23 @@ class DirectoryConfigDialog(QDialog):
     def _append_row(self, path: str, kind: str) -> None:
         row = self.table.rowCount()
         self.table.insertRow(row)
-        self.table.setItem(row, 0, QTableWidgetItem(path))
+        item = QTableWidgetItem(path)
+        self.table.setItem(row, 0, item)
         combo = QComboBox()
         combo.addItems(DIRECTORY_KINDS)
         combo.setCurrentText(kind if kind in DIRECTORY_KINDS else DIRECTORY_KINDS[0])
         self.table.setCellWidget(row, 1, combo)
+        if self._browser_opener is not None:
+            browse = QPushButton("Examinar…")
+            browse.clicked.connect(lambda _checked=False, it=item: self._browse(it))
+            self.table.setCellWidget(row, 2, browse)
+
+    def _browse(self, item) -> None:
+        if self._browser_opener is None:
+            return
+        chosen = self._browser_opener(item.text().strip())
+        if chosen:
+            item.setText(chosen)
 
     def _add_row(self) -> None:
         self._append_row("", DIRECTORY_KINDS[0])

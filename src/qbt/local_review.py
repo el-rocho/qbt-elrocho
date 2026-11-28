@@ -26,11 +26,12 @@ def _valid_destination(value: str) -> bool:
 
 
 class LocalReviewPanel(QGroupBox):
-    def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None) -> None:
+    def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None, browser_opener=None) -> None:
         super().__init__("Revisión local — catálogo y destinos (sin envío)")
         self._directories = directories
         self._dir_cache = dir_cache
         self._server = server if server is not None else (lambda: "")
+        self._browser_opener = browser_opener
         self._rendering = False
         self._last_save_error: str | None = None
         self._records: list[LocalRecord] = []
@@ -43,9 +44,14 @@ class LocalReviewPanel(QGroupBox):
         self.remove_button.clicked.connect(self.remove_selected)
         self.clear_button = QPushButton("Limpiar todo")
         self.clear_button.clicked.connect(self.clear_all)
+        self.browse_button = None
         button_row = QHBoxLayout()
         for button in (self.add_button, self.remove_button, self.clear_button):
             button_row.addWidget(button)
+        if self._browser_opener is not None:
+            self.browse_button = QPushButton("Examinar destino…")
+            self.browse_button.clicked.connect(self._browse_destination)
+            button_row.addWidget(self.browse_button)
         button_row.addStretch(1)
         layout.addLayout(button_row)
         self.status_label = QLabel()
@@ -156,6 +162,19 @@ class LocalReviewPanel(QGroupBox):
             kind, title, self._directories(), self._records, self._dir_cache(), season,
             self._server(),
         )
+
+    def _browse_destination(self) -> None:
+        """Elige el destino de la fila seleccionada examinando las carpetas del servidor."""
+        if self._browser_opener is None:
+            return
+        sources = self._selected_sources()
+        if len(sources) != 1:
+            self._error("Seleccione una fila para elegir su destino.")
+            return
+        record = next(record for record in self._records if record.source == sources[0])
+        chosen = self._browser_opener(record.destination or "")
+        if chosen:
+            self._change(record.source, destination=chosen)
 
     def import_files(self, files: list[str]) -> None:
         if self._catalog is None:
