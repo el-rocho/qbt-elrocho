@@ -189,7 +189,8 @@ los del servidor activo. Los destinos guardados con una versión anterior quedan
 
 En **Configurar directorios**, doble clic sobre una fila abre el navegador para
 esa ruta y **«Añadir»** lo abre directamente para una ruta nueva. En la revisión
-local, doble clic sobre una fila abre el navegador para elegir su destino. El
+local, doble clic sobre una fila abre el navegador para elegir su destino, salvo
+sobre Título y Temporada, que se editan con doble clic. El
 navegador recorre las carpetas del servidor un nivel por consulta, empezando por
 la ruta actual o por la raíz (`/`). Haga doble clic en una carpeta para entrar,
 «Subir» para volver al nivel anterior y «Seleccionar esta carpeta» para usar la

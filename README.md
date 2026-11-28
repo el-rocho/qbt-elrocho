@@ -160,8 +160,8 @@ los destinos de las filas revisadas.
 - **Destinos por usuario:** cada fila permite seleccionar o escribir su destino
   absoluto; también ofrece los directorios configurados de su tipo y los
   destinos ya guardados del mismo tipo. Doble clic sobre una fila abre el
-  navegador de carpetas del servidor para elegir su destino. Películas y libros
-  proponen su
+  navegador de carpetas del servidor para elegir su destino (Título y Temporada
+  siguen editándose con doble clic). Películas y libros proponen su
   directorio, sin crear carpetas por título o autor. Cuando un tipo tiene
   varias alternativas conocidas, no se elige una automáticamente; la excepción
   es que el título ya exista en un destino guardado o, para series, como carpeta

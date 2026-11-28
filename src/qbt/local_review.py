@@ -61,7 +61,9 @@ class LocalReviewPanel(QGroupBox):
         # detalle completo sigue disponible en el tooltip.
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.itemChanged.connect(self._item_changed)
@@ -159,8 +161,11 @@ class LocalReviewPanel(QGroupBox):
             self._server(),
         )
 
-    def _on_row_double_clicked(self, row: int, _column: int) -> None:
-        """Doble clic sobre una fila: elige su destino examinando el servidor."""
+    def _on_row_double_clicked(self, row: int, column: int) -> None:
+        """Doble clic sobre una fila: Título/Temporada editan; el resto examina el destino."""
+        # Título (2) y Temporada (3) conservan la edición con doble clic.
+        if column in (2, 3):
+            return
         if self._browser_opener is None:
             return
         records = self._visible_records()
