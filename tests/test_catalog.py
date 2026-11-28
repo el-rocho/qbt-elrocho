@@ -140,7 +140,7 @@ class CatalogFileTests(CatalogTempDir):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             columns = [row[1] for row in conn.execute("PRAGMA table_info(records)")]
 
-        self.assertEqual(version, 2)
+        self.assertEqual(version, 3)
         self.assertEqual(
             columns,
             [
@@ -159,7 +159,7 @@ class CatalogFileTests(CatalogTempDir):
             ],
         )
 
-    def test_v1_catalog_is_migrated_preserving_records_with_empty_server(self):
+    def test_v1_catalog_is_migrated_and_serverless_records_removed(self):
         path = self.dir / "v1.sqlite3"
         with closing(sqlite3.connect(path)) as conn, conn:
             conn.execute(
@@ -181,13 +181,48 @@ class CatalogFileTests(CatalogTempDir):
 
         catalog = Catalog(path)
         self.addCleanup(catalog.close)
-        records = catalog.list_records()
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0].server, "")
-        self.assertEqual(records[0].destination, "/destino")
+        # Los registros anteriores a la asociación por servidor quedan «sin
+        # servidor» y se eliminan en la migración (decisión del usuario).
+        self.assertEqual(catalog.list_records(), [])
 
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+
+    def test_v2_catalog_migration_deletes_only_serverless_records(self):
+        path = self.dir / "v2.sqlite3"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE records ("
+                " source TEXT PRIMARY KEY, info_hash_v1 TEXT, info_hash_v2 TEXT,"
+                " kind TEXT NOT NULL, title TEXT NOT NULL, season INTEGER,"
+                " quality TEXT, confidence TEXT NOT NULL, destination TEXT NOT NULL,"
+                " included INTEGER NOT NULL CHECK (included IN (0, 1)),"
+                " error TEXT NOT NULL DEFAULT '', server TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute("PRAGMA user_version=2")
+            conn.execute(
+                "INSERT INTO records (source, info_hash_v1, kind, title, season,"
+                " quality, confidence, destination, included, server)"
+                " VALUES ('legacy.torrent', ?, 'Serie', 'Legacy', 1, '1080p',"
+                " 'alta', '/destino', 1, '')",
+                ("a" * 40,),
+            )
+            conn.execute(
+                "INSERT INTO records (source, info_hash_v1, kind, title, season,"
+                " quality, confidence, destination, included, server)"
+                " VALUES ('remoto.torrent', ?, 'Serie', 'Remoto', 1, '1080p',"
+                " 'alta', '/destino', 1, 'http://servidor')",
+                ("b" * 40,),
+            )
+
+        catalog = Catalog(path)
+        self.addCleanup(catalog.close)
+        records = catalog.list_records()
+        # Solo se elimina el registro «sin servidor»; el asociado se conserva.
+        self.assertEqual([item.source for item in records], ["remoto.torrent"])
+
+        with closing(sqlite3.connect(path)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
 
     def test_rejects_unknown_schema_version_without_rewriting(self):
         path = self.dir / "ajeno.sqlite3"

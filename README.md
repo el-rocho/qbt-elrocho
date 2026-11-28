@@ -175,9 +175,11 @@ los destinos de las filas revisadas.
   guardado se asocia a la URL del servidor con la que se definió; al cambiar de
   instalación solo se ofrecen y consultan los del servidor activo. Cada revisión
   del catálogo también se asocia al servidor con el que se añadió, y la sección
-  Revisión local solo muestra las del servidor activo. Los destinos
-  guardados con una versión anterior quedan «sin servidor» y no se ofrecen
-  automáticamente hasta volver a elegirlos. La aplicación no añade subcarpetas
+  Revisión local solo muestra las del servidor activo. Las revisiones y
+  destinos guardados con una versión anterior quedaban «sin servidor»; al abrir
+  esta versión se eliminan del catálogo local (los archivos `.torrent` del disco
+  no se tocan), porque no pueden atribuirse con seguridad a un servidor. La
+  aplicación no añade subcarpetas
   de serie/temporada: la estructura del torrent y la configuración del servidor
   siguen mandando.
 - **Identidad exacta:** calcula el infohash sobre los bytes originales del

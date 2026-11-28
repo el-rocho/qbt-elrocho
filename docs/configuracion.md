@@ -182,8 +182,9 @@ Sin directorios configurados puede consultar torrents y revisar archivos. Los
 destinos del catálogo anterior siguen siendo candidatos; eliminar una raíz no
 borra los destinos de las filas. Cada directorio y cada destino se asocian a la
 URL con la que se definieron: al cambiar de servidor solo se ofrecen y consultan
-los del servidor activo. Los destinos guardados con una versión anterior quedan
-«sin servidor» y no se ofrecen automáticamente hasta volver a elegirlos.
+los del servidor activo. Las revisiones y destinos guardados con una versión
+anterior quedaban «sin servidor»; al abrir esta versión se eliminan del catálogo
+local (los archivos `.torrent` del disco no se tocan).
 
 ## Examinar carpetas del servidor
 

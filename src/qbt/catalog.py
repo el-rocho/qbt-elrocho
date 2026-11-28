@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE records (
@@ -146,7 +146,7 @@ class Catalog:
             version = self._conn.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
                 return
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise CatalogError(
                     f"Versión de esquema desconocida: {version} "
                     f"(se esperaba {SCHEMA_VERSION}); no se modifica el catálogo"
@@ -154,13 +154,19 @@ class Catalog:
             with self._conn:
                 if version == 0:
                     self._conn.execute(_SCHEMA)
-                else:
-                    # v1 → v2: se añade la asociación al servidor; los destinos
-                    # anteriores quedan «sin servidor» (cadena vacía) y no se
-                    # ofrecen automáticamente hasta volver a elegirlos.
+                elif version == 1:
+                    # v1 → v2: se añade la asociación al servidor; los registros
+                    # anteriores quedan «sin servidor» (cadena vacía).
                     self._conn.execute(
                         "ALTER TABLE records ADD COLUMN server TEXT NOT NULL DEFAULT ''"
                     )
+                # v1 y v2 pueden conservar registros «sin servidor» heredados de
+                # antes de la asociación por servidor (27-11-2026). Se eliminan:
+                # no hay forma de atribuirlos con seguridad a un servidor y, en
+                # modo sin conexión, seguían apareciendo y generaban avisos de
+                # «título parecido» entre ellos. Decisión del usuario.
+                if version in (1, 2):
+                    self._conn.execute("DELETE FROM records WHERE server = ''")
                 self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         except CatalogError:
             self._discard()
