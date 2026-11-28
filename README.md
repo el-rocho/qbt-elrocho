@@ -38,9 +38,10 @@ Para los directorios de Windows, copie la ruta completa de una carpeta existente
 desde el Explorador (Ctrl+L), sin comillas; por ejemplo,
 `C:\Users\Ana\Downloads`, si esa es su ubicación real. El nombre visible «Descargas»
 no permite deducir la ruta; `C:\Descargas` solo sirve si existe esa carpeta.
-Se puede examinar la raíz del servidor con «Examinar…» para elegir una carpeta
-sin teclear la ruta; los directorios y los destinos se asocian al servidor donde
-se definieron y no se mezclan entre instalaciones.
+Se puede examinar la raíz del servidor para elegir una carpeta sin teclear la
+ruta (doble clic sobre una fila o «Añadir» en «Configurar directorios», y doble
+clic sobre una fila en la revisión local); los directorios y los destinos se
+asocian al servidor donde se definieron y no se mezclan entre instalaciones.
 
 ## Interfaz
 
@@ -73,10 +74,10 @@ a la cabecera de conexión; Revisión local conserva su estilo.
   pulsar el botón manualmente).
 - **Pestaña «Archivos descargados»:** botón «Configurar directorios», que abre
   un diálogo para definir y ajustar todas las rutas de descarga y su tipo
-  (Película, Serie, Libro, Otros o «Sin determinar» como comodín). Cada fila
-  incluye «Examinar…», que abre un navegador de carpetas del servidor para
-  elegir la ruta sin teclearla. La lista está vacía en instalaciones nuevas;
-  no se crean carpetas automáticamente. Botón
+  (Película, Serie, Libro, Otros o «Sin determinar» como comodín). Doble clic
+  sobre una fila abre un navegador de carpetas del servidor para elegir la ruta
+  sin teclearla, y «Añadir» lo abre directamente para una ruta nueva. La lista
+  está vacía en instalaciones nuevas; no se crean carpetas automáticamente. Botón
   «Consultar directorios», que consulta **todos** los directorios configurados
   de una vez; cada uno se muestra en su propia pestaña interna con la tabla de
   archivos y carpetas del nivel inmediato. La lectura **no es recursiva**: solo
@@ -158,9 +159,9 @@ los destinos de las filas revisadas.
   un destino elegido a mano no se sobrescribe.
 - **Destinos por usuario:** cada fila permite seleccionar o escribir su destino
   absoluto; también ofrece los directorios configurados de su tipo y los
-  destinos ya guardados del mismo tipo. El botón «Examinar destino…» abre el
-  navegador de carpetas del servidor para elegir el destino de la fila
-  seleccionada. Películas y libros proponen su
+  destinos ya guardados del mismo tipo. Doble clic sobre una fila abre el
+  navegador de carpetas del servidor para elegir su destino. Películas y libros
+  proponen su
   directorio, sin crear carpetas por título o autor. Cuando un tipo tiene
   varias alternativas conocidas, no se elige una automáticamente; la excepción
   es que el título ya exista en un destino guardado o, para series, como carpeta

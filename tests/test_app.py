@@ -624,6 +624,32 @@ class MainWindowTests(unittest.TestCase):
         self.assertIsNone(dialog.directories())
         self.assertEqual(warning.call_count, 1)
 
+    def test_directory_dialog_add_row_opens_browser_and_inserts_chosen_path(self):
+        from qbt.directory_dialog import DirectoryConfigDialog
+        dialog = DirectoryConfigDialog([], self.window, browser_opener=lambda _path: "/elegida")
+        dialog._add_row()
+        self.assertEqual(dialog.table.rowCount(), 1)
+        item = dialog.table.item(0, 0)
+        assert item is not None
+        self.assertEqual(item.text(), "/elegida")
+
+    def test_directory_dialog_add_row_cancel_adds_nothing(self):
+        from qbt.directory_dialog import DirectoryConfigDialog
+        dialog = DirectoryConfigDialog([], self.window, browser_opener=lambda _path: None)
+        dialog._add_row()
+        self.assertEqual(dialog.table.rowCount(), 0)
+
+    def test_directory_dialog_double_click_opens_browser_and_sets_path(self):
+        from qbt.directory_dialog import DirectoryConfigDialog
+        dialog = DirectoryConfigDialog(
+            [DirectoryConfig("/vieja", "Película")], self.window,
+            browser_opener=lambda path: "/nueva" if path == "/vieja" else None,
+        )
+        dialog._on_cell_double_clicked(0, 0)
+        item = dialog.table.item(0, 0)
+        assert item is not None
+        self.assertEqual(item.text(), "/nueva")
+
     def test_connection_probe_uses_draft_without_saving_or_querying_directories(self):
         self.route("/api/v2/app/version", "v5.3.0", delay=0.1)
         original = read_text(config_file(self.prefs.name))

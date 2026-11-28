@@ -44,14 +44,9 @@ class LocalReviewPanel(QGroupBox):
         self.remove_button.clicked.connect(self.remove_selected)
         self.clear_button = QPushButton("Limpiar todo")
         self.clear_button.clicked.connect(self.clear_all)
-        self.browse_button = None
         button_row = QHBoxLayout()
         for button in (self.add_button, self.remove_button, self.clear_button):
             button_row.addWidget(button)
-        if self._browser_opener is not None:
-            self.browse_button = QPushButton("Examinar destino…")
-            self.browse_button.clicked.connect(self._browse_destination)
-            button_row.addWidget(self.browse_button)
         button_row.addStretch(1)
         layout.addLayout(button_row)
         self.status_label = QLabel()
@@ -66,10 +61,11 @@ class LocalReviewPanel(QGroupBox):
         # detalle completo sigue disponible en el tooltip.
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.EditKeyPressed)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.itemChanged.connect(self._item_changed)
+        self.table.cellDoubleClicked.connect(self._on_row_double_clicked)
         self.table.setStyleSheet(TABLE_SELECTION_QSS)
         layout.addWidget(self.table)
         if catalog_path is None:
@@ -163,15 +159,14 @@ class LocalReviewPanel(QGroupBox):
             self._server(),
         )
 
-    def _browse_destination(self) -> None:
-        """Elige el destino de la fila seleccionada examinando las carpetas del servidor."""
+    def _on_row_double_clicked(self, row: int, _column: int) -> None:
+        """Doble clic sobre una fila: elige su destino examinando el servidor."""
         if self._browser_opener is None:
             return
-        sources = self._selected_sources()
-        if len(sources) != 1:
-            self._error("Seleccione una fila para elegir su destino.")
+        records = self._visible_records()
+        if not 0 <= row < len(records):
             return
-        record = next(record for record in self._records if record.source == sources[0])
+        record = records[row]
         chosen = self._browser_opener(record.destination or "")
         if chosen:
             self._change(record.source, destination=chosen)

@@ -187,11 +187,13 @@ los del servidor activo. Los destinos guardados con una versión anterior quedan
 
 ## Examinar carpetas del servidor
 
-En **Configurar directorios**, el botón «Examinar…» de cada fila, y en la
-revisión local el botón «Examinar destino…», abren un navegador que recorre las
-carpetas del servidor un nivel por consulta, empezando por la ruta actual o por
-la raíz (`/`). Haga doble clic en una carpeta para entrar, «Subir» para volver
-al nivel anterior y «Seleccionar esta carpeta» para usar la carpeta mostrada.
+En **Configurar directorios**, doble clic sobre una fila abre el navegador para
+esa ruta y **«Añadir»** lo abre directamente para una ruta nueva. En la revisión
+local, doble clic sobre una fila abre el navegador para elegir su destino. El
+navegador recorre las carpetas del servidor un nivel por consulta, empezando por
+la ruta actual o por la raíz (`/`). Haga doble clic en una carpeta para entrar,
+«Subir» para volver al nivel anterior y «Seleccionar esta carpeta» para usar la
+carpeta mostrada.
 
 La lectura depende de los permisos del proceso que ejecuta qBittorrent, no de la
 sesión de la WebUI. Una carpeta que ese proceso no puede leer se muestra como

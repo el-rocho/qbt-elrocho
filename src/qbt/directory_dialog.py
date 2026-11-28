@@ -27,35 +27,30 @@ class DirectoryConfigDialog(QDialog):
     def __init__(self, directories, parent: QWidget | None = None, browser_opener=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Configurar directorios de descarga")
-        self.resize(820, 420)
+        self.resize(700, 420)
         self._result: list[DirectoryConfig] | None = None
         self._browser_opener = browser_opener
-        has_browse = browser_opener is not None
 
         layout = QVBoxLayout(self)
 
         hint = QLabel(
             "Rutas absolutas tal como las ve qBittorrent (p. ej. C:\\Descargas o /home/usuario/Descargas). "
-            "Solo se consulta el nivel inmediato; no se hace lectura recursiva."
+            "Doble clic sobre una fila o «Añadir» abre el navegador de carpetas; "
+            "solo se consulta el nivel inmediato."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        self.table = QTableWidget(0, 3 if has_browse else 2)
-        self.table.setHorizontalHeaderLabels(
-            ["Ruta", "Tipo"] + (["Examinar"] if has_browse else [])
-        )
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Ruta", "Tipo"])
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.setColumnWidth(0, 480)
         self.table.setColumnWidth(1, 140)
-        if has_browse:
-            self.table.setColumnWidth(2, 110)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setStyleSheet(TABLE_SELECTION_QSS)
-        self.table.setEditTriggers(
-            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
-        )
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         layout.addWidget(self.table, 1)
 
         row_buttons = QHBoxLayout()
@@ -85,25 +80,31 @@ class DirectoryConfigDialog(QDialog):
     def _append_row(self, path: str, kind: str) -> None:
         row = self.table.rowCount()
         self.table.insertRow(row)
-        item = QTableWidgetItem(path)
-        self.table.setItem(row, 0, item)
+        self.table.setItem(row, 0, QTableWidgetItem(path))
         combo = QComboBox()
         combo.addItems(DIRECTORY_KINDS)
         combo.setCurrentText(kind if kind in DIRECTORY_KINDS else DIRECTORY_KINDS[0])
         self.table.setCellWidget(row, 1, combo)
-        if self._browser_opener is not None:
-            browse = QPushButton("Examinar…")
-            browse.clicked.connect(lambda _checked=False, it=item: self._browse(it))
-            self.table.setCellWidget(row, 2, browse)
 
-    def _browse(self, item) -> None:
+    def _on_cell_double_clicked(self, row: int, _column: int) -> None:
         if self._browser_opener is None:
+            return
+        item = self.table.item(row, 0)
+        if item is None:
             return
         chosen = self._browser_opener(item.text().strip())
         if chosen:
             item.setText(chosen)
 
     def _add_row(self) -> None:
+        if self._browser_opener is not None:
+            chosen = self._browser_opener("")
+            if not chosen:
+                return
+            self._append_row(chosen, DIRECTORY_KINDS[0])
+            self.table.setCurrentCell(self.table.rowCount() - 1, 0)
+            return
+        # Sin navegador disponible: fila vacía editable a mano.
         self._append_row("", DIRECTORY_KINDS[0])
         last = self.table.rowCount() - 1
         self.table.setCurrentCell(last, 0)

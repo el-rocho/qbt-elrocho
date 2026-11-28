@@ -298,6 +298,20 @@ class LocalReviewTests(unittest.TestCase):
         kind_combo.setCurrentText("Otros")
         self.assertEqual(window.local_table.cellWidget(0, 5).currentText(), "/mnt/otros")
 
+    def test_double_click_row_sets_destination_via_browser(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(
+            window._app_config,
+            directories=(DirectoryConfig("/mnt/descargas/peliculas", "Película"),),
+        )
+        window.import_files([str(source)])
+        window.local_group._browser_opener = lambda _path: "/mnt/descargas/series"
+        window.local_group._on_row_double_clicked(0, 0)
+        self.assertEqual(window.local_group._records[0].destination, "/mnt/descargas/series")
+        self.assertEqual(window.local_table.cellWidget(0, 5).currentText(), "/mnt/descargas/series")
+
     def test_remote_refresh_commits_an_active_local_editor(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
