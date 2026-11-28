@@ -3,8 +3,8 @@
 Esta guía incluye la configuración neutral, la autenticación con sesión propia
 y la comprobación de compatibilidad de la Web API. Conexión y consulta de
 directorios validadas manualmente en Windows el 26-11-2026, con la corrección
-de login `042ec7a`. La aplicación no envía torrents, no inicia descargas y no
-cambia preferencias del servidor.
+de login `042ec7a`. La aplicación no cambia preferencias del servidor; el envío
+de torrents se hace solo con aprobación explícita por lote.
 
 ## Instalar y abrir
 
@@ -203,6 +203,31 @@ vacía: la API no informa de permisos, así que no se distingue de una carpeta
 realmente vacía, y el diálogo lo avisa. En Windows, para una unidad distinta de
 `C:` escriba su raíz (por ejemplo `D:\`) en el campo y pulse «Ir».
 
+## Enviar torrents
+
+Marque «Incluir» en las filas que quiera enviar, revise el destino de cada una y
+pulse **Enviar torrents**. La aplicación pide una confirmación explícita con la
+lista de títulos y destinos; solo se envían las filas marcadas y el simple
+marcado no aprueba ni envía nada.
+
+Cada torrent se envía con su destino elegido (campo `savepath` de la Web API) y
+`autoTMM=false`, de modo que qBittorrent respete esa ruta en vez de aplicar su
+gestión automática. La aplicación no crea subcarpetas de serie ni de temporada:
+la estructura del torrent y los ajustes del servidor siguen mandando.
+
+Los envíos se ejecutan en secuencia con un diálogo de progreso y un aviso
+agregado al terminar; los errores idénticos se resumen juntos. Un 401/403
+invalida la sesión y detiene el lote sin reintentos. Si el servidor rechaza el
+archivo por no ser un torrent válido (HTTP 415) o devuelve «Fails.», se registra
+el error y se continúa con el resto del lote. Cada envío queda anotado en el
+historial SQLite (qué, cuándo, a qué servidor y con qué resultado), junto al
+catálogo; no se guarda el archivo torrent ni credenciales. Tras un envío
+exitoso, la fila se desmarca automáticamente; si el envío falla, sigue marcada
+para reintentarlo o revisarlo.
+
+El envío necesita una conexión configurada y, si el servidor la exige, la sesión
+iniciada. Sin conexión o sin filas marcadas, el botón no envía nada y lo indica.
+
 ## Qué se conserva y cómo actualizar
 
 Se mantienen tres archivos separados del perfil del usuario:
@@ -210,8 +235,8 @@ Se mantienen tres archivos separados del perfil del usuario:
 - `qbt-elrocho.json`: URL, directorios, modo, confirmación de configuración,
   preferencia de consulta inicial y las URL por defecto recordadas para cada
   modo conectado. No contiene secretos.
-- `qbt-elrocho.sqlite3`: catálogo local y correcciones; no contiene resultados
-  de consultas remotas.
+- `qbt-elrocho.sqlite3`: catálogo local, correcciones e historial de envíos; no
+  contiene resultados de consultas remotas ni credenciales.
 - `qbt-elrocho.ini`: anchos de columnas.
 
 La ubicación sigue siendo la de QSettings para el usuario. En Linux normalmente
@@ -252,9 +277,10 @@ a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
 - **Consulta en curso:** cancelar descarta el resultado, pero espera a que termine
   la petición. Cerrar la ventana también espera sin destruir el trabajador.
 
-En esta fase los lotes de consultas aún usan progreso modal y un aviso agregado
-al terminar. El progreso no modal y el almacén seguro opcional de credenciales
-son fases posteriores, no funciones ya entregadas. El aislamiento de destinos por
-servidor y la importación de la carpeta del servidor sí están implementados.
+En esta fase los lotes aún usan progreso modal y un aviso agregado al terminar.
+El progreso no modal y el almacén seguro opcional de credenciales son fases
+posteriores, no funciones ya entregadas. El aislamiento de destinos por
+servidor, la importación de la carpeta del servidor y el envío de torrents con
+aprobación por lote sí están implementados.
 
 [Volver al README](../README.md)

@@ -1,8 +1,9 @@
-"""Interfaz de revisión local y consulta de solo lectura de qBittorrent."""
+"""Interfaz de revisión local, consulta y envío a qBittorrent."""
 
 import sys
 import threading
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .catalog import CatalogError, LocalRecord
 from .config import (
     AppConfig,
     ConfigError,
@@ -43,6 +45,7 @@ from .directory_dialog import DirectoryConfigDialog
 from .local_review import LocalReviewPanel
 from .qbittorrent import QBittorrentClient, QBittorrentError
 from .style import TABLE_SELECTION_QSS
+from .torrent import MAX_TORRENT_BYTES
 
 # Icono de la aplicación (logo .torrent incluido en el paquete).
 ASSETS_DIR = Path(__file__).parent / "assets"
@@ -330,6 +333,9 @@ class MainWindow(QMainWindow):
         self._batch_dialog: BatchProgressDialog | None = None
         self._batch_total = 0
         self._directory_cache: dict[str, list[dict]] = {}
+        # Registros del lote de envío activo (clave: ruta de origen), para
+        # poder registrar el historial cuando llega el resultado de cada uno.
+        self._send_records: dict[str, LocalRecord] = {}
         # Grupo propio (no el global) para que la ventana no arrastre trabajos
         # ajenos y para que el cierre no dependa de un waitForDone global.
         self._pool = QThreadPool(self)
@@ -341,9 +347,11 @@ class MainWindow(QMainWindow):
         local_group = LocalReviewPanel(
             self._settings, self._directories, self._dir_cache, catalog_path,
             self._current_server, browser_opener=self._open_directory_browser,
+            send_callback=self._send_torrents,
         )
         self.local_group = local_group
         self.local_status_label = local_group.status_label
+        self.send_button = local_group.send_button
         self.local_table = local_group.table
         self.local_table.horizontalHeader().setStretchLastSection(False)
         self.local_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
@@ -465,7 +473,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.table = self.local_table  # compatibilidad con la etapa anterior
         self.statusBar().showMessage(
-            "Solo lectura: no se envía ningún torrent, no se vigila nada y no se guardan credenciales"
+            "Envío con aprobación explícita por lote; no se guardan credenciales"
         )
         self._restore_column_widths()
         self._set_busy(False)
@@ -656,6 +664,8 @@ class MainWindow(QMainWindow):
             return self.torrents_status_label
         if context.startswith("directory:"):
             return self.directory_status_label
+        if context.startswith("send:"):
+            return self.local_status_label
         return self.connection_label
 
     def _show(self, label: QLabel, style: str, message: str) -> None:
@@ -685,6 +695,11 @@ class MainWindow(QMainWindow):
         # ocupada hasta que el hilo termina: nunca hay dos trabajos a la vez.
         self.cancel_button.setEnabled(busy and not self._cancel_requested)
         self.url_edit.setEnabled(not busy and not offline)
+        # El envío necesita el catálogo (para leer revisiones y auditar) además
+        # de una conexión; sin catálogo el panel ya dejó el botón deshabilitado.
+        self.send_button.setEnabled(
+            not busy and not offline and self.local_group._catalog is not None
+        )
         if self._setup_dialog is not None:
             self._setup_dialog.set_busy(busy)
 
@@ -854,6 +869,80 @@ class MainWindow(QMainWindow):
             for path in paths
         ]
         self._run_batch(items, "Consultar directorios")
+
+    def _send_torrents(self) -> None:
+        """Aprueba y envía los torrents marcados «Incluir» en un lote."""
+        if self.busy or self._closing or self._app_config.connection_mode == "offline":
+            return
+        if not self.local_group.commit_edits():
+            return
+        try:
+            validate_base_url(self.url_edit.text())
+        except ValueError as exc:
+            self.local_group._error(str(exc))
+            return
+        records = self.local_group.included_records()
+        if not records:
+            self.local_group._reject(
+                "No hay torrents marcados para enviar. "
+                "Marque «Incluir» en las filas que desee aprobar."
+            )
+            return
+        if any(not record.destination for record in records):
+            self.local_group._reject(
+                "Hay torrents marcados sin destino elegido. Elija un destino antes de enviar."
+            )
+            return
+        details = "\n".join(
+            f"• {record.title} → {record.destination}" for record in records
+        )
+        answer = QMessageBox.question(
+            self,
+            "Enviar torrents",
+            f"Se enviarán {len(records)} torrent(s) al servidor:\n\n{details}\n\n"
+            "Solo se envían los marcados «Incluir». ¿Confirmar el envío?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._send_records = {record.source: record for record in records}
+        items = [
+            (
+                f"send:{record.source}",
+                (lambda client, record=record: self._send_one(client, record)),
+                f"Enviando {Path(record.source).name}…",
+            )
+            for record in records
+        ]
+        self._run_batch(items, "Enviar torrents")
+
+    def _send_one(self, client, record):
+        """Lee el archivo local y lo sube con su destino; el resultado se audita."""
+        source = Path(record.source)
+        try:
+            content = source.read_bytes()
+        except OSError as exc:
+            raise QBittorrentError(
+                f"No se pudo leer {source.name}: {exc.strerror or exc}"
+            ) from None
+        if len(content) > MAX_TORRENT_BYTES:
+            raise QBittorrentError(
+                f"El archivo supera el límite de {MAX_TORRENT_BYTES} bytes"
+            )
+        client.add_torrent(content, source.name, record.destination)
+        return record
+
+    def _record_send(self, record, result: str, message: str = "") -> None:
+        """Escribe una entrada en el historial de envíos (solo hilo principal)."""
+        catalog = self.local_group._catalog
+        if catalog is None:
+            return
+        sent_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            catalog.record_send(record, self._current_server(), sent_at, result, message)
+        except CatalogError as exc:
+            self.local_group._error(f"No se guardó el historial del envío. {exc}")
 
     def _open_connection_config(self) -> None:
         if self.busy or self._closing:
@@ -1028,6 +1117,10 @@ class MainWindow(QMainWindow):
             return "Torrents"
         if context.startswith("directory:"):
             return f"Directorio {context.split(':', 1)[1]}"
+        if context.startswith("send:"):
+            source = context.split(":", 1)[1]
+            record = self._send_records.get(source)
+            return record.title if record is not None else Path(source).name
         return context
 
     def _aggregate_batch_outcomes(self, outcomes: list[tuple]) -> list[str]:
@@ -1105,6 +1198,18 @@ class MainWindow(QMainWindow):
                 f"{len(payload)} torrent(s) recibidos en modo solo lectura.", context
             )
             self._record_batch_outcome(True, context, f"{len(payload)} torrent(s)")
+        elif context.startswith("send:"):
+            source = context.split(":", 1)[1]
+            record = self._send_records.get(source)
+            if record is not None:
+                self._record_send(record, "ok")
+                # Tras auditar el éxito, se desmarca la fila para no reenviarla.
+                if self.local_group._save(replace(record, included=False)):
+                    self.local_group._render()
+                self._show_status(f"Enviado: {record.title} → {record.destination}", context)
+                self._record_batch_outcome(
+                    True, context, f"{record.title} → {record.destination}"
+                )
         elif context.startswith("directory:"):
             path = context.split(":", 1)[1]
             self._directory_cache[path] = payload
@@ -1133,6 +1238,11 @@ class MainWindow(QMainWindow):
             self._show_error(
                 "Acceso rechazado o sesión caducada. " + message
             )
+        if context.startswith("send:"):
+            source = context.split(":", 1)[1]
+            record = self._send_records.get(source)
+            if record is not None:
+                self._record_send(record, "error", message)
         self._record_batch_outcome(False, context, message)
         rows = 0
         if context == "torrents":

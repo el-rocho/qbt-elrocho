@@ -493,5 +493,74 @@ class CapabilitiesTests(_ServerTestCase):
             QBittorrentClient(self.base_url).capabilities()
 
 
+class AddTorrentTests(_ServerTestCase):
+    def test_add_torrent_posts_multipart_with_savepath_and_auto_tmm(self):
+        self.route("POST", "/api/v2/torrents/add", 200, b"Ok.")
+        client = QBittorrentClient(self.base_url)
+        client.add_torrent(b"d4:infode", "demo.torrent", "/mnt/descargas/series")
+
+        request = self.server.requests[-1]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["path"], "/api/v2/torrents/add")
+        self.assertTrue(request["content_type"].startswith("multipart/form-data; boundary="))
+        self.assertIn(b'name="savepath"', request["body"])
+        self.assertIn(b"/mnt/descargas/series", request["body"])
+        self.assertIn(b'name="autoTMM"', request["body"])
+        self.assertIn(b"false", request["body"])
+        self.assertIn(b'name="torrents"', request["body"])
+        self.assertIn(b'filename="demo.torrent"', request["body"])
+        self.assertIn(b"d4:infode", request["body"])
+        self.assertEqual(request["origin"], self.origin)
+        self.assertIn(request["referer"], (self.base_url, self.base_url + "/"))
+
+    def test_add_torrent_accepts_ok(self):
+        self.route("POST", "/api/v2/torrents/add", 200, b"Ok.")
+        client = QBittorrentClient(self.base_url)
+        self.assertIsNone(client.add_torrent(b"x", "a.torrent", "/dest"))
+
+    def test_add_torrent_fails_response_is_error(self):
+        self.route("POST", "/api/v2/torrents/add", 200, b"Fails.")
+        client = QBittorrentClient(self.base_url)
+        with self.assertRaises(QBittorrentError) as caught:
+            client.add_torrent(b"x", "a.torrent", "/dest")
+        self.assertIn("Fails.", str(caught.exception))
+
+    def test_add_torrent_415_is_invalid_torrent(self):
+        self.route("POST", "/api/v2/torrents/add", 415, b"")
+        client = QBittorrentClient(self.base_url)
+        with self.assertRaises(QBittorrentError) as caught:
+            client.add_torrent(b"x", "a.torrent", "/dest")
+        self.assertIn("415", str(caught.exception))
+        self.assertIn("válido", str(caught.exception).lower())
+
+    def test_add_torrent_reuses_session_cookie(self):
+        self.add_login_route()
+        self.route("POST", "/api/v2/torrents/add", 200, b"Ok.")
+        client = QBittorrentClient(self.base_url)
+        client.login("admin", "clave")
+        client.add_torrent(b"x", "a.torrent", "/dest")
+        self.assertEqual(self.server.requests[-1]["cookie"], SID_COOKIE)
+
+    def test_add_torrent_401_invalidates_session(self):
+        self.add_login_route()
+        self.route("GET", "/api/v2/app/version", 200, b"v5.0.0")
+        client = QBittorrentClient(self.base_url)
+        client.login("admin", "clave")
+        self.assertTrue(client.authenticated)
+
+        self.route("POST", "/api/v2/torrents/add", 401, b"")
+        with self.assertRaises(QBittorrentAuthError):
+            client.add_torrent(b"x", "a.torrent", "/dest")
+        self.assertFalse(client.authenticated)
+
+    def test_add_torrent_error_does_not_leak_api_key(self):
+        self.route("POST", "/api/v2/torrents/add", 403, b"")
+        client = QBittorrentClient(self.base_url, api_key="qbt_secreto")
+        with self.assertRaises(QBittorrentAuthError) as caught:
+            client.add_torrent(b"x", "a.torrent", "/dest")
+        self.assertNotIn("qbt_secreto", str(caught.exception))
+        self.assertNotIn("qbt_secreto", repr(caught.exception.args))
+
+
 if __name__ == "__main__":
     unittest.main()

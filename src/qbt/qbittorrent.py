@@ -1,8 +1,9 @@
-"""Cliente de solo lectura para la Web API de qBittorrent."""
+"""Cliente para la Web API de qBittorrent: consulta y envío de torrents."""
 
 import json
 import math
 import re
+import secrets
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
@@ -74,6 +75,35 @@ def _version_components(text: str, count: int = 3) -> tuple[int, ...]:
     parts = [int(part) for part in text.lstrip("vV").split(".")]
     parts = (parts + [0] * count)[:count]
     return tuple(parts)
+
+
+def _quote_multipart_name(value: str) -> str:
+    """Escapa comillas y barras invertidas para una cabecera ``Content-Disposition``."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _multipart_body(fields: dict[str, str], file_field: str, filename: str,
+                    content: bytes, content_type: str, boundary: str) -> bytes:
+    """Cuerpo ``multipart/form-data`` con campos de texto y un único archivo."""
+    parts: list[bytes] = []
+    for name, value in fields.items():
+        parts.append(f"--{boundary}\r\n".encode("ascii"))
+        parts.append(
+            f'Content-Disposition: form-data; name="{_quote_multipart_name(name)}"\r\n\r\n'
+            .encode("utf-8")
+        )
+        parts.append(value.encode("utf-8"))
+        parts.append(b"\r\n")
+    parts.append(f"--{boundary}\r\n".encode("ascii"))
+    parts.append(
+        f'Content-Disposition: form-data; name="{_quote_multipart_name(file_field)}"; '
+        f'filename="{_quote_multipart_name(filename)}"\r\n'.encode("utf-8")
+    )
+    parts.append(f"Content-Type: {content_type}\r\n\r\n".encode("ascii"))
+    parts.append(content)
+    parts.append(b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode("ascii"))
+    return b"".join(parts)
 
 
 class QBittorrentClient:
@@ -151,6 +181,11 @@ class QBittorrentClient:
                     f"La ruta no existe en el servidor (HTTP 404) para {endpoint}",
                     status_code=code,
                 ) from None
+        if endpoint == "torrents/add" and code == 415:
+            raise QBittorrentError(
+                "qBittorrent rechazó el archivo: no es un torrent válido (HTTP 415)",
+                status_code=code,
+            ) from None
         raise QBittorrentError(
             f"qBittorrent devolvió HTTP {code} para {endpoint}", status_code=code
         ) from None
@@ -163,6 +198,7 @@ class QBittorrentClient:
         data: bytes | None = None,
         allow_empty: bool = False,
         send_api_key: bool = True,
+        content_type: str | None = None,
     ) -> tuple[int, bytes]:
         url = f"{self.base_url}/api/v2/{endpoint}"
         if params:
@@ -172,7 +208,7 @@ class QBittorrentClient:
         if send_api_key and self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if data is not None:
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            headers["Content-Type"] = content_type or "application/x-www-form-urlencoded"
         request = Request(url, data=data, headers=headers, method=method)
         # CookieJar usa el nombre y valor devueltos por el servidor; no se
         # asume SID ni ningún prefijo concreto.
@@ -336,3 +372,31 @@ class QBittorrentClient:
                 ):
                     raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: tamaño no válido")
         return entries
+
+    def add_torrent(self, content: bytes, filename: str, save_path: str) -> None:
+        """Envía un archivo .torrent a ``torrents/add`` con su destino elegido.
+
+        El archivo viaja como ``multipart/form-data`` en el campo ``torrents``;
+        ``savepath`` es el destino y ``autoTMM=false`` asegura que qBittorrent
+        respete esa ruta en lugar de aplicar su gestión automática. ``Ok.`` es
+        éxito; ``Fails.``, 415 y los demás errores HTTP se traducen en
+        excepciones, y un 401/403 invalida la sesión como en el resto de la API.
+        """
+        endpoint = "torrents/add"
+        boundary = f"----qbt-elrocho-{secrets.token_hex(16)}"
+        body = _multipart_body(
+            {"savepath": save_path, "autoTMM": "false"},
+            "torrents", filename, content, "application/x-bittorrent", boundary,
+        )
+        status, response = self._request(
+            "POST", endpoint, data=body,
+            content_type=f"multipart/form-data; boundary={boundary}",
+        )
+        text = self._decode_text(response, endpoint)
+        if status == 200 and text == "Ok.":
+            return
+        if text == "Fails.":
+            raise QBittorrentError("qBittorrent rechazó el torrent (Fails.)")
+        raise QBittorrentError(
+            f"Respuesta inesperada de qBittorrent para {endpoint}: {text or 'vacía'}"
+        )

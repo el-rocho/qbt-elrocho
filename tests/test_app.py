@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -15,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QMessageBox
 
 from qbt.app import (
     APPLICATION,
@@ -40,6 +41,15 @@ def seed_config(path, url=DEFAULT_URL):
         DirectoryConfig(path, kind, url) for path, kind in
         zip(DEFAULT_PATHS, ("Película", "Serie", "Libro"))
     ), connection_mode="local", setup_completed=True), path)
+
+
+def make_torrent(path: Path, name: str = "DEMO Serie", byte: bytes = b"a") -> bytes:
+    encoded = name.encode("utf-8")
+    info = (b"d6:lengthi1e4:name" + str(len(encoded)).encode() + b":" + encoded
+            + b"12:piece lengthi16384e6:pieces20:" + byte * 20 + b"e")
+    content = b"d4:info" + info + b"e"
+    path.write_bytes(content)
+    return content
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -67,10 +77,28 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
         with self.server.lock:
-            self.server.requests.append({"method": self.command, "path": self.path, "authorization": None})
-        self.send_response(405)
+            self.server.requests.append({
+                "method": self.command, "path": self.path,
+                "authorization": self.headers.get("Authorization"),
+                "cookie": self.headers.get("Cookie"),
+                "content_type": self.headers.get("Content-Type"),
+                "body": body,
+            })
+        route = self.server.routes.get(self.path)
+        if route is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        status, response_body, delay = route
+        if delay:
+            threading.Event().wait(delay)
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain")
         self.end_headers()
+        self.wfile.write(response_body)
 
     def log_message(self, *_args):
         pass
@@ -727,6 +755,92 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.warning_mock.assert_called_once()
         self.assertIn("2 consultas afectadas", self.warning_mock.call_args.args[2])
+
+    # --- envío de torrents ---------------------------------------------
+
+    def _import_included(self, name="DEMO.Serie.S02E01.torrent", byte=b"a"):
+        source = Path(self.prefs.name) / name
+        make_torrent(source, byte=byte)
+        self.window.import_files([str(source)])
+        return source
+
+    def test_send_posts_torrent_and_records_history(self):
+        self._import_included()
+        self.assertEqual(self.window.local_table.item(0, 6).checkState(), Qt.Checked)
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["path"], "/api/v2/torrents/add")
+        self.assertIn(b"DEMO.Serie.S02E01.torrent", posts[0]["body"])
+        self.assertIn(b"/library/series", posts[0]["body"])
+        self.assertIn(b'name="autoTMM"', posts[0]["body"])
+        sends = self.window.local_group._catalog.list_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0].result, "ok")
+        self.assertEqual(sends[0].title, "DEMO Serie")
+        self.assertEqual(sends[0].destination, "/library/series")
+        self.assertEqual(sends[0].server, self.base_url)
+        self.info_mock.assert_called_once()
+        # La fila queda desmarcada tras auditar el éxito, para no reenviarla.
+        self.assertEqual(self.window.local_table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertFalse(self.window.local_group._records[0].included)
+
+    def test_send_cancelled_confirmation_sends_nothing(self):
+        self._import_included()
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.No):
+            self.window._send_torrents()
+        self.assertEqual(self.requests(), [])
+        self.assertEqual(self.window.local_group._catalog.list_sends(), [])
+        self.assertFalse(self.window.busy)
+
+    def test_send_without_included_records_shows_message(self):
+        self.window._send_torrents()
+        self.assertIn("No hay torrents", self.window.local_status_label.text())
+        self.assertEqual(self.requests(), [])
+
+    def test_send_button_triggers_send_flow(self):
+        # El botón del panel está conectado al flujo de envío de la ventana.
+        self.assertTrue(self.window.send_button.isEnabled())
+        self.window.send_button.click()
+        self.assertIn("No hay torrents", self.window.local_status_label.text())
+
+    def test_send_auth_error_stops_batch_and_records_failure(self):
+        self._import_included()
+        self._import_included("DEMO.Serie.S02E02.torrent", byte=b"b")
+        self.route("/api/v2/torrents/add", "", status=401)
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)  # el 401 detiene el lote sin reintentos
+        sends = self.window.local_group._catalog.list_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0].result, "error")
+        self.assertIn("401", sends[0].message)
+
+    def test_send_fails_response_records_each_error_and_continues(self):
+        self._import_included()
+        self._import_included("DEMO.Serie.S02E02.torrent", byte=b"b")
+        self.route("/api/v2/torrents/add", "Fails.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 2)
+        sends = self.window.local_group._catalog.list_sends()
+        self.assertEqual([s.result for s in sends], ["error", "error"])
+        self.assertTrue(all("Fails." in s.message for s in sends))
+        self.warning_mock.assert_called_once()
 
     def test_version_query_uses_common_header_and_keeps_both_tables(self):
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)

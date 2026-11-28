@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE records (
@@ -22,6 +22,21 @@ CREATE TABLE records (
     included      INTEGER NOT NULL CHECK (included IN (0, 1)),
     error         TEXT NOT NULL DEFAULT '',
     server        TEXT NOT NULL DEFAULT ''
+)
+"""
+
+_SEND_HISTORY_SCHEMA = """
+CREATE TABLE send_history (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    source       TEXT NOT NULL,
+    info_hash_v1 TEXT,
+    info_hash_v2 TEXT,
+    title        TEXT NOT NULL,
+    destination  TEXT NOT NULL,
+    server       TEXT NOT NULL,
+    sent_at      TEXT NOT NULL,
+    result       TEXT NOT NULL CHECK (result IN ('ok', 'error')),
+    message      TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -64,6 +79,21 @@ class LocalRecord:
     included: bool
     error: str = ""
     server: str = ""
+
+
+@dataclass(frozen=True)
+class SendRecord:
+    """Una entrada de auditoría del historial de envíos."""
+
+    source: str
+    info_hash_v1: str | None
+    info_hash_v2: str | None
+    title: str
+    destination: str
+    server: str
+    sent_at: str
+    result: str
+    message: str = ""
 
 
 def _is_memory(path: str) -> bool:
@@ -146,7 +176,7 @@ class Catalog:
             version = self._conn.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
                 return
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise CatalogError(
                     f"Versión de esquema desconocida: {version} "
                     f"(se esperaba {SCHEMA_VERSION}); no se modifica el catálogo"
@@ -167,6 +197,8 @@ class Catalog:
                 # «título parecido» entre ellos. Decisión del usuario.
                 if version in (1, 2):
                     self._conn.execute("DELETE FROM records WHERE server = ''")
+                # El historial de envíos se añade en v4 y no depende de records.
+                self._conn.execute(_SEND_HISTORY_SCHEMA)
                 self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         except CatalogError:
             self._discard()
@@ -254,6 +286,71 @@ class Catalog:
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo limpiar el catálogo: {exc}") from None
         return cursor.rowcount
+
+    def record_send(self, record: LocalRecord, server: str, sent_at: str,
+                    result: str, message: str = "") -> None:
+        """Añade una entrada de auditoría al historial de envíos."""
+        self._ensure_open()
+        if not isinstance(record, LocalRecord):
+            raise CatalogError("record_send() espera una instancia de LocalRecord")
+        for name, value in (("server", server), ("sent_at", sent_at), ("message", message)):
+            if not isinstance(value, str):
+                raise CatalogError(f"El campo {name} debe ser texto")
+            if any(ord(char) < 32 for char in value):
+                raise CatalogError(f"El campo {name} no puede contener caracteres de control")
+        if not server:
+            raise CatalogError("El campo server no puede estar vacío")
+        if not sent_at:
+            raise CatalogError("El campo sent_at no puede estar vacío")
+        if result not in ("ok", "error"):
+            raise CatalogError("El campo result debe ser 'ok' o 'error'")
+        values = (
+            record.source, record.info_hash_v1, record.info_hash_v2, record.title,
+            record.destination, server, sent_at, result, message,
+        )
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO send_history "
+                    "(source, info_hash_v1, info_hash_v2, title, destination, "
+                    "server, sent_at, result, message) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    values,
+                )
+        except sqlite3.Error as exc:
+            raise CatalogError(f"No se pudo guardar el historial del envío: {exc}") from None
+
+    def list_sends(self) -> list[SendRecord]:
+        """Devuelve el historial de envíos en orden cronológico de inserción."""
+        self._ensure_open()
+        try:
+            rows = self._conn.execute(
+                "SELECT source, info_hash_v1, info_hash_v2, title, destination, "
+                "server, sent_at, result, message FROM send_history ORDER BY id"
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise CatalogError(f"No se pudo leer el historial de envíos: {exc}") from None
+        records = [
+            SendRecord(
+                source=row["source"],
+                info_hash_v1=row["info_hash_v1"],
+                info_hash_v2=row["info_hash_v2"],
+                title=row["title"],
+                destination=row["destination"],
+                server=row["server"],
+                sent_at=row["sent_at"],
+                result=row["result"],
+                message=row["message"],
+            )
+            for row in rows
+        ]
+        for record in records:
+            if record.result not in ("ok", "error"):
+                raise CatalogError("El campo result del historial está dañado")
+            for name in ("source", "title", "destination", "server", "sent_at", "message"):
+                if not isinstance(getattr(record, name), str):
+                    raise CatalogError(f"El campo {name} del historial está dañado")
+        return records
 
     def close(self) -> None:
         self._discard()

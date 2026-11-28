@@ -140,7 +140,7 @@ class CatalogFileTests(CatalogTempDir):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             columns = [row[1] for row in conn.execute("PRAGMA table_info(records)")]
 
-        self.assertEqual(version, 3)
+        self.assertEqual(version, 4)
         self.assertEqual(
             columns,
             [
@@ -186,7 +186,7 @@ class CatalogFileTests(CatalogTempDir):
         self.assertEqual(catalog.list_records(), [])
 
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
 
     def test_v2_catalog_migration_deletes_only_serverless_records(self):
         path = self.dir / "v2.sqlite3"
@@ -222,7 +222,7 @@ class CatalogFileTests(CatalogTempDir):
         self.assertEqual([item.source for item in records], ["remoto.torrent"])
 
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
 
     def test_rejects_unknown_schema_version_without_rewriting(self):
         path = self.dir / "ajeno.sqlite3"
@@ -327,6 +327,133 @@ class CatalogFileTests(CatalogTempDir):
         reopened = Catalog(path)
         self.addCleanup(reopened.close)
         self.assertEqual([item.source for item in reopened.list_records()], ["a.torrent"])
+
+
+class SendHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.catalog = Catalog(":memory:")
+        self.addCleanup(self.catalog.close)
+
+    def test_record_send_and_list_sends_round_trip(self):
+        saved = record("a.torrent")
+        self.catalog.save(saved)
+        self.catalog.record_send(saved, "http://servidor", "2026-11-28T12:00:00+00:00", "ok")
+
+        sends = self.catalog.list_sends()
+
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0].source, "a.torrent")
+        self.assertEqual(sends[0].info_hash_v1, "a" * 40)
+        self.assertEqual(sends[0].title, "Tierra de Mafiosos")
+        self.assertEqual(sends[0].destination, "/descargas/Series/Tierra de Mafiosos")
+        self.assertEqual(sends[0].server, "http://servidor")
+        self.assertEqual(sends[0].sent_at, "2026-11-28T12:00:00+00:00")
+        self.assertEqual(sends[0].result, "ok")
+        self.assertEqual(sends[0].message, "")
+
+    def test_record_send_error_with_message(self):
+        saved = record("a.torrent")
+        self.catalog.save(saved)
+        self.catalog.record_send(
+            saved, "http://servidor", "2026-11-28T12:00:00+00:00", "error", "HTTP 403"
+        )
+
+        sends = self.catalog.list_sends()
+        self.assertEqual(sends[0].result, "error")
+        self.assertEqual(sends[0].message, "HTTP 403")
+
+    def test_record_send_is_ordered_by_insertion(self):
+        first = record("a.torrent")
+        second = record("b.torrent", info_hash_v1="c" * 40, title="Segunda")
+        self.catalog.save(first)
+        self.catalog.save(second)
+        self.catalog.record_send(first, "s", "2026-11-28T12:00:01+00:00", "ok")
+        self.catalog.record_send(second, "s", "2026-11-28T12:00:02+00:00", "error", "x")
+
+        self.assertEqual([send.source for send in self.catalog.list_sends()],
+                         ["a.torrent", "b.torrent"])
+
+    def test_record_send_rejects_invalid_result(self):
+        saved = record("a.torrent")
+        with self.assertRaises(CatalogError):
+            self.catalog.record_send(saved, "http://servidor", "2026-11-28T12:00:00+00:00", "raro")
+
+    def test_record_send_rejects_empty_server_or_timestamp(self):
+        saved = record("a.torrent")
+        with self.assertRaises(CatalogError):
+            self.catalog.record_send(saved, "", "2026-11-28T12:00:00+00:00", "ok")
+        with self.assertRaises(CatalogError):
+            self.catalog.record_send(saved, "http://servidor", "", "ok")
+
+    def test_record_send_rejects_non_record(self):
+        with self.assertRaises(CatalogError):
+            self.catalog.record_send("no es record", "s", "t", "ok")
+
+    def test_list_sends_returns_independent_list(self):
+        saved = record("a.torrent")
+        self.catalog.save(saved)
+        self.catalog.record_send(saved, "s", "t", "ok")
+        snapshot = self.catalog.list_sends()
+        snapshot.clear()
+        self.assertEqual(len(self.catalog.list_sends()), 1)
+
+
+class SendHistoryFileTests(CatalogTempDir):
+    def test_send_history_persists_across_reopen(self):
+        path = self.dir / "catalogo.sqlite3"
+        catalog = Catalog(path)
+        saved = record("a.torrent")
+        catalog.save(saved)
+        catalog.record_send(saved, "http://servidor", "2026-11-28T12:00:00+00:00", "ok")
+        catalog.close()
+
+        reopened = Catalog(path)
+        self.addCleanup(reopened.close)
+        sends = reopened.list_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0].result, "ok")
+
+    def test_send_history_schema_is_exact(self):
+        path = self.dir / "catalogo.sqlite3"
+        Catalog(path).close()
+
+        with closing(sqlite3.connect(path)) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(send_history)")]
+
+        self.assertEqual(version, 4)
+        self.assertEqual(
+            columns,
+            ["id", "source", "info_hash_v1", "info_hash_v2", "title",
+             "destination", "server", "sent_at", "result", "message"],
+        )
+
+    def test_v3_catalog_migration_adds_send_history_and_keeps_records(self):
+        path = self.dir / "v3.sqlite3"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE records ("
+                " source TEXT PRIMARY KEY, info_hash_v1 TEXT, info_hash_v2 TEXT,"
+                " kind TEXT NOT NULL, title TEXT NOT NULL, season INTEGER,"
+                " quality TEXT, confidence TEXT NOT NULL, destination TEXT NOT NULL,"
+                " included INTEGER NOT NULL CHECK (included IN (0, 1)),"
+                " error TEXT NOT NULL DEFAULT '', server TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute("PRAGMA user_version=3")
+            conn.execute(
+                "INSERT INTO records (source, info_hash_v1, kind, title, season,"
+                " quality, confidence, destination, included, server)"
+                " VALUES ('a.torrent', ?, 'Serie', 'Serie', 1, '1080p',"
+                " 'alta', '/destino', 1, 'http://servidor')",
+                ("a" * 40,),
+            )
+
+        catalog = Catalog(path)
+        self.addCleanup(catalog.close)
+        self.assertEqual([r.source for r in catalog.list_records()], ["a.torrent"])
+        self.assertEqual(catalog.list_sends(), [])
+        with closing(sqlite3.connect(path)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
 
 
 class CatalogValidationTests(unittest.TestCase):

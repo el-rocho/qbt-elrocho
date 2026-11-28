@@ -7,14 +7,19 @@ Aplicación de escritorio para Windows y Linux que organizará los archivos
 qBittorrent, con revisión y aprobación previas.
 
 **Estado: prototipo en desarrollo.** La interfaz mantiene la revisión local de
-`.torrent` y añade consultas de solo lectura a la Web API: versión, lista de
-torrents y contenido del nivel inmediato de los directorios configurados.
-Conserva en SQLite la revisión local, sus correcciones y destinos elegidos, y en
-un JSON aparte la URL y los directorios de descarga. No hay vigilancia, envío ni
-escritura remota; las consultas del servidor siguen siendo temporales.
+`.torrent`, las consultas de solo lectura a la Web API (versión, lista de
+torrents y contenido del nivel inmediato de los directorios configurados) y el
+envío de torrents aprobados por lote. Conserva en SQLite la revisión local, sus
+correcciones, destinos elegidos y el historial de envíos, y en un JSON aparte la
+URL y los directorios de descarga. No hay vigilancia; las consultas del servidor
+siguen siendo temporales.
 
-No se envía ningún torrent en esta etapa. Antes de habilitar conexiones de
-escritura se mantendrá la revisión y aprobación explícita por lote.
+El envío usa `POST /api/v2/torrents/add` con la sesión autenticada en memoria
+(cookies, cabeceras Origin/Referer y rechazo de redirecciones). Solo se envían
+los torrents marcados «Incluir» y únicamente tras una confirmación explícita por
+lote; marcar una fila no aprueba ni envía nada. Cada torrent se envía con su
+destino elegido (`savepath`) y `autoTMM=false` para que qBittorrent respete esa
+ruta; la aplicación no inventa subcarpetas de serie/temporada.
 
 ## Instalación y configuración inicial
 
@@ -57,9 +62,17 @@ a la cabecera de conexión; Revisión local conserva su estilo.
   servidores (que se conservan). Botones «Quitar selección» y «Limpiar
   todo» eliminan revisiones del servidor activo del catálogo local **sin borrar
   los archivos .torrent del disco**; «Limpiar todo» pide confirmación. Los archivos
-  originales no se modifican,
-  no se abren conexiones desde este panel y marcar una fila **no envía ni
-  aprueba un lote**. Las tablas remotas continúan sin permitir edición.
+  originales no se modifican y marcar una fila **no envía ni aprueba un lote**.
+  Las tablas remotas continúan sin permitir edición.
+- **Envío por lote:** el botón «Enviar torrents» recoge únicamente las filas
+  marcadas «Incluir» y sin error, exige que todas tengan destino elegido y pide
+  una confirmación explícita con la lista de títulos y destinos antes de enviar
+  nada. Los torrents se envían en secuencia con un diálogo de progreso y un
+  aviso agregado al terminar (los errores idénticos se deducen). Un 401/403
+  invalida la sesión y detiene el lote sin reintentos. Cada envío queda anotado
+  en el historial SQLite (qué se envió, cuándo, a qué servidor y con qué
+  resultado); tras un envío exitoso la fila se desmarca automáticamente para no
+  reenviarla, mientras que un fallo la deja marcada para revisarla.
 - **Cabecera común de qBittorrent:** URL editable cuando no hay trabajo y no se
   está en modo sin conexión (vacía en instalaciones nuevas), botón «Configuración», «Consultar versión» y botón
   «Cancelar consulta». Los mensajes de «Consultar versión» aparecen en la
@@ -219,8 +232,10 @@ los destinos de las filas revisadas.
 - **Conservación:** la base mantiene el último estado por ruta de origen hasta
   que el usuario la quite con «Quitar selección» o la vacíe con «Limpiar todo»
   (ambas solo afectan a las revisiones del servidor activo, no al archivo
-  `.torrent`; las de otros servidores se conservan). Queda pendiente
-  caducidad automática, auditoría de cada cambio e historial de envíos.
+  `.torrent`; las de otros servidores se conservan). El historial de envíos se
+  registra en la misma base, como auditoría de cada envío (origen, identidad,
+  título, destino, servidor, fecha y resultado). Queda pendiente caducidad
+  automática y auditoría de cada cambio de revisión.
 
 ### Capturas
 
@@ -232,11 +247,12 @@ avisos. No son lecturas de un servidor real.
 
 ## Límites y seguridad
 
-Las consultas de contenido son de solo lectura. El único `POST` es `auth/login`
-al iniciar sesión expresamente; no hay envío de torrents, cambios de preferencias
-ni vigilancia de carpetas. SQLite solo almacena la revisión local, sin credenciales
-ni respuestas remotas. Olvidar la cookie local no revoca la sesión del servidor: allí
-caduca según sus propios ajustes; no se comparte con el navegador.
+Las consultas de contenido son de solo lectura. Los únicos `POST` son `auth/login`
+al iniciar sesión expresamente y `torrents/add` al aprobar un envío; no hay cambios
+de preferencias ni vigilancia de carpetas. SQLite almacena la revisión local y el
+historial de envíos, sin credenciales ni respuestas remotas. Olvidar la cookie local
+no revoca la sesión del servidor: allí caduca según sus propios ajustes; no se
+comparte con el navegador.
 
 - Tiempo de espera de cada operación de socket: **6 s de inactividad**, no un
   plazo total. Es el `timeout` de `urllib`: si la conexión avanza lentamente
@@ -286,7 +302,7 @@ caduca según sus propios ajustes; no se comparte con el navegador.
 - Python ≥ 3.11.
 - Interfaz de escritorio con PySide6.
 - Catálogo local en SQLite (biblioteca estándar).
-- Comunicación con qBittorrent mediante su API Web (solo lectura en esta fase).
+- Comunicación con qBittorrent mediante su API Web (consulta y envío de torrents).
 
 ## Estructura
 

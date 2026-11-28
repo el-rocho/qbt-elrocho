@@ -1,4 +1,4 @@
-"""Panel de revisión y catálogo local; nunca escribe en el servidor remoto."""
+"""Panel de revisión y catálogo local; el envío lo orquesta la ventana principal."""
 
 from dataclasses import asdict, replace
 from pathlib import Path, PureWindowsPath
@@ -26,12 +26,14 @@ def _valid_destination(value: str) -> bool:
 
 
 class LocalReviewPanel(QGroupBox):
-    def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None, browser_opener=None) -> None:
-        super().__init__("Revisión local — catálogo y destinos (sin envío)")
+    def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
+                 browser_opener=None, send_callback=None) -> None:
+        super().__init__("Revisión local — catálogo, destinos y envío")
         self._directories = directories
         self._dir_cache = dir_cache
         self._server = server if server is not None else (lambda: "")
         self._browser_opener = browser_opener
+        self._send_callback = send_callback
         self._rendering = False
         self._last_save_error: str | None = None
         self._records: list[LocalRecord] = []
@@ -44,8 +46,10 @@ class LocalReviewPanel(QGroupBox):
         self.remove_button.clicked.connect(self.remove_selected)
         self.clear_button = QPushButton("Limpiar todo")
         self.clear_button.clicked.connect(self.clear_all)
+        self.send_button = QPushButton("Enviar torrents")
+        self.send_button.clicked.connect(self._request_send)
         button_row = QHBoxLayout()
-        for button in (self.add_button, self.remove_button, self.clear_button):
+        for button in (self.add_button, self.remove_button, self.clear_button, self.send_button):
             button_row.addWidget(button)
         button_row.addStretch(1)
         layout.addLayout(button_row)
@@ -81,6 +85,7 @@ class LocalReviewPanel(QGroupBox):
                 self._catalog.close()
                 self._catalog = None
             self.add_button.setEnabled(False)
+            self.send_button.setEnabled(False)
             self._error(f"No se pudo abrir el catálogo. No se sobrescribe: {exc}")
         else:
             self.status_label.setToolTip(str(catalog_path))
@@ -106,6 +111,15 @@ class LocalReviewPanel(QGroupBox):
         """Registros del servidor activo; los de otros servidores se ocultan."""
         server = self._server()
         return [record for record in self._records if record.server == server]
+
+    def included_records(self) -> list[LocalRecord]:
+        """Revisiones marcadas Incluir y sin error del servidor activo."""
+        return [record for record in self._visible_records()
+                if record.included and not record.error]
+
+    def _request_send(self) -> None:
+        if self._send_callback is not None:
+            self._send_callback()
 
     def refresh(self) -> None:
         """Actualiza el resumen y la tabla con el servidor activo."""
@@ -138,7 +152,8 @@ class LocalReviewPanel(QGroupBox):
         hidden_text = f" · {hidden} de otro servidor oculta(s)" if hidden else ""
         self.status_label.setText(
             f"{len(visible)} revisión(es){scope}{hidden_text}. "
-            "Edite tipo, título, temporada y destino; Incluir no envía nada. "
+            "Edite tipo, título, temporada y destino; marcar Incluir no envía nada. "
+            "«Enviar torrents» envía los marcados solo tras confirmar. "
             "Las rutas dependen de cada usuario; no se crean subcarpetas. "
             + ("Sin consulta remota: no se conoce el estado actual del servidor."
                if self._remote_torrents is None else
