@@ -14,12 +14,23 @@ correcciones, destinos elegidos y el historial de envíos, y en un JSON aparte l
 URL y los directorios de descarga. No hay vigilancia; las consultas del servidor
 siguen siendo temporales.
 
+**Subcarpeta por tipo:** «Configurar carpetas» incluye cinco casillas
+de **subcarpeta propia por tipo** (Película, Serie, Libro, Otros y Sin
+determinar), guardadas por servidor y desactivadas por defecto. La propuesta de
+destino reutiliza el mismo título y tipo, prefiere la serie por temporada y
+reconoce una carpeta ya existente con el mismo título en el primer nivel
+consultado; los casos ambiguos no proponen destino. El usuario revisa siempre el
+destino antes de enviar. La validación manual de este cambio en Windows está pendiente.
+
 El envío usa `POST /api/v2/torrents/add` con la sesión autenticada en memoria
 (cookies, cabeceras Origin/Referer y rechazo de redirecciones). Solo se envían
 los torrents marcados «Incluir» y únicamente tras una confirmación explícita por
 lote; marcar una fila no aprueba ni envía nada. Cada torrent se envía con su
 destino elegido (`savepath`) y `autoTMM=false` para que qBittorrent respete esa
-ruta; la aplicación no inventa subcarpetas de serie/temporada.
+ruta. No se envía `contentLayout`: qBittorrent aplica la configuración del
+servidor. Con la subcarpeta activada, la aplicación añade una carpeta de título
+al destino; si el torrent ya trae su propia carpeta, puede quedar una carpeta
+doble. La aplicación no mueve datos ya descargados.
 
 ## Instalación y configuración inicial
 
@@ -87,9 +98,13 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   pulsar el botón manualmente).
 - **Pestaña «Archivos descargados»:** botón «Configurar carpetas», que abre
   un diálogo para definir y ajustar todas las rutas de descarga y su tipo
-  (Película, Serie, Libro, Otros o «Sin determinar» como comodín). Doble clic
-  sobre una fila abre un navegador de carpetas del servidor para elegir la ruta
-  sin teclearla, y «Añadir» lo abre directamente para una ruta nueva. La lista
+  (Película, Serie, Libro, Otros o «Sin determinar» como comodín). Incluye un
+  grupo **«Subcarpeta propia por tipo»** con una casilla por cada uno de esos
+  cinco tipos, desactivadas por defecto y guardadas por servidor; marcar una
+  hace que la propuesta de destino añada una carpeta de título para ese tipo.
+  Doble clic sobre una fila abre un navegador de carpetas del servidor para
+  elegir la ruta sin teclearla, y «Añadir» lo abre directamente para una ruta
+  nueva. La lista
   está vacía en instalaciones nuevas; no se crean carpetas automáticamente. Botón
   «Consultar/Actualizar», que consulta **todos** los directorios configurados
   de una vez; cada uno se muestra en su propia pestaña interna con la tabla de
@@ -167,20 +182,38 @@ los destinos de las filas revisadas.
 - **Correcciones:** Tipo es un selector; Título y Temporada se editan con doble
   clic o F2. La clasificación parte del nombre del archivo y es conservadora:
   no decide que un nombre desconocido sea una película. Los cambios manuales
-  quedan identificados como tales. Al cambiar el tipo o la temporada, si el
-  destino estaba vacío o seguía siendo la propuesta automática, se recalcula;
-  un destino elegido a mano no se sobrescribe.
+  quedan identificados como tales. Al cambiar el tipo, la temporada o el
+  título, si el destino estaba vacío o coincide con la propuesta automática
+  calculada en ese momento, se recalcula. No se registra la procedencia: una ruta
+  elegida manualmente que coincida con esa propuesta también puede recalcularse.
+  Al reimportar un
+  archivo cuya identidad ya está en el catálogo de ese servidor, si hay una
+  sola coincidencia se copian sus datos revisados. Una coincidencia única por
+  título también puede sugerir título y tipo, marcada «título»: no acredita
+  identidad ni impide al usuario corregirlos.
 - **Destinos por usuario:** cada fila permite seleccionar o escribir su destino
   absoluto; también ofrece los directorios configurados de su tipo y los
   destinos ya guardados del mismo tipo. Doble clic sobre una fila abre el
   navegador de carpetas del servidor para elegir su destino (Título y Temporada
-  siguen editándose con doble clic). Películas y libros proponen su
-  directorio, sin crear carpetas por título o autor. Cuando un tipo tiene
-  varias alternativas conocidas, no se elige una automáticamente; la excepción
-  es que el título ya exista en un destino guardado o, para series, como carpeta
-  en los listados leídos al inicio, en cuyo caso se reutiliza esa ubicación.
-  En series, si entre los destinos guardados hay uno de la misma serie y
-  temporada, se prefiere ese sobre las demás alternativas.
+  siguen editándose con doble clic). El usuario revisa siempre el destino antes
+  de enviar: la aplicación solo propone y nunca impone una ruta.
+
+  **Propuesta automática:** se reutiliza el
+  destino guardado del mismo título y tipo; en series se prefiere primero el de
+  la misma temporada. Después se busca una carpeta ya listada cuyo nombre
+  coincida con el título, solo entre los directorios de ese tipo o «Sin
+  determinar»; el listado es temporal y de primer nivel, así que solo se
+  reconoce si ese nivel se consultó antes. Si solo hay una raíz del tipo (o un
+  único respaldo «Sin determinar»), se propone esa raíz; sin subcarpeta también
+  cuentan como raíces los destinos guardados del mismo tipo. Con la casilla
+  **Subcarpeta propia por tipo** activada se añade a la raíz el nombre real de la
+  carpeta encontrada o, si no la hay, el título como subcarpeta segura; un
+  título con separadores, `..`, caracteres inválidos o demasiado largo no forma
+  subcarpeta. Varias raíces o carpetas coincidentes distintas no proponen
+  destino: lo elige el usuario. La casilla cambia las propuestas nuevas y no
+  reescribe los destinos ya puestos en las filas. Películas y libros no crean
+  carpetas por título o autor salvo que esa opción esté activada.
+
   El tipo «Otros» agrupa lo que no es película, serie ni libro; un directorio
   «Sin determinar» actúa como respaldo cuando no hay uno del tipo concreto.
   Borrar los directorios no elimina las propuestas procedentes del catálogo.
@@ -192,9 +225,10 @@ los destinos de las filas revisadas.
   destinos guardados con una versión anterior quedaban «sin servidor»; al abrir
   esta versión se eliminan del catálogo local (los archivos `.torrent` del disco
   no se tocan), porque no pueden atribuirse con seguridad a un servidor. La
-  aplicación no añade subcarpetas
-  de serie/temporada: la estructura del torrent y la configuración del servidor
-  siguen mandando.
+  aplicación no crea subcarpetas de temporada: con la opción activada solo añade
+  una carpeta de título al `savepath`. El servidor sigue aplicando su
+  configuración y la estructura propia del torrent, de modo que puede aparecer
+  una carpeta doble; la aplicación no mueve datos ya descargados.
 - **Identidad exacta:** calcula el infohash sobre los bytes originales del
   diccionario `info`: SHA1 en v1, SHA256 en v2 y ambas identidades en híbridos.
   Archivos con distinto nombre pero la misma identidad son duplicados. La

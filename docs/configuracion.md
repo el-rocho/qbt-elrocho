@@ -4,7 +4,9 @@ Esta guía incluye la configuración neutral, la autenticación con sesión prop
 y la comprobación de compatibilidad de la Web API. Conexión y consulta de
 directorios validadas manualmente en Windows el 26-11-2026, con la corrección
 de login `042ec7a`. La aplicación no cambia preferencias del servidor; el envío
-de torrents se hace solo con aprobación explícita por lote.
+de torrents se hace solo con aprobación explícita por lote. La subcarpeta opcional
+por tipo y la propuesta de destino por título están pendientes de validación manual
+en Windows.
 
 ## Instalar y abrir
 
@@ -146,6 +148,19 @@ elija su tipo y pulse **Aceptar**. Las nuevas instalaciones empiezan con una lis
 vacía; las existentes conservan sus rutas guardadas. No es obligatorio dividir
 el almacenamiento por categorías.
 
+El mismo diálogo tiene un grupo **«Subcarpeta propia por tipo»** con una casilla
+para **Película, Serie, Libro, Otros y Sin determinar**. Las cinco están
+desactivadas por defecto y se guardan por servidor: marcar una hace que, para ese
+tipo, la propuesta de destino añada una carpeta de título dentro de la raíz,
+salvo que ya exista un destino guardado para ese título. No crea la carpeta ni
+mueve archivos; solo cambia la ruta que se propone enviar a qBittorrent.
+Desmarcarla vuelve al comportamiento sin subcarpeta. La casilla cambia las
+propuestas nuevas, no reescribe los destinos ya puestos en las filas: revísalos
+o vuelve a elegirlos.
+
+**Estado:** esta opción y la nueva propuesta de destino están pendientes de
+validación manual en Windows.
+
 Ejemplos orientativos, no valores preinstalados:
 
 | Entorno de qBittorrent | Ejemplo de destino |
@@ -176,7 +191,9 @@ WebUI se abra con `localhost`. No convierta automáticamente una ruta en otra.
 
 El diálogo valida el formato absoluto, no la existencia ni los permisos de
 escritura. **Consultar/Actualizar** solo lee el nivel inmediato; no comprueba
-si qBittorrent puede escribir. La aplicación no crea carpetas.
+si qBittorrent puede escribir. La aplicación no crea carpetas. La propuesta de
+destino usa ese listado temporal de primer nivel: si el nivel no se ha
+consultado, no reconoce carpetas existentes con el mismo título.
 
 Sin directorios configurados puede consultar torrents y revisar archivos. Los
 destinos del catálogo anterior siguen siendo candidatos; eliminar una raíz no
@@ -212,8 +229,13 @@ marcado no aprueba ni envía nada.
 
 Cada torrent se envía con su destino elegido (campo `savepath` de la Web API) y
 `autoTMM=false`, de modo que qBittorrent respete esa ruta en vez de aplicar su
-gestión automática. La aplicación no crea subcarpetas de serie ni de temporada:
-la estructura del torrent y los ajustes del servidor siguen mandando.
+gestión automática. No se envía `contentLayout`: la distribución de contenido la
+decide la configuración del servidor. La aplicación no crea subcarpetas de
+temporada; con la casilla de subcarpeta activada solo añade una carpeta de título
+al destino. Si el torrent ya trae su propia carpeta, pueden quedar dos carpetas
+anidadas con el mismo nombre o similar; la aplicación no mueve datos ya
+descargados ni corrige esa estructura. Revise el destino propuesto antes de
+confirmar: sigue siendo una propuesta y el usuario decide.
 
 Los envíos se ejecutan en secuencia con un diálogo de progreso y un aviso
 agregado al terminar; los errores idénticos se resumen juntos. Un 401/403
@@ -233,8 +255,9 @@ iniciada. Sin conexión o sin filas marcadas, el botón no envía nada y lo indi
 Se mantienen tres archivos separados del perfil del usuario:
 
 - `qbt-elrocho.json`: URL, directorios, modo, confirmación de configuración,
-  preferencia de consulta inicial y las URL por defecto recordadas para cada
-  modo conectado. No contiene secretos.
+  preferencia de consulta inicial, las URL por defecto recordadas para cada
+  modo conectado y las subcarpetas activadas por servidor y tipo. No contiene
+  secretos.
 - `qbt-elrocho.sqlite3`: catálogo local, correcciones e historial de envíos; no
   contiene resultados de consultas remotas ni credenciales.
 - `qbt-elrocho.ini`: anchos de columnas.
@@ -244,16 +267,18 @@ es `~/.config/el-rocho/`; puede variar con el entorno. La ayuda emergente del bo
 muestra la ubicación del catálogo. En Windows use esas rutas efectivas, sin
 suponer un nombre de usuario ni una unidad concreta.
 
-La configuración JSON versión 1, 2 y 3 se lee sin reescribirla al abrir. Si tenía
-URL válida, conserva el arranque automático y sus directorios, incluso si la
-lista está vacía; al guardar, esos directorios se asocian a la URL guardada.
-Al guardar un ajuste se escribe la versión 4 de forma atómica. Si la versión
-anterior no tenía URL, se solicita configuración: no se reconstruye una IP a
-partir de antiguos valores embebidos.
+La configuración JSON versiones 1 a 4 se lee sin reescribirla al abrir. Las
+versiones anteriores a la 5 no tienen el campo `subfolders`: sus pares
+(servidor, tipo) quedan desactivados hasta que se marquen. Si la configuración
+tenía URL válida, conserva el arranque automático y sus directorios, incluso si
+la lista está vacía; al guardar, esos directorios se asocian a la URL guardada.
+Al guardar un ajuste se escribe la versión 5 de forma atómica, con esa lista de
+subcarpetas. Si la versión anterior no tenía URL, se solicita configuración: no
+se reconstruye una IP a partir de antiguos valores embebidos.
 
 Antes de actualizar o volver a una versión anterior, haga una copia de los tres
 archivos con la aplicación cerrada. Las versiones antiguas pueden no admitir
-el JSON versión 4: restaure la copia compatible, no cambie el número de versión
+el JSON versión 5: restaure la copia compatible, no cambie el número de versión
 a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
 
 ## Si algo falla
@@ -276,11 +301,16 @@ a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
   guardó y la configuración en memoria no se sustituye por el borrador.
 - **Consulta en curso:** cancelar descarta el resultado, pero espera a que termine
   la petición. Cerrar la ventana también espera sin destruir el trabajador.
+- **Carpeta doble al descargar:** si activó la subcarpeta por tipo y el torrent
+  ya incluye su propia carpeta, qBittorrent puede crear dos niveles anidados. La
+  aplicación no mueve los datos ya descargados; desmarque la casilla si no la
+  necesita y elija el destino antes de enviar.
 
 En esta fase los lotes aún usan progreso modal y un aviso agregado al terminar.
 El progreso no modal y el almacén seguro opcional de credenciales son fases
 posteriores, no funciones ya entregadas. El aislamiento de destinos por
 servidor, la importación de la carpeta del servidor y el envío de torrents con
-aprobación por lote sí están implementados.
+aprobación por lote y la subcarpeta por tipo están implementados; esta última
+está pendiente de validación manual en Windows.
 
 [Volver al README](../README.md)

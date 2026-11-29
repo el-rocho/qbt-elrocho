@@ -1,9 +1,10 @@
 """Configuración de dominio de la aplicación: URL de la WebUI y directorios de descarga.
 
 Separada de las preferencias visuales (QSettings) y del catálogo de metadatos
-(SQLite): aquí viven la URL base y la lista de directorios de descarga,
-persistidas en un archivo JSON con escritura atómica. Las rutas son absolutas
-del servidor remoto, no del disco local de la aplicación.
+(SQLite): aquí viven la URL base, la lista de directorios de descarga y las
+preferencias de subcarpeta por servidor y tipo, persistidas en un archivo JSON
+con escritura atómica. Las rutas son absolutas del servidor remoto, no del
+disco local de la aplicación.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Tipos de directorio. "Sin determinar" actúa como comodín (respaldo): un
 # directorio donde el usuario guarda archivos de cualquier tipo.
@@ -43,6 +44,19 @@ class DirectoryConfig:
 
 
 @dataclass(frozen=True)
+class SubfolderConfig:
+    """Preferencia de subcarpeta para un servidor y un tipo de contenido.
+
+    ``enabled`` es ``False`` por defecto: sin una entrada encendida para el par
+    (servidor, tipo), no se añade subcarpeta.
+    """
+
+    server: str
+    kind: str
+    enabled: bool = False
+
+
+@dataclass(frozen=True)
 class AppConfig:
     base_url: str = ""
     directories: tuple[DirectoryConfig, ...] = ()
@@ -53,6 +67,21 @@ class AppConfig:
     # usar la sugerencia de fábrica de ese modo.
     local_url: str = ""
     remote_url: str = ""
+    # Una entrada por servidor y tipo; los pares ausentes equivalen a False.
+    subfolders: tuple[SubfolderConfig, ...] = ()
+
+    def subfolders_for(self, server: str) -> tuple[SubfolderConfig, ...]:
+        """Preferencias del servidor indicado, sin las de otros servidores."""
+        server = normalize_server(server)
+        return tuple(item for item in self.subfolders if item.server == server)
+
+    def subfolder_enabled(self, server: str, kind: str) -> bool:
+        """True solo si ese par (servidor, tipo) tiene la subcarpeta activada."""
+        server = normalize_server(server)
+        return any(
+            item.server == server and item.kind == kind and item.enabled
+            for item in self.subfolders
+        )
 
 
 def _is_absolute_path(value: str) -> bool:
@@ -102,6 +131,64 @@ def validate_directories(directories) -> tuple[DirectoryConfig, ...]:
     return tuple(result)
 
 
+def _validate_subfolder(entry: object) -> SubfolderConfig:
+    if not isinstance(entry, SubfolderConfig):
+        raise ConfigError("Cada subcarpeta debe ser de tipo SubfolderConfig")
+    if entry.kind not in DIRECTORY_KINDS:
+        raise ConfigError(
+            f"Tipo de subcarpeta no válido: {entry.kind!r}. "
+            f"Use uno de {', '.join(DIRECTORY_KINDS)}."
+        )
+    if type(entry.enabled) is not bool:
+        raise ConfigError("La opción de subcarpeta debe ser booleana")
+    if not isinstance(entry.server, str):
+        raise ConfigError("El servidor de la subcarpeta debe ser texto")
+    if any(ord(char) < 32 for char in entry.server):
+        raise ConfigError(
+            "El servidor de la subcarpeta no puede contener caracteres de control"
+        )
+    return SubfolderConfig(normalize_server(entry.server), entry.kind, entry.enabled)
+
+
+def validate_subfolders(subfolders) -> tuple[SubfolderConfig, ...]:
+    """Valida y normaliza las preferencias de subcarpeta; lanza ConfigError."""
+    seen: set[tuple[str, str]] = set()
+    result = []
+    for entry in subfolders:
+        entry = _validate_subfolder(entry)
+        key = (entry.server, entry.kind)
+        if key in seen:
+            raise ConfigError(
+                f"Preferencia de subcarpeta duplicada: {entry.kind} "
+                f"({entry.server or 'sin servidor'})"
+            )
+        seen.add(key)
+        result.append(entry)
+    return tuple(result)
+
+
+def replace_subfolders(config: AppConfig, server: str, subfolders) -> AppConfig:
+    """Sustituye las subcarpetas de ``server`` y conserva las de los demás.
+
+    Acepta ``None`` como lista vacía. Las entradas recibidas deben pertenecer al
+    servidor indicado; el resto de la configuración (directorios, URL, modo) no
+    cambia.
+    """
+    if not isinstance(config, AppConfig):
+        raise ConfigError("Se esperaba una configuración de tipo AppConfig")
+    server = normalize_server(server)
+    kept = tuple(
+        item for item in config.subfolders if normalize_server(item.server) != server
+    )
+    incoming = validate_subfolders(() if subfolders is None else subfolders)
+    for item in incoming:
+        if item.server != server:
+            raise ConfigError(
+                f"La preferencia de subcarpeta pertenece a otro servidor: {item.server!r}"
+            )
+    return _validate(replace(config, subfolders=kept + incoming))
+
+
 def _validate(config: AppConfig) -> AppConfig:
     """Normaliza y valida una configuración completa; lanza ConfigError si no es válida."""
     if not isinstance(config, AppConfig):
@@ -122,7 +209,11 @@ def _validate(config: AppConfig) -> AppConfig:
             raise ConfigError(
                 f"La URL por defecto del modo {label} no puede contener caracteres de control"
             )
-    return replace(config, directories=validate_directories(config.directories))
+    return replace(
+        config,
+        directories=validate_directories(config.directories),
+        subfolders=validate_subfolders(config.subfolders),
+    )
 
 
 def load(path: str | Path) -> AppConfig:
@@ -143,7 +234,7 @@ def load(path: str | Path) -> AppConfig:
     if not isinstance(data, dict):
         raise ConfigError("La configuración debe ser un objeto JSON")
     version = data.get("version")
-    if type(version) is not int or version not in (1, 2, 3, SCHEMA_VERSION):
+    if type(version) is not int or version not in (1, 2, 3, 4, SCHEMA_VERSION):
         raise ConfigError(
             f"Versión de configuración desconocida: {version!r} "
             f"(se esperaba {SCHEMA_VERSION}); no se modifica el archivo"
@@ -170,11 +261,28 @@ def load(path: str | Path) -> AppConfig:
          "setup_completed": data.get("setup_completed", False),
          "query_on_startup": data.get("query_on_startup", True)}
     )
+    subfolders = data.get("subfolders", [])
+    if not isinstance(subfolders, list):
+        raise ConfigError("El campo 'subfolders' debe ser una lista")
+    raw_subfolders = []
+    for entry in subfolders:
+        if not isinstance(entry, dict):
+            raise ConfigError("Cada subcarpeta debe ser un objeto JSON")
+        # Antes de la v5 no existía el campo; las entradas sin 'enabled' quedan
+        # desactivadas y los pares ausentes también valen False.
+        raw_subfolders.append(
+            SubfolderConfig(
+                entry.get("server", ""),
+                entry.get("kind", ""),
+                entry.get("enabled", False),
+            )
+        )
     return _validate(AppConfig(
         base_url=base_url,
         directories=tuple(raw_directories),
         local_url=local_url,
         remote_url=remote_url,
+        subfolders=tuple(raw_subfolders),
         **options,
     ))
 
@@ -198,6 +306,10 @@ def save(config: AppConfig, path: str | Path) -> None:
         "directories": [
             {"path": directory.path, "kind": directory.kind, "server": directory.server}
             for directory in validated.directories
+        ],
+        "subfolders": [
+            {"server": item.server, "kind": item.kind, "enabled": item.enabled}
+            for item in validated.subfolders
         ],
     }
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"

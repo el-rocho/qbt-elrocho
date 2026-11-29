@@ -73,6 +73,78 @@ class LocalReviewTests(unittest.TestCase):
         self.assertTrue(first.exists())
         self.assertTrue(duplicate.exists())
 
+    def test_directory_dialog_saves_subfolder_for_current_server(self):
+        from qbt.directory_dialog import DirectoryConfigDialog
+        from qbt.config import load
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        def accept(dialog):
+            dialog.subfolder_checks["Serie"].setChecked(True)
+            dialog._accept()
+            return dialog.result()
+        with mock.patch.object(DirectoryConfigDialog, "exec", accept):
+            window._open_directory_config()
+        self.assertTrue(window._app_config.subfolder_enabled("http://servidor-a", "Serie"))
+        self.assertTrue(load(self.root / "widths.json").subfolder_enabled("http://servidor-a", "Serie"))
+        self.assertFalse(window._app_config.subfolder_enabled("http://servidor-b", "Serie"))
+
+    def test_import_uses_subfolder_policy_for_active_server(self):
+        from qbt.config import SubfolderConfig
+        source = self.root / "Demo.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, subfolders=(
+            SubfolderConfig("", "Serie", True),
+        ))
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination, "/library/series/Demo")
+
+    def test_changing_title_recomputes_an_automatic_destination(self):
+        source = self.root / "Demo.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.import_files([str(source)])
+        def proposed(kind, title, *args, **kwargs):
+            return "/otra/carpeta" if title == "Título corregido" else DEFAULT_PATHS[1]
+        with mock.patch("qbt.local_review.propose_destination", side_effect=proposed):
+            window.local_table.item(0, 2).setText("Título corregido")
+        self.assertEqual(window.local_group._records[0].title, "Título corregido")
+        self.assertEqual(window.local_table.cellWidget(0, 5).currentText(), "/otra/carpeta")
+
+    def test_new_unclassified_torrent_reuses_matching_catalog_title_and_type(self):
+        first = self.root / "Mi.Serie.S01E01.torrent"
+        second = self.root / "Mi.Serie.torrent"
+        make_torrent(first)
+        make_torrent(second, byte=b"b")
+        window = self.window()
+        window.import_files([str(first), str(second)])
+        self.assertEqual(window.local_group._records[1].kind, "Serie")
+        self.assertEqual(window.local_group._records[1].title, "Mi Serie")
+        self.assertEqual(window.local_group._records[1].confidence, "título")
+        self.assertEqual(window.local_group._records[1].destination, "/library/series")
+
+    def test_duplicate_does_not_replace_a_known_type_with_undetermined(self):
+        first = self.root / "original.torrent"
+        duplicate = self.root / "Serie.S01E01.torrent"
+        duplicate.write_bytes(make_torrent(first))
+        window = self.window()
+        window.import_files([str(first), str(duplicate)])
+        self.assertEqual(window.local_group._records[0].kind, "Sin determinar")
+        self.assertEqual(window.local_group._records[1].kind, "Serie")
+
+    def test_duplicate_inherits_reviewed_title_and_type_from_same_server(self):
+        first = self.root / "original.S01E01.torrent"
+        duplicate = self.root / "copia.torrent"
+        duplicate.write_bytes(make_torrent(first))
+        window = self.window()
+        window.import_files([str(first)])
+        window.local_table.item(0, 2).setText("Título corregido")
+        window.import_files([str(duplicate)])
+        record = window.local_group._visible_records()[1]
+        self.assertEqual(record.title, "Título corregido")
+        self.assertEqual(record.kind, "Serie")
+        self.assertFalse(record.included)
+
     def test_remote_exact_duplicates_exclude_rows_and_remote_data_is_discarded_on_url_change(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)

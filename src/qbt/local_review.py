@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from .catalog import Catalog, CatalogError, LocalRecord
 from .classification import classify
-from .destinations import candidate_destinations, propose_destination
+from .destinations import candidate_destinations, normalize_title, propose_destination
 from .torrent import TorrentError, read_torrent
 from .review import find_matches
 from .style import SEND_BUTTON_QSS, TABLE_SELECTION_QSS
@@ -27,13 +27,14 @@ def _valid_destination(value: str) -> bool:
 
 class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
-                 browser_opener=None, send_callback=None) -> None:
+                 browser_opener=None, send_callback=None, subfolder_enabled=None) -> None:
         super().__init__("Archivos locales")
         self._directories = directories
         self._dir_cache = dir_cache
         self._server = server if server is not None else (lambda: "")
         self._browser_opener = browser_opener
         self._send_callback = send_callback
+        self._subfolder_enabled = subfolder_enabled or (lambda kind: False)
         self._rendering = False
         self._last_save_error: str | None = None
         self._records: list[LocalRecord] = []
@@ -163,7 +164,7 @@ class LocalReviewPanel(QGroupBox):
     def _proposed_destination(self, kind: str, title: str, season: int | None = None) -> str:
         return propose_destination(
             kind, title, self._directories(), self._records, self._dir_cache(), season,
-            self._server(),
+            self._server(), subfolder=self._subfolder_enabled(kind),
         )
 
     def _on_row_double_clicked(self, row: int, column: int) -> None:
@@ -209,6 +210,25 @@ class LocalReviewPanel(QGroupBox):
                     continue  # Reimportar la misma identidad conserva las correcciones.
                 proposal = classify(source)
                 v1, v2, error = identity.info_hash_v1, identity.info_hash_v2, ""
+                matches, _ = find_matches(v1, v2, proposal.title, [
+                    asdict(r) for r in self._records
+                    if r.source != source and r.server == self._server()
+                ])
+                if len(matches) == 1:
+                    match = matches[0]
+                    kind = match["kind"] if match["kind"] != "Sin determinar" else proposal.kind
+                    proposal = replace(proposal, kind=kind, title=match["title"],
+                                       season=match["season"], quality=match["quality"],
+                                       confidence="catálogo")
+                else:
+                    matching = [r for r in self._records if r.source != source
+                                and r.server == self._server()
+                                and normalize_title(r.title) == normalize_title(proposal.title)
+                                and (proposal.kind == "Sin determinar" or r.kind == proposal.kind)]
+                    identities = {(r.title, r.kind) for r in matching}
+                    if len(identities) == 1:
+                        title, kind = identities.pop()
+                        proposal = replace(proposal, title=title, kind=kind, confidence="título")
             destination = self._proposed_destination(proposal.kind, proposal.title, proposal.season)
             record = LocalRecord(source, v1, v2, proposal.kind, proposal.title,
                                  proposal.season, proposal.quality, proposal.confidence,
@@ -332,19 +352,20 @@ class LocalReviewPanel(QGroupBox):
                 # editingFinished con el mismo texto; reconstruir aquí el
                 # desplegable lo cerraría sin que hubiera cambio real.
                 return
-        if "kind" in changes or "season" in changes:
+        if "kind" in changes or "season" in changes or "title" in changes:
             changes["confidence"] = "manual"
             prior = [record for record in self._records if record.source != source]
             new_kind = changes.get("kind", record.kind)
+            new_title = changes.get("title", record.title)
             new_season = changes.get("season", record.season)
             old_proposal = propose_destination(
                 record.kind, record.title, self._directories(), prior, self._dir_cache(),
-                record.season, self._server(),
+                record.season, self._server(), subfolder=self._subfolder_enabled(record.kind),
             )
             if not record.destination or record.destination == old_proposal:
                 changes["destination"] = propose_destination(
-                    new_kind, record.title, self._directories(), prior, self._dir_cache(),
-                    new_season, self._server(),
+                    new_kind, new_title, self._directories(), prior, self._dir_cache(),
+                    new_season, self._server(), subfolder=self._subfolder_enabled(new_kind),
                 )
         if "destination" in changes:
             # El destino queda asociado al servidor para el que se elige.

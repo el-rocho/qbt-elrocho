@@ -8,7 +8,10 @@ from qbt.config import (
     ConfigError,
     DIRECTORY_KINDS,
     DirectoryConfig,
+    SCHEMA_VERSION,
+    SubfolderConfig,
     load,
+    replace_subfolders,
     save,
 )
 
@@ -62,7 +65,7 @@ class ConfigFileTests(ConfigTempDir):
         )
         self.assertEqual(path.read_text(encoding="utf-8"), original)
         save(loaded, path)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], 4)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], SCHEMA_VERSION)
         self.assertEqual(load(path), loaded)
 
     def test_v2_config_associates_existing_directories_with_base_url(self):
@@ -296,19 +299,212 @@ class ConfigValidationTests(unittest.TestCase):
         )
 
 
+class SubfolderConfigTests(ConfigTempDir):
+    def test_defaults_disable_every_kind_for_every_server(self):
+        default = AppConfig()
+        self.assertEqual(default.subfolders, ())
+        self.assertEqual(default.subfolders_for("http://x:8080"), ())
+        for kind in DIRECTORY_KINDS:
+            with self.subTest(kind=kind):
+                self.assertIs(default.subfolder_enabled("http://x:8080", kind), False)
+        self.assertIs(default.subfolder_enabled("", DIRECTORY_KINDS[0]), False)
+
+    def test_save_round_trips_subfolders_per_server_and_kind(self):
+        path = self.dir / "subcarpetas.json"
+        saved = AppConfig(
+            base_url="http://10.0.4.56:8080",
+            directories=(directory("/mnt/descargas/peliculas", "Película"),),
+            subfolders=(
+                SubfolderConfig("http://10.0.4.56:8080", "Película", True),
+                SubfolderConfig("http://10.0.4.56:8080", "Serie", False),
+                SubfolderConfig("http://192.168.0.50:8080", "Libro", True),
+            ),
+        )
+        save(saved, path)
+        self.assertEqual(load(path), saved)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["version"], SCHEMA_VERSION)
+        self.assertEqual(
+            payload["subfolders"],
+            [
+                {"server": "http://10.0.4.56:8080", "kind": "Película", "enabled": True},
+                {"server": "http://10.0.4.56:8080", "kind": "Serie", "enabled": False},
+                {"server": "http://192.168.0.50:8080", "kind": "Libro", "enabled": True},
+            ],
+        )
+
+    def test_subfolder_enabled_matches_exact_server_and_kind(self):
+        configured = AppConfig(
+            subfolders=(
+                SubfolderConfig("http://servidor:8080", "Serie", True),
+                SubfolderConfig("http://servidor:8080", "Libro", False),
+            )
+        )
+        self.assertIs(configured.subfolder_enabled("http://servidor:8080/", "Serie"), True)
+        self.assertIs(configured.subfolder_enabled("http://servidor:8080", "Libro"), False)
+        self.assertIs(configured.subfolder_enabled("http://servidor:8080", "Película"), False)
+        self.assertIs(configured.subfolder_enabled("http://otro:8080", "Serie"), False)
+        self.assertEqual(
+            configured.subfolders_for("http://servidor:8080/"),
+            (
+                SubfolderConfig("http://servidor:8080", "Serie", True),
+                SubfolderConfig("http://servidor:8080", "Libro", False),
+            ),
+        )
+        self.assertEqual(configured.subfolders_for("http://otro:8080"), ())
+
+    def test_version_4_config_loads_with_every_subfolder_disabled(self):
+        path = self.dir / "v4.json"
+        original = json.dumps({
+            "version": 4,
+            "base_url": "http://servidor:8080",
+            "connection_mode": "remote",
+            "setup_completed": True,
+            "query_on_startup": False,
+            "local_url": "http://127.0.0.1:9090",
+            "remote_url": "http://192.168.0.50:8080",
+            "directories": [{"path": "/library", "kind": "Libro",
+                             "server": "http://servidor:8080"}],
+        })
+        path.write_text(original, encoding="utf-8")
+        loaded = load(path)
+        self.assertEqual(loaded.subfolders, ())
+        self.assertFalse(loaded.query_on_startup)
+        self.assertEqual(loaded.local_url, "http://127.0.0.1:9090")
+        self.assertEqual(loaded.directories,
+                         (DirectoryConfig("/library", "Libro", "http://servidor:8080"),))
+        for kind in DIRECTORY_KINDS:
+            self.assertFalse(loaded.subfolder_enabled("http://servidor:8080", kind))
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+        save(loaded, path)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], SCHEMA_VERSION)
+        self.assertEqual(load(path), loaded)
+
+    def test_rejects_bad_subfolder_shapes_on_load(self):
+        for subfolders in ("no-lista", [1], [{"server": "/x", "kind": "Película", "enabled": "sí"}]):
+            with self.subTest(subfolders=subfolders):
+                path = self.dir / "subcarpetas-invalidas.json"
+                path.write_text(
+                    json.dumps({"version": 5, "base_url": "", "subfolders": subfolders}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ConfigError):
+                    load(path)
+
+    def test_rejects_unknown_schema_version_beyond_5(self):
+        path = self.dir / "futuro.json"
+        path.write_text(json.dumps({"version": 6}), encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            load(path)
+
+    def test_replace_subfolders_keeps_other_servers_and_the_rest_of_config(self):
+        original = AppConfig(
+            base_url="http://192.168.0.50:8080",
+            directories=(
+                DirectoryConfig("/mnt/a", "Película", "http://a:8080"),
+                DirectoryConfig("/mnt/b", "Serie", "http://b:8080"),
+            ),
+            query_on_startup=False,
+            subfolders=(
+                SubfolderConfig("http://a:8080", "Serie", True),
+                SubfolderConfig("http://b:8080", "Libro", True),
+            ),
+        )
+        updated = replace_subfolders(
+            original,
+            "http://a:8080/",
+            (
+                SubfolderConfig("http://a:8080", "Serie", False),
+                SubfolderConfig("http://a:8080", "Otros", True),
+            ),
+        )
+        self.assertEqual(
+            updated.subfolders,
+            (
+                SubfolderConfig("http://b:8080", "Libro", True),
+                SubfolderConfig("http://a:8080", "Serie", False),
+                SubfolderConfig("http://a:8080", "Otros", True),
+            ),
+        )
+        self.assertEqual(updated.base_url, original.base_url)
+        self.assertEqual(updated.directories, original.directories)
+        self.assertFalse(updated.query_on_startup)
+        self.assertTrue(updated.subfolder_enabled("http://a:8080", "Otros"))
+        self.assertFalse(updated.subfolder_enabled("http://a:8080", "Serie"))
+        self.assertTrue(updated.subfolder_enabled("http://b:8080", "Libro"))
+
+    def test_replace_subfolders_rejects_entries_from_another_server(self):
+        with self.assertRaises(ConfigError) as caught:
+            replace_subfolders(
+                AppConfig(),
+                "http://a:8080",
+                (SubfolderConfig("http://b:8080", "Serie", True),),
+            )
+        self.assertIn("servidor", str(caught.exception))
+
+
+class SubfolderValidationTests(unittest.TestCase):
+    def assert_rejected(self, subfolders, fragment):
+        with self.assertRaises(ConfigError) as caught:
+            save(AppConfig(subfolders=subfolders), Path(tempfile.mkdtemp()) / "config.json")
+        self.assertIn(fragment, str(caught.exception))
+
+    def test_rejects_duplicate_server_and_kind(self):
+        self.assert_rejected(
+            (
+                SubfolderConfig("http://a:8080", "Serie", True),
+                SubfolderConfig("  http://a:8080/  ", "Serie", False),
+            ),
+            "duplicada",
+        )
+
+    def test_rejects_unknown_kind(self):
+        self.assert_rejected((SubfolderConfig("http://a:8080", "Música", True),), "Tipo")
+
+    def test_rejects_non_boolean_enabled(self):
+        self.assert_rejected((SubfolderConfig("http://a:8080", "Serie", 1),), "booleana")
+
+    def test_rejects_non_text_server(self):
+        self.assert_rejected((SubfolderConfig(123, "Serie", True),), "servidor")
+
+    def test_rejects_control_char_in_server(self):
+        self.assert_rejected((SubfolderConfig("http://a\n:8080", "Serie", True),), "control")
+
+    def test_rejects_foreign_object(self):
+        self.assert_rejected((("http://a:8080", "Serie", True),), "SubfolderConfig")
+
+    def test_normalizes_whitespace_and_trailing_slash_in_server(self):
+        validated = replace_subfolders(
+            AppConfig(),
+            "  http://a:8080/  ",
+            (SubfolderConfig("http://a:8080", "Serie", True),),
+        )
+        self.assertEqual(
+            validated.subfolders,
+            (SubfolderConfig("http://a:8080", "Serie", True),),
+        )
+
+
 class ContractShapeTests(unittest.TestCase):
     def test_app_config_field_order_defaults_and_immutability(self):
         self.assertEqual(
             list(AppConfig.__dataclass_fields__),
             ["base_url", "directories", "connection_mode", "setup_completed",
-             "query_on_startup", "local_url", "remote_url"],
+             "query_on_startup", "local_url", "remote_url", "subfolders"],
         )
         self.assertEqual(AppConfig.__dataclass_fields__["base_url"].default, "")
         self.assertEqual(AppConfig.__dataclass_fields__["directories"].default, ())
         self.assertEqual(AppConfig.__dataclass_fields__["local_url"].default, "")
         self.assertEqual(AppConfig.__dataclass_fields__["remote_url"].default, "")
+        self.assertEqual(AppConfig.__dataclass_fields__["subfolders"].default, ())
         with self.assertRaises(AttributeError):
             config().base_url = "otra"
+
+    def test_subfolder_config_field_order_and_immutability(self):
+        self.assertEqual(list(SubfolderConfig.__dataclass_fields__), ["server", "kind", "enabled"])
+        self.assertEqual(SubfolderConfig.__dataclass_fields__["enabled"].default, False)
+        with self.assertRaises(AttributeError):
+            SubfolderConfig("", "Serie").enabled = True
 
     def test_directory_config_field_order_and_immutability(self):
         self.assertEqual(list(DirectoryConfig.__dataclass_fields__), ["path", "kind", "server"])
