@@ -141,7 +141,7 @@ no configura el servidor, el cortafuegos ni los certificados.
 
 ## Directorios de almacenamiento
 
-Abra **Archivos descargados → Configurar directorios → Añadir**. Escriba la ruta,
+Abra **Archivos descargados → Configurar carpetas → Añadir**. Escriba la ruta,
 elija su tipo y pulse **Aceptar**. Las nuevas instalaciones empiezan con una lista
 vacía; las existentes conservan sus rutas guardadas. No es obligatorio dividir
 el almacenamiento por categorías.
@@ -158,7 +158,7 @@ Ejemplos orientativos, no valores preinstalados:
 
 1. Abra en el Explorador la carpeta que quiere consultar.
 2. Pulse **Ctrl+L** en la barra de dirección y copie la ruta completa.
-3. Péguela en **Configurar directorios**, sin comillas y sin duplicar las barras.
+3. Péguela en **Configurar carpetas**, sin comillas y sin duplicar las barras.
 
 El nombre visible **Descargas** puede corresponder, por ejemplo, a
 `C:\Users\Ana\Downloads`, estar en OneDrive o en otra unidad. No traduzca ni
@@ -175,7 +175,7 @@ contenedor, la ruta interna puede ser distinta de la del anfitrión aunque la
 WebUI se abra con `localhost`. No convierta automáticamente una ruta en otra.
 
 El diálogo valida el formato absoluto, no la existencia ni los permisos de
-escritura. **Consultar directorios** solo lee el nivel inmediato; no comprueba
+escritura. **Consultar/Actualizar** solo lee el nivel inmediato; no comprueba
 si qBittorrent puede escribir. La aplicación no crea carpetas.
 
 Sin directorios configurados puede consultar torrents y revisar archivos. Los
@@ -188,9 +188,9 @@ local (los archivos `.torrent` del disco no se tocan).
 
 ## Examinar carpetas del servidor
 
-En **Configurar directorios**, doble clic sobre una fila abre el navegador para
-esa ruta y **«Añadir»** lo abre directamente para una ruta nueva. En la revisión
-local, doble clic sobre una fila abre el navegador para elegir su destino, salvo
+En **Configurar carpetas**, doble clic sobre una fila abre el navegador para
+esa ruta y **«Añadir»** lo abre directamente para una ruta nueva. En
+**Archivos locales**, doble clic sobre una fila abre el navegador para elegir su destino, salvo
 sobre Título y Temporada, que se editan con doble clic. El
 navegador recorre las carpetas del servidor un nivel por consulta, empezando por
 la ruta actual o por la raíz (`/`). Haga doble clic en una carpeta para entrar,
@@ -268,7 +268,7 @@ a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
 - **Redirección:** escriba directamente la URL final; no se siguen redirecciones.
 - **Configuración ilegible, incompatible o URL guardada inválida:** se muestra
   un aviso persistente, no se inicia ninguna consulta automática y el archivo
-  queda protegido contra guardados desde la interfaz; «Configurar directorios»
+  queda protegido contra guardados desde la interfaz; «Configurar carpetas»
   queda deshabilitado. Cierre la aplicación,
   haga una copia y restaure una configuración compatible. Si desea empezar de
   nuevo, aparte únicamente el JSON y reabra; no borre el catálogo ni el INI.

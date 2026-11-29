@@ -70,17 +70,20 @@ DEFAULT_COLUMN_WIDTHS = {
 }
 MIN_COLUMN_WIDTH = 1
 MAX_COLUMN_WIDTH = 4000
-IDLE_CONNECTION_TEXT = (
-    "Sin conexión. Pulse «Consultar versión» o consulte desde una pestaña; "
-    "no se guardan credenciales."
-)
-IDLE_TORRENTS_TEXT = (
-    "Sin consultar. Pulse «Consultar torrents» para leer la lista remota (solo lectura)."
-)
-IDLE_DIRECTORY_TEXT = (
-    "Sin consultar. Pulse «Consultar directorios» para leer el nivel inmediato "
-    "de cada directorio configurado."
-)
+CONNECTION_MODE_LABELS = {
+    "offline": "Sin conexión",
+    "local": "Red local",
+    "remote": "Remoto",
+}
+
+
+def _connection_mode_text(mode: str) -> str:
+    """Etiqueta breve del modo de conexión activo de la cabecera."""
+    return f"Modo de conexión: {CONNECTION_MODE_LABELS.get(mode, mode)}"
+
+
+IDLE_TORRENTS_TEXT = ""
+IDLE_DIRECTORY_TEXT = ""
 # Contexto de las validaciones locales de la pestaña «Archivos descargados»:
 # se usa el prefijo para enrutar también los errores previos a la consulta.
 DIRECTORY_CONTEXT = "directory:"
@@ -317,7 +320,7 @@ class MainWindow(QMainWindow):
             except ValueError as exc:
                 self._config_load_error = str(exc)
                 self._app_config = AppConfig()
-        self.setWindowTitle(f"Gestor qBittorrent — revisión local y consulta remota (v{__version__})")
+        self.setWindowTitle(f"Gestor archivos qBittorrent -- v{__version__}")
         self.setWindowIcon(_load_app_icon())
         self.resize(1000, 780)
         self.busy = False
@@ -359,7 +362,7 @@ class MainWindow(QMainWindow):
             self.local_table.setColumnWidth(column, width)
         root.addWidget(local_group)
 
-        remote_group = QGroupBox("qBittorrent — consulta de solo lectura")
+        remote_group = QGroupBox("Archivos qBittorrent")
         self.remote_group = remote_group
         remote_layout = QVBoxLayout(remote_group)
 
@@ -373,17 +376,17 @@ class MainWindow(QMainWindow):
         self.connection_config_button.setToolTip(str(self._config_path or "Configuración en memoria"))
         self.connection_config_button.clicked.connect(self._open_connection_config)
         url_row.addWidget(self.connection_config_button)
-        self.version_button = QPushButton("Consultar versión")
+        self.version_button = QPushButton("Test conexión")
         self.version_button.clicked.connect(self.query_version)
         url_row.addWidget(self.version_button)
-        self.cancel_button = QPushButton("Cancelar consulta")
+        self.cancel_button = QPushButton("Cancelar Test")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_query)
         url_row.addWidget(self.cancel_button)
         remote_layout.addLayout(url_row)
 
         # Cabecera común: URL, versión y mensajes de conexión/validación de URL.
-        self.connection_label = QLabel(IDLE_CONNECTION_TEXT)
+        self.connection_label = QLabel(_connection_mode_text(self._app_config.connection_mode))
         self.connection_label.setWordWrap(True)
         # Las rutas remotas pueden contener "<" o "&": nunca interpretar HTML.
         self.connection_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -422,7 +425,7 @@ class MainWindow(QMainWindow):
         torrents_page = QWidget()
         torrents_layout = QVBoxLayout(torrents_page)
         torrents_row = QHBoxLayout()
-        self.torrents_button = QPushButton("Consultar torrents")
+        self.torrents_button = QPushButton("Actualizar")
         self.torrents_button.clicked.connect(self.query_torrents)
         torrents_row.addWidget(self.torrents_button)
         torrents_row.addStretch(1)
@@ -446,10 +449,10 @@ class MainWindow(QMainWindow):
         directory_page = QWidget()
         directory_layout = QVBoxLayout(directory_page)
         directory_row = QHBoxLayout()
-        self.directory_config_button = QPushButton("Configurar directorios")
+        self.directory_config_button = QPushButton("Configurar carpetas")
         self.directory_config_button.clicked.connect(self._open_directory_config)
         directory_row.addWidget(self.directory_config_button)
-        self.directory_button = QPushButton("Consultar directorios")
+        self.directory_button = QPushButton("Consultar/Actualizar")
         self.directory_button.clicked.connect(self.query_directories)
         directory_row.addWidget(self.directory_button)
         directory_row.addStretch(1)
@@ -472,13 +475,8 @@ class MainWindow(QMainWindow):
         root.addWidget(remote_group, 1)
         self.setCentralWidget(central)
         self.table = self.local_table  # compatibilidad con la etapa anterior
-        self.statusBar().showMessage(
-            "Envío con aprobación explícita por lote; no se guardan credenciales"
-        )
         self._restore_column_widths()
         self._set_busy(False)
-        if self._app_config.connection_mode == "offline":
-            self._show_neutral("Modo sin conexión. Puede continuar con la revisión local.")
 
     # --- anchos de columna persistidos ----------------------------------
 
@@ -580,7 +578,7 @@ class MainWindow(QMainWindow):
         if not self._directories():
             self._show_neutral(
                 "No hay directorios configurados para este servidor. "
-                "Abra «Configurar directorios».", DIRECTORY_CONTEXT
+                "Abra «Configurar carpetas».", DIRECTORY_CONTEXT
             )
 
     def _show_config_error(self, message: str) -> None:
@@ -748,7 +746,7 @@ class MainWindow(QMainWindow):
                 "Consulte de nuevo en la pestaña correspondiente."
             )
         else:
-            self._show_neutral(IDLE_CONNECTION_TEXT)
+            self._show_neutral(_connection_mode_text(self._app_config.connection_mode))
 
     def _client_for_url(self, base_url: str) -> QBittorrentClient:
         if self._client is None or self._client.base_url != base_url:
@@ -859,7 +857,7 @@ class MainWindow(QMainWindow):
         if not paths:
             self._show_error(
                 "No hay directorios configurados para este servidor. "
-                "Abra «Configurar directorios».", DIRECTORY_CONTEXT
+                "Abra «Configurar carpetas».", DIRECTORY_CONTEXT
             )
             return
         items = [
@@ -1035,7 +1033,7 @@ class MainWindow(QMainWindow):
             self.url_edit.blockSignals(False)
         self._set_busy(False)
         self._show_neutral(
-            "Modo sin conexión. Puede continuar con la revisión local." if mode == "offline" else
+            _connection_mode_text(mode) if mode == "offline" else
             "Configuración guardada. Consulte desde una pestaña cuando lo desee."
         )
         dialog.accept()

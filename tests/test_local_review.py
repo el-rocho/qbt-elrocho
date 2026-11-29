@@ -86,7 +86,7 @@ class LocalReviewTests(unittest.TestCase):
         # Cambiar de servidor descarta los datos remotos y oculta el registro anterior.
         window.url_edit.setText("http://servidor-b")
         self.assertEqual(window.local_table.rowCount(), 0)
-        self.assertIn("Sin consulta remota", window.local_status_label.text())
+        self.assertIsNone(window.local_group._remote_torrents)
         self.assertFalse(window.local_group._records[0].included)
 
     def test_multiple_series_roots_require_choice_without_appending_title_or_season(self):
@@ -434,7 +434,7 @@ class LocalReviewTests(unittest.TestCase):
             window.local_group.clear_all()
 
         self.assertEqual(window.local_table.rowCount(), 0)
-        self.assertIn("0 revisión", window.local_status_label.text())
+        self.assertEqual(window.local_group._records, [])
         self.assertTrue(source.exists())
         self.assertTrue(other.exists())
 

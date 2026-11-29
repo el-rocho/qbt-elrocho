@@ -44,18 +44,18 @@ desde el Explorador (Ctrl+L), sin comillas; por ejemplo,
 `C:\Users\Ana\Downloads`, si esa es su ubicación real. El nombre visible «Descargas»
 no permite deducir la ruta; `C:\Descargas` solo sirve si existe esa carpeta.
 Se puede examinar la raíz del servidor para elegir una carpeta sin teclear la
-ruta (doble clic sobre una fila o «Añadir» en «Configurar directorios», y doble
-clic sobre una fila en la revisión local); los directorios y los destinos se
+ruta (doble clic sobre una fila o «Añadir» en «Configurar carpetas», y doble
+clic sobre una fila en «Archivos locales»); los directorios y los destinos se
 asocian al servidor donde se definieron y no se mezclan entre instalaciones.
 
 ## Interfaz
 
-La ventana mantiene dos secciones verticales: arriba la **revisión local** y
-abajo la **consulta remota**, que se organiza en dos pestañas. El panel remoto
+La ventana mantiene dos secciones verticales: arriba **Archivos locales** y
+abajo **Archivos qBittorrent**, que se organiza en dos pestañas. El panel remoto
 tiene un marco propio, títulos de pestaña ampliados y mayor separación respecto
-a la cabecera de conexión; Revisión local conserva su estilo.
+a la cabecera de conexión; Archivos locales conserva su estilo.
 
-- **Revisión local (superior):** selección y lectura de `.torrent`, clasificación
+- **Archivos locales (superior):** selección y lectura de `.torrent`, clasificación
   heurística y catálogo SQLite. Permite corregir tipo, título y temporada,
   elegir un destino y marcar Incluir. La lista muestra solo las revisiones
   asociadas al servidor conectado; al cambiar de URL se ocultan las de otros
@@ -74,24 +74,24 @@ a la cabecera de conexión; Revisión local conserva su estilo.
   resultado); tras un envío exitoso la fila se desmarca automáticamente para no
   reenviarla, mientras que un fallo la deja marcada para revisarla.
 - **Cabecera común de qBittorrent:** URL editable cuando no hay trabajo y no se
-  está en modo sin conexión (vacía en instalaciones nuevas), botón «Configuración», «Consultar versión» y botón
-  «Cancelar consulta». Los mensajes de «Consultar versión» aparecen en la
+  está en modo sin conexión (vacía en instalaciones nuevas), botón «Configuración», «Test conexión» y botón
+  «Cancelar Test». Los mensajes de «Test conexión» aparecen en la
   etiqueta común bajo la URL. La URL válida se guarda al editarla y se restaura
   al reabrir. En una instalación nueva, confirme el asistente con «Guardar»
   para completar la configuración; escribir en la cabecera no lo completa.
-- **Pestaña «Archivos .torrent»:** botón «Consultar torrents», su etiqueta de estado y
+- **Pestaña «Archivos .torrent»:** botón «Actualizar», su etiqueta de estado y
   la tabla de solo lectura con nombre, estado traducido, progreso y destino
   (`save_path`). La tabla no se puede editar. Al abrir, se consulta si la
   conexión está configurada, no está en modo sin conexión y la consulta inicial
   está activada; si la conexión falla se muestra un aviso modal (también al
   pulsar el botón manualmente).
-- **Pestaña «Archivos descargados»:** botón «Configurar directorios», que abre
+- **Pestaña «Archivos descargados»:** botón «Configurar carpetas», que abre
   un diálogo para definir y ajustar todas las rutas de descarga y su tipo
   (Película, Serie, Libro, Otros o «Sin determinar» como comodín). Doble clic
   sobre una fila abre un navegador de carpetas del servidor para elegir la ruta
   sin teclearla, y «Añadir» lo abre directamente para una ruta nueva. La lista
   está vacía en instalaciones nuevas; no se crean carpetas automáticamente. Botón
-  «Consultar directorios», que consulta **todos** los directorios configurados
+  «Consultar/Actualizar», que consulta **todos** los directorios configurados
   de una vez; cada uno se muestra en su propia pestaña interna con la tabla de
   archivos y carpetas del nivel inmediato. La lectura **no es recursiva**: solo
   se lista el nivel inmediato de cada ruta. Las pestañas de carpeta pueden
@@ -188,7 +188,7 @@ los destinos de las filas revisadas.
   guardado se asocia a la URL del servidor con la que se definió; al cambiar de
   instalación solo se ofrecen y consultan los del servidor activo. Cada revisión
   del catálogo también se asocia al servidor con el que se añadió, y la sección
-  Revisión local solo muestra las del servidor activo. Las revisiones y
+  Archivos locales solo muestra las del servidor activo. Las revisiones y
   destinos guardados con una versión anterior quedaban «sin servidor»; al abrir
   esta versión se eliminan del catálogo local (los archivos `.torrent` del disco
   no se tocan), porque no pueden atribuirse con seguridad a un servidor. La
@@ -203,7 +203,7 @@ los destinos de las filas revisadas.
   una copia válida puede quedar desmarcada por coincidir con uno de ellos.
   No hay sustitución ni limpieza automática del catálogo; se puede revisar
   manualmente Incluir en la copia válida.
-- **Servidor:** tras pulsar «Consultar torrents» se compara con esa última
+- **Servidor:** tras pulsar «Actualizar» se compara con esa última
   respuesta; una coincidencia exacta desmarca la fila, **aunque se hubiese
   marcado manualmente antes de consultar**. Cada nueva consulta vuelve a aplicar
   esa exclusión; se puede volver a revisar la casilla después. La respuesta no se

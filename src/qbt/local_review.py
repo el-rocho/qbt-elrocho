@@ -14,7 +14,7 @@ from .classification import classify
 from .destinations import candidate_destinations, propose_destination
 from .torrent import TorrentError, read_torrent
 from .review import find_matches
-from .style import TABLE_SELECTION_QSS
+from .style import SEND_BUTTON_QSS, TABLE_SELECTION_QSS
 
 KINDS = ("Sin determinar", "Película", "Serie", "Libro", "Otros")
 
@@ -28,7 +28,7 @@ def _valid_destination(value: str) -> bool:
 class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
                  browser_opener=None, send_callback=None) -> None:
-        super().__init__("Revisión local — catálogo, destinos y envío")
+        super().__init__("Archivos locales")
         self._directories = directories
         self._dir_cache = dir_cache
         self._server = server if server is not None else (lambda: "")
@@ -47,11 +47,14 @@ class LocalReviewPanel(QGroupBox):
         self.clear_button = QPushButton("Limpiar todo")
         self.clear_button.clicked.connect(self.clear_all)
         self.send_button = QPushButton("Enviar torrents")
+        self.send_button.setStyleSheet(SEND_BUTTON_QSS)
         self.send_button.clicked.connect(self._request_send)
         button_row = QHBoxLayout()
-        for button in (self.add_button, self.remove_button, self.clear_button, self.send_button):
-            button_row.addWidget(button)
+        button_row.addWidget(self.add_button)
+        button_row.addWidget(self.remove_button)
+        button_row.addWidget(self.clear_button)
         button_row.addStretch(1)
+        button_row.addWidget(self.send_button)
         layout.addLayout(button_row)
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
@@ -145,20 +148,7 @@ class LocalReviewPanel(QGroupBox):
             self._error(self._last_save_error)
             return
         self.status_label.setStyleSheet("")
-        visible = self._visible_records()
-        hidden = len(self._records) - len(visible)
-        server = self._server()
-        scope = f" del servidor «{server}»" if server else " (sin servidor)"
-        hidden_text = f" · {hidden} de otro servidor oculta(s)" if hidden else ""
-        self.status_label.setText(
-            f"{len(visible)} revisión(es){scope}{hidden_text}. "
-            "Edite tipo, título, temporada y destino; marcar Incluir no envía nada. "
-            "«Enviar torrents» envía los marcados solo tras confirmar. "
-            "Las rutas dependen de cada usuario; no se crean subcarpetas. "
-            + ("Sin consulta remota: no se conoce el estado actual del servidor."
-               if self._remote_torrents is None else
-               "Comparación con la última consulta remota, temporal; no se actualiza sola.")
-        )
+        self.status_label.clear()
 
     def choose_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
