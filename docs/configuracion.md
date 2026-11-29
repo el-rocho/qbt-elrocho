@@ -4,9 +4,9 @@ Esta guía incluye la configuración neutral, la autenticación con sesión prop
 y la comprobación de compatibilidad de la Web API. Conexión y consulta de
 directorios validadas manualmente en Windows el 26-11-2026, con la corrección
 de login `042ec7a`. La aplicación no cambia preferencias del servidor; el envío
-de torrents se hace solo con aprobación explícita por lote. La subcarpeta opcional
-por tipo y la propuesta de destino por título están pendientes de validación manual
-en Windows.
+de torrents se hace solo con aprobación explícita por lote. La **subcarpeta
+opcional por directorio** está pendiente de revisión manual en Windows; la
+propuesta de destino por título tampoco tiene una validación exhaustiva.
 
 ## Instalar y abrir
 
@@ -88,7 +88,7 @@ la confirmación inicial mediante **Guardar** ni cambia el modo sin conexión.
 | Puerto | Debe coincidir con el de la WebUI o con el publicado por el proxy/contenedor; no es el puerto de conexiones entre pares. |
 | Consulta al iniciar | Se aplica en la próxima apertura, solo con configuración completada y fuera del modo sin conexión. |
 | Directorios | Opcionales. Use rutas absolutas tal como las ve el proceso qBittorrent. |
-| Tipo de directorio | Película, Serie, Libro, Otros o Sin determinar. Este último sirve como respaldo. |
+| Tipo de directorio | Película, Serie, Libro, Otros o Sin determinar. En la propuesta, «Sin determinar» sirve de respaldo cuando no hay un directorio del tipo; su casilla de subcarpeta solo afecta a esa ruta. |
 
 En qBittorrent debe estar habilitada la WebUI y su dirección debe ser accesible
 para la aplicación. Compruebe sus ajustes y pruebe la dirección en su navegador.
@@ -148,18 +148,30 @@ elija su tipo y pulse **Aceptar**. Las nuevas instalaciones empiezan con una lis
 vacía; las existentes conservan sus rutas guardadas. No es obligatorio dividir
 el almacenamiento por categorías.
 
-El mismo diálogo tiene un grupo **«Subcarpeta propia por tipo»** con una casilla
-para **Película, Serie, Libro, Otros y Sin determinar**. Las cinco están
-desactivadas por defecto y se guardan por servidor: marcar una hace que, para ese
-tipo, la propuesta de destino añada una carpeta de título dentro de la raíz,
-salvo que ya exista un destino guardado para ese título. No crea la carpeta ni
-mueve archivos; solo cambia la ruta que se propone enviar a qBittorrent.
-Desmarcarla vuelve al comportamiento sin subcarpeta. La casilla cambia las
-propuestas nuevas, no reescribe los destinos ya puestos en las filas: revísalos
-o vuelve a elegirlos.
+**Subcarpeta por directorio.** La tabla de **Configurar carpetas** tiene tres columnas —Ruta, Tipo y
+**Subcarpeta**— y cada fila lleva su propia casilla, guardada para esa ruta y ese
+servidor. Dos rutas del mismo tipo pueden tener estados distintos; las filas
+nuevas empiezan desmarcadas y las existentes conservan su valor. Marcar la
+casilla hace que la propuesta de destino añada una carpeta de título dentro de
+esa raíz, salvo que ya exista un destino guardado para ese título o una carpeta
+con ese nombre. No crea la carpeta ni mueve archivos; solo cambia la ruta que se
+propone enviar a qBittorrent. Desmarcarla deja la raíz tal cual. La casilla
+cambia las propuestas nuevas y no reescribe los destinos ya puestos en las
+filas: revísalos o vuelve a elegirlos.
 
-**Estado:** esta opción y la nueva propuesta de destino están pendientes de
-validación manual en Windows.
+**Migración del JSON.** Al abrir un archivo de la versión 5, cada directorio
+recibe la opción exacta de su pareja (servidor, tipo). Un directorio «Sin
+determinar» recibe únicamente la opción antigua de «Sin determinar», no la de
+otros tipos, aunque antes se hubiera usado como comodín; por eso la casilla
+puede diferir de lo que hacía antes. Ahora se aplica a todos los tipos que usen
+esa ruta como respaldo, y el diálogo avisa de que deben revisarse las casillas.
+Los archivos de las versiones 1 a 4 se leen con la casilla desactivada. Al
+guardar cualquier ajuste se escribe la versión 6,
+con la casilla dentro de cada directorio y sin la lista antigua `subfolders`.
+
+**Estado:** este cambio está pendiente de revisión manual en
+Windows. La lectura y la migración del JSON están cubiertas por pruebas
+automáticas en Linux; no sustituyen una comprobación en Windows.
 
 Ejemplos orientativos, no valores preinstalados:
 
@@ -220,6 +232,12 @@ vacía: la API no informa de permisos, así que no se distingue de una carpeta
 realmente vacía, y el diálogo lo avisa. En Windows, para una unidad distinta de
 `C:` escriba su raíz (por ejemplo `D:\`) en el campo y pulse «Ir».
 
+Si en la revisión local se elige expresamente una raíz configurada, desde el
+desplegable o desde el explorador, se aplica la opción de subcarpeta de esa ruta
+y, si en el primer nivel consultado ya existe una carpeta con el título, se usa
+su nombre real. Escribir una ruta a mano no aplica esa opción: se guarda tal
+como se escribió, y el usuario puede corregirla cuando quiera.
+
 ## Enviar torrents
 
 Marque «Incluir» en las filas que quiera enviar, revise el destino de cada una y
@@ -256,8 +274,8 @@ Se mantienen tres archivos separados del perfil del usuario:
 
 - `qbt-elrocho.json`: URL, directorios, modo, confirmación de configuración,
   preferencia de consulta inicial, las URL por defecto recordadas para cada
-  modo conectado y las subcarpetas activadas por servidor y tipo. No contiene
-  secretos.
+  modo conectado y la casilla de subcarpeta de cada directorio (versión 6). No
+  contiene secretos.
 - `qbt-elrocho.sqlite3`: catálogo local, correcciones e historial de envíos; no
   contiene resultados de consultas remotas ni credenciales.
 - `qbt-elrocho.ini`: anchos de columnas.
@@ -267,19 +285,24 @@ es `~/.config/el-rocho/`; puede variar con el entorno. La ayuda emergente del bo
 muestra la ubicación del catálogo. En Windows use esas rutas efectivas, sin
 suponer un nombre de usuario ni una unidad concreta.
 
-La configuración JSON versiones 1 a 4 se lee sin reescribirla al abrir. Las
-versiones anteriores a la 5 no tienen el campo `subfolders`: sus pares
-(servidor, tipo) quedan desactivados hasta que se marquen. Si la configuración
-tenía URL válida, conserva el arranque automático y sus directorios, incluso si
-la lista está vacía; al guardar, esos directorios se asocian a la URL guardada.
-Al guardar un ajuste se escribe la versión 5 de forma atómica, con esa lista de
-subcarpetas. Si la versión anterior no tenía URL, se solicita configuración: no
-se reconstruye una IP a partir de antiguos valores embebidos.
+La configuración JSON versiones 1 a 6 se lee sin reescribirla al abrir. Las
+versiones 1 a 4 no tienen casilla de subcarpeta: se cargan desactivada. La
+versión 5 guardaba una lista de subcarpetas por pareja (servidor, tipo); al
+leerla, cada directorio hereda la opción exacta de su pareja y, si esa pareja no
+existe, queda desactivado. «Sin determinar» no se usa como respaldo en esta
+migración: únicamente recibe su propia opción antigua, de modo que su casilla
+puede cambiar si antes se usaba como comodín; revísela. Las versiones 1 y 2
+asociaban los directorios a la URL guardada; desde la 3 cada entrada lleva su
+servidor. Si la configuración tenía URL válida, conserva el arranque automático y
+sus directorios, incluso si la lista está vacía. Al guardar un ajuste se escribe
+la versión 6 de forma atómica, con la casilla dentro de cada directorio y sin la
+lista `subfolders`. Si la versión anterior no tenía URL, se solicita
+configuración: no se reconstruye una IP a partir de antiguos valores embebidos.
 
 Antes de actualizar o volver a una versión anterior, haga una copia de los tres
-archivos con la aplicación cerrada. Las versiones antiguas pueden no admitir
-el JSON versión 5: restaure la copia compatible, no cambie el número de versión
-a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
+archivos con la aplicación cerrada. El formato versión 6 no es compatible con
+versiones anteriores: para volver a ellas restaure la copia compatible en lugar de cambiar el número de
+versión a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
 
 ## Si algo falla
 
@@ -301,7 +324,7 @@ a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
   guardó y la configuración en memoria no se sustituye por el borrador.
 - **Consulta en curso:** cancelar descarta el resultado, pero espera a que termine
   la petición. Cerrar la ventana también espera sin destruir el trabajador.
-- **Carpeta doble al descargar:** si activó la subcarpeta por tipo y el torrent
+- **Carpeta doble al descargar:** si activó la subcarpeta en esa raíz y el torrent
   ya incluye su propia carpeta, qBittorrent puede crear dos niveles anidados. La
   aplicación no mueve los datos ya descargados; desmarque la casilla si no la
   necesita y elija el destino antes de enviar.
@@ -310,7 +333,9 @@ En esta fase los lotes aún usan progreso modal y un aviso agregado al terminar.
 El progreso no modal y el almacén seguro opcional de credenciales son fases
 posteriores, no funciones ya entregadas. El aislamiento de destinos por
 servidor, la importación de la carpeta del servidor y el envío de torrents con
-aprobación por lote y la subcarpeta por tipo están implementados; esta última
-está pendiente de validación manual en Windows.
+aprobación por lote están publicados. La subcarpeta por tipo se publicó en
+`b8d003c` con una comprobación parcial («parece correcto»), sin batería
+detallada. La sustitución por una casilla en cada directorio, con JSON versión
+6 y migración desde la versión 5, está pendiente de revisión manual en Windows.
 
 [Volver al README](../README.md)

@@ -1,4 +1,4 @@
-"""Diálogo de configuración de directorios de descarga y de subcarpetas por tipo."""
+"""Diálogo de configuración de directorios de descarga y subcarpetas por ruta."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -24,21 +23,21 @@ from .config import (
     DIRECTORY_KINDS,
     ConfigError,
     DirectoryConfig,
-    SubfolderConfig,
     normalize_server,
     validate_directories,
-    validate_subfolders,
 )
 from .style import TABLE_SELECTION_QSS
 
+SUBFOLDER_COLUMN = 2
+
 
 class DirectoryConfigDialog(QDialog):
-    """Edita los directorios (ruta absoluta + tipo) y las subcarpetas por tipo.
+    """Edita los directorios del servidor activo: ruta, tipo y subcarpeta.
 
-    Las preferencias de subcarpeta son independientes por servidor y tipo: el
-    diálogo solo muestra y devuelve las del servidor con el que se abre. El
-    resto de servidores se conserva fuera del diálogo, con
-    ``config.replace_subfolders``.
+    La casilla «Subcarpeta» pertenece a cada ruta, no al tipo: dos directorios
+    del mismo tipo pueden tener estados distintos. El diálogo solo muestra y
+    devuelve los directorios del servidor con el que se abre; las rutas de otros
+    servidores se conservan fuera del diálogo.
     """
 
     def __init__(
@@ -51,19 +50,13 @@ class DirectoryConfigDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Configurar directorios de descarga")
-        self.resize(700, 520)
+        self.resize(720, 520)
         self._result: list[DirectoryConfig] | None = None
-        self._subfolder_result: list[SubfolderConfig] | None = None
         self._browser_opener = browser_opener
-        # Servidor del diálogo: el explícito, el de los directorios recibidos o,
-        # en su defecto, el de las preferencias recibidas.
-        self._server = normalize_server(server) or self._infer_server(directories, subfolders)
-        initial = {
-            entry.kind: entry.enabled
-            for entry in (subfolders or ())
-            if isinstance(entry, SubfolderConfig)
-            and normalize_server(entry.server) == self._server
-        }
+        # ``subfolders`` se acepta por compatibilidad con llamadores antiguos,
+        # pero ya no se usa: el estado vive en ``DirectoryConfig.subfolder``.
+        del subfolders
+        self._server = normalize_server(server) or self._infer_server(directories)
 
         layout = QVBoxLayout(self)
 
@@ -77,42 +70,27 @@ class DirectoryConfigDialog(QDialog):
 
         hint = QLabel(
             "Rutas absolutas tal como las ve qBittorrent (p. ej. C:\\Descargas o /home/usuario/Descargas). "
-            "Doble clic sobre una fila o «Añadir» abre el navegador de carpetas; "
-            "solo se consulta el nivel inmediato."
+            "Doble clic sobre una ruta o «Añadir» abre el navegador de carpetas; "
+            "solo se consulta el nivel inmediato. La casilla «Subcarpeta» se aplica "
+            "a esa ruta concreta; las filas nuevas empiezan desmarcadas. "
+            "En una ruta «Sin determinar», la casilla se aplica a todos los tipos "
+            "que la usen como respaldo. Revise las casillas al actualizar."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Ruta", "Tipo"])
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Ruta", "Tipo", "Subcarpeta"])
         self.table.horizontalHeader().setStretchLastSection(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.table.setColumnWidth(0, 480)
-        self.table.setColumnWidth(1, 140)
+        self.table.setColumnWidth(0, 470)
+        self.table.setColumnWidth(1, 130)
+        self.table.setColumnWidth(SUBFOLDER_COLUMN, 110)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setStyleSheet(TABLE_SELECTION_QSS)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.EditKeyPressed)
         self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         layout.addWidget(self.table, 1)
-
-        subfolder_box = QGroupBox("Subcarpeta propia por tipo")
-        subfolder_layout = QVBoxLayout(subfolder_box)
-        subfolder_note = QLabel(
-            "Marque los tipos en los que el envío debe usar una subcarpeta. "
-            "Se guarda por servidor; desmarcado (valor por defecto) no se añade."
-        )
-        subfolder_note.setWordWrap(True)
-        subfolder_layout.addWidget(subfolder_note)
-        checks_row = QHBoxLayout()
-        self.subfolder_checks: dict[str, QCheckBox] = {}
-        for kind in DIRECTORY_KINDS:
-            check = QCheckBox(kind)
-            check.setChecked(initial.get(kind, False))
-            self.subfolder_checks[kind] = check
-            checks_row.addWidget(check)
-        checks_row.addStretch(1)
-        subfolder_layout.addLayout(checks_row)
-        layout.addWidget(subfolder_box)
 
         row_buttons = QHBoxLayout()
         self.add_button = QPushButton("Añadir")
@@ -136,20 +114,21 @@ class DirectoryConfigDialog(QDialog):
         layout.addLayout(confirm)
 
         for directory in directories:
-            self._append_row(directory.path, directory.kind)
+            self._append_row(
+                directory.path,
+                directory.kind,
+                getattr(directory, "subfolder", False),
+            )
 
     @staticmethod
-    def _infer_server(directories, subfolders) -> str:
+    def _infer_server(directories) -> str:
         for directory in directories:
             server = normalize_server(getattr(directory, "server", ""))
             if server:
                 return server
-        for entry in subfolders or ():
-            if isinstance(entry, SubfolderConfig) and entry.server:
-                return normalize_server(entry.server)
         return ""
 
-    def _append_row(self, path: str, kind: str) -> None:
+    def _append_row(self, path: str, kind: str, subfolder: bool = False) -> None:
         row = self.table.rowCount()
         self.table.insertRow(row)
         self.table.setItem(row, 0, QTableWidgetItem(path))
@@ -157,9 +136,16 @@ class DirectoryConfigDialog(QDialog):
         combo.addItems(DIRECTORY_KINDS)
         combo.setCurrentText(kind if kind in DIRECTORY_KINDS else DIRECTORY_KINDS[0])
         self.table.setCellWidget(row, 1, combo)
+        check = QCheckBox()
+        check.setChecked(bool(subfolder))
+        check.setToolTip(
+            "Añadir una subcarpeta con el nombre del título al enviar a esta ruta"
+        )
+        check.setAccessibleName(f"Subcarpeta para {path or 'la nueva ruta'}")
+        self.table.setCellWidget(row, SUBFOLDER_COLUMN, check)
 
-    def _on_cell_double_clicked(self, row: int, _column: int) -> None:
-        if self._browser_opener is None:
+    def _on_cell_double_clicked(self, row: int, column: int) -> None:
+        if column != 0 or self._browser_opener is None:
             return
         item = self.table.item(row, 0)
         if item is None:
@@ -173,11 +159,11 @@ class DirectoryConfigDialog(QDialog):
             chosen = self._browser_opener("")
             if not chosen:
                 return
-            self._append_row(chosen, DIRECTORY_KINDS[0])
+            self._append_row(chosen, DIRECTORY_KINDS[0], False)
             self.table.setCurrentCell(self.table.rowCount() - 1, 0)
             return
         # Sin navegador disponible: fila vacía editable a mano.
-        self._append_row("", DIRECTORY_KINDS[0])
+        self._append_row("", DIRECTORY_KINDS[0], False)
         last = self.table.rowCount() - 1
         self.table.setCurrentCell(last, 0)
         self.table.editItem(self.table.item(last, 0))
@@ -192,37 +178,36 @@ class DirectoryConfigDialog(QDialog):
         for row in range(self.table.rowCount()):
             path_item = self.table.item(row, 0)
             combo = self.table.cellWidget(row, 1)
+            check = self.table.cellWidget(row, SUBFOLDER_COLUMN)
             path = path_item.text() if path_item is not None else ""
-            kind = combo.currentText() if combo is not None else DIRECTORY_KINDS[0]
-            result.append(DirectoryConfig(path, kind))
+            kind = combo.currentText() if isinstance(combo, QComboBox) else DIRECTORY_KINDS[0]
+            subfolder = check.isChecked() if isinstance(check, QCheckBox) else False
+            result.append(DirectoryConfig(path, kind, self._server, subfolder))
         return result
 
-    def _collect_subfolders(self) -> list[SubfolderConfig]:
-        """Una preferencia por cada uno de los cinco tipos, para este servidor."""
-        return [
-            SubfolderConfig(self._server, kind, self.subfolder_checks[kind].isChecked())
-            for kind in DIRECTORY_KINDS
-        ]
-
     def _accept(self) -> None:
+        candidates = self._collect()
         try:
-            directories = list(validate_directories(self._collect()))
-            subfolders = list(validate_subfolders(self._collect_subfolders()))
+            validated = validate_directories(candidates)
         except ConfigError as exc:
             QMessageBox.warning(self, "Directorios no válidos", str(exc))
             return
-        self._result = directories
-        self._subfolder_result = subfolders
+        # Se conserva la casilla de cada fila aunque la validación normalice la
+        # ruta o el servidor.
+        self._result = [
+            DirectoryConfig(item.path, item.kind, self._server, candidate.subfolder)
+            for item, candidate in zip(validated, candidates)
+        ]
         self.accept()
 
     def directories(self) -> list[DirectoryConfig] | None:
         """Devuelve la lista validada tras aceptar; None si se canceló."""
         return self._result
 
-    def subfolder_preferences(self) -> list[SubfolderConfig] | None:
-        """Preferencias de subcarpeta del servidor del diálogo tras aceptar.
+    def subfolder_preferences(self) -> None:
+        """Obsoleto: la subcarpeta ya forma parte de cada ``DirectoryConfig``.
 
-        Devuelve las cinco entradas (una por tipo) o None si no se aceptó. Los
-        demás servidores no aparecen: se conservan al integrar el resultado.
+        Se mantiene para llamadores antiguos; el diálogo ya no produce
+        preferencias globales por tipo y siempre devuelve ``None``.
         """
-        return self._subfolder_result
+        return None

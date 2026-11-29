@@ -14,13 +14,25 @@ correcciones, destinos elegidos y el historial de envíos, y en un JSON aparte l
 URL y los directorios de descarga. No hay vigilancia; las consultas del servidor
 siguen siendo temporales.
 
-**Subcarpeta por tipo:** «Configurar carpetas» incluye cinco casillas
-de **subcarpeta propia por tipo** (Película, Serie, Libro, Otros y Sin
-determinar), guardadas por servidor y desactivadas por defecto. La propuesta de
+**Subcarpeta por directorio:** «Configurar carpetas» incluye una casilla
+**Subcarpeta** en cada fila: la opción pertenece al directorio, así que dos
+rutas del mismo tipo y servidor pueden tener estados distintos. La revisión
+manual de esta versión en Windows está pendiente. La propuesta de
 destino reutiliza el mismo título y tipo, prefiere la serie por temporada y
 reconoce una carpeta ya existente con el mismo título en el primer nivel
 consultado; los casos ambiguos no proponen destino. El usuario revisa siempre el
-destino antes de enviar. La validación manual de este cambio en Windows está pendiente.
+destino antes de enviar.
+
+**Migración del JSON:** este trabajo pasa el formato a la versión 6, con la
+casilla dentro de cada directorio y sin la lista antigua `subfolders`. Las
+versiones 1 a 4 se leen con la casilla desactivada. La versión 5 traslada a cada
+directorio la opción exacta de su pareja (servidor, tipo); un directorio «Sin
+determinar» recibe únicamente la opción antigua de «Sin determinar», no la de
+otros tipos, aunque antes se hubiera usado como comodín. Ahora la casilla de ese
+único directorio se aplica a todos los tipos que lo usen como respaldo, por lo
+que tanto activar como desactivar subcarpetas para esos tipos puede cambiar
+respecto a v5. Conviene revisar las casillas después de actualizar. Al guardar cualquier ajuste se escribe la
+versión 6.
 
 El envío usa `POST /api/v2/torrents/add` con la sesión autenticada en memoria
 (cookies, cabeceras Origin/Referer y rechazo de redirecciones). Solo se envían
@@ -28,9 +40,9 @@ los torrents marcados «Incluir» y únicamente tras una confirmación explícit
 lote; marcar una fila no aprueba ni envía nada. Cada torrent se envía con su
 destino elegido (`savepath`) y `autoTMM=false` para que qBittorrent respete esa
 ruta. No se envía `contentLayout`: qBittorrent aplica la configuración del
-servidor. Con la subcarpeta activada, la aplicación añade una carpeta de título
-al destino; si el torrent ya trae su propia carpeta, puede quedar una carpeta
-doble. La aplicación no mueve datos ya descargados.
+servidor. Con la subcarpeta activada en la raíz del destino, la aplicación añade
+una carpeta de título; si el torrent ya trae su propia carpeta, puede quedar una
+carpeta doble. La aplicación no mueve datos ya descargados.
 
 ## Instalación y configuración inicial
 
@@ -98,10 +110,10 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   pulsar el botón manualmente).
 - **Pestaña «Archivos descargados»:** botón «Configurar carpetas», que abre
   un diálogo para definir y ajustar todas las rutas de descarga y su tipo
-  (Película, Serie, Libro, Otros o «Sin determinar» como comodín). Incluye un
-  grupo **«Subcarpeta propia por tipo»** con una casilla por cada uno de esos
-  cinco tipos, desactivadas por defecto y guardadas por servidor; marcar una
-  hace que la propuesta de destino añada una carpeta de título para ese tipo.
+  (Película, Serie, Libro, Otros o «Sin determinar»). La tabla muestra **Ruta,
+  Tipo y Subcarpeta**, con una casilla por fila, desactivada en las filas nuevas
+  y conservada en las existentes; la opción se guarda para esa ruta y servidor,
+  no para el tipo.
   Doble clic sobre una fila abre un navegador de carpetas del servidor para
   elegir la ruta sin teclearla, y «Añadir» lo abre directamente para una ruta
   nueva. La lista
@@ -204,18 +216,24 @@ los destinos de las filas revisadas.
   coincida con el título, solo entre los directorios de ese tipo o «Sin
   determinar»; el listado es temporal y de primer nivel, así que solo se
   reconoce si ese nivel se consultó antes. Si solo hay una raíz del tipo (o un
-  único respaldo «Sin determinar»), se propone esa raíz; sin subcarpeta también
-  cuentan como raíces los destinos guardados del mismo tipo. Con la casilla
-  **Subcarpeta propia por tipo** activada se añade a la raíz el nombre real de la
-  carpeta encontrada o, si no la hay, el título como subcarpeta segura; un
-  título con separadores, `..`, caracteres inválidos o demasiado largo no forma
-  subcarpeta. Varias raíces o carpetas coincidentes distintas no proponen
-  destino: lo elige el usuario. La casilla cambia las propuestas nuevas y no
-  reescribe los destinos ya puestos en las filas. Películas y libros no crean
-  carpetas por título o autor salvo que esa opción esté activada.
+  único respaldo «Sin determinar»), se propone esa raíz; si esa raíz no tiene la
+  subcarpeta activada, también cuentan como raíces los destinos guardados del
+  mismo tipo. Con la casilla **Subcarpeta** activada en la raíz se añade el
+  nombre real de la carpeta encontrada o, si no la hay, el título como
+  subcarpeta segura; un título con separadores, `..`, caracteres inválidos o
+  demasiado largo no forma subcarpeta. Cada raíz aplica su propia casilla: dos
+  raíces del mismo tipo pueden producir propuestas distintas. Varias raíces o
+  carpetas coincidentes distintas no proponen destino: lo elige el usuario. La
+  casilla cambia las propuestas nuevas y no reescribe los destinos ya puestos en
+  las filas. Si el usuario elige expresamente una raíz en el desplegable o en el
+  explorador, se aplica la opción de esa raíz y, cuando ya existe una carpeta con
+  el título en el primer nivel consultado, se usa su nombre real; una ruta
+  escrita a mano en la celda se respeta tal cual. Películas y libros no crean
+  carpetas por título o autor salvo que la raíz tenga esa opción activada.
 
-  El tipo «Otros» agrupa lo que no es película, serie ni libro; un directorio
-  «Sin determinar» actúa como respaldo cuando no hay uno del tipo concreto.
+  El tipo «Otros» agrupa lo que no es película, serie ni libro. Un directorio
+  «Sin determinar» sirve de respaldo en la propuesta cuando no hay uno del tipo
+  concreto, pero su casilla de subcarpeta solo afecta a los envíos a esa ruta.
   Borrar los directorios no elimina las propuestas procedentes del catálogo.
   **Aislamiento por servidor:** cada directorio configurado y cada destino
   guardado se asocia a la URL del servidor con la que se definió; al cambiar de

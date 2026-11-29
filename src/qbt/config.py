@@ -1,10 +1,30 @@
 """Configuración de dominio de la aplicación: URL de la WebUI y directorios de descarga.
 
 Separada de las preferencias visuales (QSettings) y del catálogo de metadatos
-(SQLite): aquí viven la URL base, la lista de directorios de descarga y las
-preferencias de subcarpeta por servidor y tipo, persistidas en un archivo JSON
-con escritura atómica. Las rutas son absolutas del servidor remoto, no del
-disco local de la aplicación.
+(SQLite): aquí viven la URL base, la lista de directorios de descarga y la
+casilla de subcarpeta de cada directorio, persistidas en un archivo JSON con
+escritura atómica. Las rutas son absolutas del servidor remoto, no del disco
+local de la aplicación.
+
+Contrato de persistencia (``SCHEMA_VERSION`` = 6):
+
+* Cada directorio guarda su propia casilla booleana ``subfolder``: la
+  subcarpeta ya no se decide por el par (servidor, tipo).
+* El archivo v6 no incluye la lista antigua ``subfolders``.
+* Se aceptan archivos v1 a v6. Las versiones 1 a 4 se cargan con sus reglas
+  históricas: en v1 y v2 cada directorio hereda ``base_url`` como servidor; en
+  v3 y v4 se respeta el ``server`` de cada entrada. En todas ellas la casilla
+  ``subfolder`` vale ``False`` salvo que el archivo v6 la indique.
+* La migración v5 aplica a cada directorio la entrada de subcarpetas cuya
+  pareja (servidor, tipo) coincide exactamente. Sin pareja exacta la casilla
+  queda desactivada: no hay respaldo por «Sin determinar».
+
+Compatibilidad temporal: ``SubfolderConfig``, ``validate_subfolders``,
+``replace_subfolders`` y los métodos ``AppConfig.subfolders``,
+``subfolders_for`` y ``subfolder_enabled`` se conservan solo para no romper a
+los consumidores antiguos. Se validan, y la lectura de v5 usa esa estructura
+para la migración, pero v6 no guarda la lista antigua. El modelo vigente es
+``DirectoryConfig.subfolder``.
 """
 
 from __future__ import annotations
@@ -15,11 +35,14 @@ import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
-# Tipos de directorio. "Sin determinar" actúa como comodín (respaldo): un
-# directorio donde el usuario guarda archivos de cualquier tipo.
+# Tipos de directorio. "Sin determinar" es un tipo más: un directorio donde el
+# usuario guarda archivos de cualquier clase. No actúa como respaldo al migrar.
 DIRECTORY_KINDS = ("Película", "Serie", "Libro", "Otros", "Sin determinar")
+
+# Versiones antiguas que se cargan al vuelo y, al guardar, pasan a v6.
+MIGRATABLE_VERSIONS = (1, 2, 3, 4, 5)
 
 
 class ConfigError(ValueError):
@@ -38,17 +61,24 @@ def normalize_server(value: str) -> str:
 
 @dataclass(frozen=True)
 class DirectoryConfig:
+    """Directorio de descarga remoto con su servidor y su casilla de subcarpeta.
+
+    ``subfolder`` indica si los envíos a este directorio se colocan en una
+    subcarpeta con el nombre del título. Es independiente para cada directorio.
+    """
+
     path: str
     kind: str
     server: str = ""
+    subfolder: bool = False
 
 
 @dataclass(frozen=True)
 class SubfolderConfig:
-    """Preferencia de subcarpeta para un servidor y un tipo de contenido.
+    """Compatibilidad: preferencia antigua de subcarpeta por servidor y tipo.
 
-    ``enabled`` es ``False`` por defecto: sin una entrada encendida para el par
-    (servidor, tipo), no se añade subcarpeta.
+    No se persiste en v6 y no influye en ``DirectoryConfig.subfolder``; la
+    integración la retirará.
     """
 
     server: str
@@ -67,16 +97,21 @@ class AppConfig:
     # usar la sugerencia de fábrica de ese modo.
     local_url: str = ""
     remote_url: str = ""
-    # Una entrada por servidor y tipo; los pares ausentes equivalen a False.
+    # Compatibilidad temporal: lista antigua en memoria. ``load`` la deja vacía,
+    # ``save`` no la escribe y ninguna decisión de la aplicación depende de ella.
     subfolders: tuple[SubfolderConfig, ...] = ()
 
     def subfolders_for(self, server: str) -> tuple[SubfolderConfig, ...]:
-        """Preferencias del servidor indicado, sin las de otros servidores."""
+        """Compatibilidad: preferencias antiguas del servidor indicado."""
         server = normalize_server(server)
         return tuple(item for item in self.subfolders if item.server == server)
 
     def subfolder_enabled(self, server: str, kind: str) -> bool:
-        """True solo si ese par (servidor, tipo) tiene la subcarpeta activada."""
+        """Compatibilidad: True si la lista antigua activa ese par.
+
+        El modelo vigente es ``DirectoryConfig.subfolder``; no use este método
+        en código nuevo.
+        """
         server = normalize_server(server)
         return any(
             item.server == server and item.kind == kind and item.enabled
@@ -91,7 +126,9 @@ def _is_absolute_path(value: str) -> bool:
     return value.startswith("/") or PureWindowsPath(value).is_absolute()
 
 
-def _validate_directory(path: object, kind: object, server: object = "") -> DirectoryConfig:
+def _validate_directory(
+    path: object, kind: object, server: object = "", subfolder: object = False
+) -> DirectoryConfig:
     if not isinstance(path, str):
         raise ConfigError("La ruta del directorio debe ser texto")
     if any(ord(char) < 32 for char in path):
@@ -112,7 +149,9 @@ def _validate_directory(path: object, kind: object, server: object = "") -> Dire
     if any(ord(char) < 32 for char in server):
         raise ConfigError("El servidor del directorio no puede contener caracteres de control")
     server = normalize_server(server)
-    return DirectoryConfig(path, kind, server)
+    if type(subfolder) is not bool:
+        raise ConfigError("La opción de subcarpeta del directorio debe ser booleana")
+    return DirectoryConfig(path, kind, server, subfolder)
 
 
 def validate_directories(directories) -> tuple[DirectoryConfig, ...]:
@@ -122,7 +161,9 @@ def validate_directories(directories) -> tuple[DirectoryConfig, ...]:
     for directory in directories:
         if not isinstance(directory, DirectoryConfig):
             raise ConfigError("Cada directorio debe ser de tipo DirectoryConfig")
-        directory = _validate_directory(directory.path, directory.kind, directory.server)
+        directory = _validate_directory(
+            directory.path, directory.kind, directory.server, directory.subfolder
+        )
         key = (directory.server, directory.path)
         if key in seen:
             raise ConfigError(f"Directorio duplicado: {directory.path}")
@@ -151,7 +192,7 @@ def _validate_subfolder(entry: object) -> SubfolderConfig:
 
 
 def validate_subfolders(subfolders) -> tuple[SubfolderConfig, ...]:
-    """Valida y normaliza las preferencias de subcarpeta; lanza ConfigError."""
+    """Valida y normaliza las preferencias antiguas; lanza ConfigError."""
     seen: set[tuple[str, str]] = set()
     result = []
     for entry in subfolders:
@@ -168,11 +209,10 @@ def validate_subfolders(subfolders) -> tuple[SubfolderConfig, ...]:
 
 
 def replace_subfolders(config: AppConfig, server: str, subfolders) -> AppConfig:
-    """Sustituye las subcarpetas de ``server`` y conserva las de los demás.
+    """Compatibilidad: sustituye las preferencias antiguas de ``server``.
 
-    Acepta ``None`` como lista vacía. Las entradas recibidas deben pertenecer al
-    servidor indicado; el resto de la configuración (directorios, URL, modo) no
-    cambia.
+    No modifica ``DirectoryConfig.subfolder`` ni se persiste en v6; la
+    integración la retirará.
     """
     if not isinstance(config, AppConfig):
         raise ConfigError("Se esperaba una configuración de tipo AppConfig")
@@ -216,8 +256,88 @@ def _validate(config: AppConfig) -> AppConfig:
     )
 
 
+def _parse_directories(entries, version: int, base_url: str) -> tuple[DirectoryConfig, ...]:
+    """Directorios del JSON con las reglas de servidor y casilla de cada versión.
+
+    v1 y v2 guardaban una única lista para la URL del archivo, así que sus
+    directorios heredan ``base_url``. Desde v3 cada entrada lleva su servidor.
+    Solo v6 tiene casilla ``subfolder`` explícita; en versiones anteriores el
+    valor es ``False`` salvo que la migración de v5 lo active.
+    """
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ConfigError("Cada directorio debe ser un objeto JSON")
+        subfolder = entry.get("subfolder", False) if version >= 6 else False
+        if version >= 6 and type(subfolder) is not bool:
+            raise ConfigError("La opción de subcarpeta del directorio debe ser booleana")
+        server = entry.get("server", "") if version >= 3 else base_url
+        result.append(
+            DirectoryConfig(
+                entry.get("path", ""),
+                entry.get("kind", ""),
+                server,
+                subfolder,
+            )
+        )
+    return tuple(result)
+
+
+def _parse_legacy_subfolders(entries) -> tuple[SubfolderConfig, ...]:
+    if not isinstance(entries, list):
+        raise ConfigError("El campo 'subfolders' debe ser una lista")
+    raw = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ConfigError("Cada subcarpeta debe ser un objeto JSON")
+        raw.append(
+            SubfolderConfig(
+                entry.get("server", ""),
+                entry.get("kind", ""),
+                entry.get("enabled", False),
+            )
+        )
+    return validate_subfolders(raw)
+
+
+def _migrate_v5(
+    directories: tuple[DirectoryConfig, ...],
+    subfolders: tuple[SubfolderConfig, ...],
+) -> tuple[DirectoryConfig, ...]:
+    """Traslada cada par (servidor, tipo) de v5 a la casilla del directorio.
+
+    Solo cuenta la pareja exacta. Sin entrada para ese par la casilla queda
+    desactivada; «Sin determinar» no actúa como respaldo de otros tipos.
+    """
+    exact: dict[tuple[str, str], bool] = {
+        (item.server, item.kind): item.enabled for item in subfolders
+    }
+    return tuple(
+        replace(
+            directory,
+            subfolder=exact.get((directory.server, directory.kind), False),
+        )
+        for directory in directories
+    )
+
+
+def _check_version(data: dict) -> int:
+    version = data.get("version")
+    if type(version) is int and version in (*MIGRATABLE_VERSIONS, SCHEMA_VERSION):
+        return version
+    raise ConfigError(
+        f"Versión de configuración desconocida: {version!r} "
+        f"(se esperaba {SCHEMA_VERSION}); no se modifica el archivo"
+    )
+
+
 def load(path: str | Path) -> AppConfig:
-    """Lee la configuración; si el archivo no existe devuelve la configuración vacía."""
+    """Lee la configuración; si el archivo no existe devuelve la configuración vacía.
+
+    Acepta v1 a v6. Las versiones v1-v4 se cargan con sus propias reglas y v5 se
+    migra en memoria al modelo de casilla por directorio; ningún archivo se
+    reescribe al leer.
+    """
     target = Path(str(path)).expanduser()
     if not target.exists():
         return AppConfig()
@@ -233,27 +353,25 @@ def load(path: str | Path) -> AppConfig:
         raise ConfigError(f"La configuración no es JSON válido: {exc}") from None
     if not isinstance(data, dict):
         raise ConfigError("La configuración debe ser un objeto JSON")
-    version = data.get("version")
-    if type(version) is not int or version not in (1, 2, 3, 4, SCHEMA_VERSION):
-        raise ConfigError(
-            f"Versión de configuración desconocida: {version!r} "
-            f"(se esperaba {SCHEMA_VERSION}); no se modifica el archivo"
-        )
+    version = _check_version(data)
     base_url = data.get("base_url", "")
     local_url = data.get("local_url", "")
     remote_url = data.get("remote_url", "")
-    directories = data.get("directories", [])
-    if not isinstance(directories, list):
+    entries = data.get("directories", [])
+    if not isinstance(entries, list):
         raise ConfigError("El campo 'directories' debe ser una lista")
-    raw_directories = []
-    for entry in directories:
-        if not isinstance(entry, dict):
-            raise ConfigError("Cada directorio debe ser un objeto JSON")
-        # En v1 y v2 la lista era única para la URL guardada; se asocia a ella.
-        server = entry.get("server", "") if version >= 3 else base_url
-        raw_directories.append(
-            DirectoryConfig(entry.get("path", ""), entry.get("kind", ""), server)
+    directories = _parse_directories(entries, version, base_url)
+    if version == 5:
+        # Normalizar antes de migrar: el par (servidor, tipo) se compara ya sin
+        # espacios ni barra final, igual que en la lista de subcarpetas.
+        directories = validate_directories(directories)
+        directories = _migrate_v5(
+            directories, _parse_legacy_subfolders(data.get("subfolders", []))
         )
+    elif version < 5:
+        # v1-v4 no tenían esta lista, pero igual que antes se valida si aparece
+        # para no aceptar en silencio un archivo corrupto.
+        _parse_legacy_subfolders(data.get("subfolders", []))
     options = (
         {"connection_mode": "remote", "setup_completed": bool(base_url), "query_on_startup": True}
         if version == 1 else
@@ -261,34 +379,17 @@ def load(path: str | Path) -> AppConfig:
          "setup_completed": data.get("setup_completed", False),
          "query_on_startup": data.get("query_on_startup", True)}
     )
-    subfolders = data.get("subfolders", [])
-    if not isinstance(subfolders, list):
-        raise ConfigError("El campo 'subfolders' debe ser una lista")
-    raw_subfolders = []
-    for entry in subfolders:
-        if not isinstance(entry, dict):
-            raise ConfigError("Cada subcarpeta debe ser un objeto JSON")
-        # Antes de la v5 no existía el campo; las entradas sin 'enabled' quedan
-        # desactivadas y los pares ausentes también valen False.
-        raw_subfolders.append(
-            SubfolderConfig(
-                entry.get("server", ""),
-                entry.get("kind", ""),
-                entry.get("enabled", False),
-            )
-        )
     return _validate(AppConfig(
         base_url=base_url,
-        directories=tuple(raw_directories),
+        directories=directories,
         local_url=local_url,
         remote_url=remote_url,
-        subfolders=tuple(raw_subfolders),
         **options,
     ))
 
 
 def save(config: AppConfig, path: str | Path) -> None:
-    """Guarda la configuración de forma atómica tras validarla."""
+    """Guarda la configuración v6 de forma atómica tras validarla."""
     validated = _validate(config)
     target = Path(str(path)).expanduser()
     try:
@@ -304,12 +405,13 @@ def save(config: AppConfig, path: str | Path) -> None:
         "local_url": validated.local_url,
         "remote_url": validated.remote_url,
         "directories": [
-            {"path": directory.path, "kind": directory.kind, "server": directory.server}
+            {
+                "path": directory.path,
+                "kind": directory.kind,
+                "server": directory.server,
+                "subfolder": directory.subfolder,
+            }
             for directory in validated.directories
-        ],
-        "subfolders": [
-            {"server": item.server, "kind": item.kind, "enabled": item.enabled}
-            for item in validated.subfolders
         ],
     }
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"

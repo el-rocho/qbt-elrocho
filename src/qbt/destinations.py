@@ -73,6 +73,39 @@ def _with_subfolder(root: str, title: str) -> str:
     return _join_path(root, name) if name else ""
 
 
+def _directory_subfolder(directory) -> bool:
+    """Opción de subcarpeta de una raíz concreta; False si no la declara."""
+    return bool(getattr(directory, "subfolder", False))
+
+
+def _root_options(directories, override) -> dict[str, bool | None]:
+    """Opción efectiva por ruta de raíz.
+
+    ``override`` (``True``/``False``) es la integración antigua: una sola
+    preferencia para todas las raíces. Con ``None`` manda el atributo
+    ``subfolder`` de cada directorio. Una misma ruta declarada con opciones
+    contradictorias queda como ``None``: no se elige por ella.
+    """
+    options: dict[str, bool | None] = {}
+    for directory in directories:
+        path = getattr(directory, "path", "")
+        if not path:
+            continue
+        value = _directory_subfolder(directory) if override is None else bool(override)
+        if path not in options:
+            options[path] = value
+        elif options[path] != value:
+            options[path] = None
+    return options
+
+
+def _option_for(options: dict[str, bool | None], path: str, override) -> bool | None:
+    """Opción de una ruta; las rutas previas (catálogo) no la declaran."""
+    if override is not None:
+        return bool(override)
+    return options.get(path, False)
+
+
 def _kind_directories(kind: str, directories) -> list:
     """Directorios donde puede vivir el tipo: los suyos y el comodín."""
     return [directory for directory in directories
@@ -137,7 +170,7 @@ def propose_destination(
     dir_cache=None,
     season: int | None = None,
     server: str = "",
-    subfolder: bool = False,
+    subfolder: bool | None = None,
 ) -> str:
     """Propone un destino; devuelve '' cuando debe decidirlo el usuario.
 
@@ -147,20 +180,25 @@ def propose_destination(
     concreto y, por último, el respaldo «Sin determinar». Los directorios y
     registros previos se limitan al servidor ``server``.
 
-    Con ``subfolder=False`` (por defecto) se devuelve la raíz: una carpeta
-    coincidente indica dónde vive ya el título y un directorio configurado es
-    la raíz de descarga. Con ``subfolder=True`` se añade el nombre real de la
-    carpeta encontrada, o el título seguro si solo hay una raíz; si el título
-    no puede formar una carpeta segura (separadores, ``..``, caracteres
-    inválidos) se devuelve ''. Varias raíces o carpetas coincidentes distintas
-    también devuelven '' para que elija el usuario. Los destinos previos de
-    otros títulos no se mezclan como raíces cuando ``subfolder`` es verdadero.
-    La ruta resultante usa el separador POSIX o Windows de la raíz.
+    Con ``subfolder=None`` (por defecto) cada raíz aplica su propia opción: una
+    raíz con la subcarpeta activada devuelve ``raíz/nombre`` y una sin ella
+    devuelve la raíz. Si una carpeta existente coincide, se usa la opción de la
+    raíz donde vive y se respeta el nombre real; varias raíces o varias
+    carpetas coincidentes distintas devuelven '' para que elija el usuario. Con
+    la subcarpeta activada, un título que no puede formar una carpeta segura
+    (separadores, ``..``, caracteres inválidos) también devuelve ''. Los
+    destinos previos de otros títulos solo cuentan como raíces cuando ninguna
+    raíz concreta tiene la subcarpeta activada (compatibilidad).
+
+    Pasar ``subfolder=True`` o ``False`` explícito mantiene el contrato
+    antiguo: esa preferencia única se aplica a todas las raíces. La ruta
+    resultante usa el separador POSIX o Windows de la raíz.
     """
     directories = [directory for directory in directories
                    if getattr(directory, "server", "") == server]
     prior_records = [record for record in prior_records
                      if getattr(record, "server", "") == server]
+    options = _root_options(directories, subfolder)
     normalized = normalize_title(title)
     # 1. Serie: reutilizar el destino de la misma serie y temporada.
     if normalized and kind == "Serie" and season is not None:
@@ -181,26 +219,42 @@ def propose_destination(
     matches = _folder_matches(title, _kind_directories(kind, directories), dir_cache)
     proposed = []
     for root, real_name in matches:
-        name = _safe_component(real_name, windows=_is_windows_path(root))
-        if not name:
-            continue
-        destination = _join_path(root, name) if subfolder else root
+        option = _option_for(options, root, subfolder)
+        if option is None:
+            return ""
+        if option:
+            name = _safe_component(real_name, windows=_is_windows_path(root))
+            if not name:
+                return ""
+            destination = _join_path(root, name)
+        else:
+            destination = root
         if destination not in proposed:
             proposed.append(destination)
     if len(proposed) == 1:
         return proposed[0]
     if len(proposed) > 1:
         return ""
-    # 4. Raíz única del tipo concreto. Sin subcarpeta, los destinos previos del
-    #    mismo tipo también cuentan como raíces (compatibilidad). Con
-    #    subcarpeta no se mezclan: son destinos de otros títulos ya completos.
-    concrete = [directory.path for directory in directories if directory.kind == kind]
-    if not subfolder:
-        concrete += [record.destination for record in prior_records
-                     if record.kind == kind and record.destination]
-    candidates = list(dict.fromkeys(path for path in concrete if path))
+    # 4. Raíz única del tipo concreto. Los destinos previos del mismo tipo
+    #    también cuentan como raíces si ninguna raíz usa subcarpeta
+    #    (compatibilidad con el contrato antiguo); en modo subcarpeta son
+    #    destinos completos de otros títulos y no se mezclan.
+    concrete = [directory for directory in directories if directory.kind == kind]
+    use_prior_roots = subfolder is not True and not any(
+        _option_for(options, directory.path, subfolder) for directory in concrete
+    )
+    candidates = list(dict.fromkeys(
+        directory.path for directory in concrete if directory.path
+    ))
+    if use_prior_roots:
+        candidates += [record.destination for record in prior_records
+                       if record.kind == kind and record.destination
+                       and record.destination not in candidates]
     if len(candidates) == 1:
-        return _with_subfolder(candidates[0], title) if subfolder else candidates[0]
+        option = _option_for(options, candidates[0], subfolder)
+        if option is None:
+            return ""
+        return _with_subfolder(candidates[0], title) if option else candidates[0]
     if len(candidates) > 1:
         return ""
     # 5. Respaldo: un único directorio «Sin determinar».
@@ -210,4 +264,7 @@ def propose_destination(
     ))
     if len(fallback) != 1:
         return ""
-    return _with_subfolder(fallback[0], title) if subfolder else fallback[0]
+    option = _option_for(options, fallback[0], subfolder)
+    if option is None:
+        return ""
+    return _with_subfolder(fallback[0], title) if option else fallback[0]

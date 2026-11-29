@@ -8,7 +8,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QApplication, QAbstractItemView, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QAbstractItemView, QComboBox, QLineEdit, QMessageBox
 from PySide6.QtTest import QTest
 
 from qbt.app import MainWindow
@@ -73,28 +73,84 @@ class LocalReviewTests(unittest.TestCase):
         self.assertTrue(first.exists())
         self.assertTrue(duplicate.exists())
 
+    def test_version5_preferences_reach_dialog_per_directory(self):
+        import json
+        from qbt.directory_dialog import DirectoryConfigDialog
+        server = "http://servidor-a"
+        payload = {"version": 5, "base_url": server, "connection_mode": "remote",
+                   "directories": [{"path": "/series/a", "kind": "Serie", "server": server},
+                                   {"path": "/series/b", "kind": "Serie", "server": server}],
+                   "subfolders": [{"server": server, "kind": "Serie", "enabled": True}]}
+        (self.root / "widths.json").write_text(json.dumps(payload), encoding="utf-8")
+        window = self.window()
+        seen = []
+        def cancel(dialog):
+            seen.extend(dialog._collect())
+            return 0
+        with mock.patch.object(DirectoryConfigDialog, "exec", cancel):
+            window._open_directory_config()
+        self.assertEqual([d.subfolder for d in seen], [True, True])
+
     def test_directory_dialog_saves_subfolder_for_current_server(self):
         from qbt.directory_dialog import DirectoryConfigDialog
         from qbt.config import load
         window = self.window()
         window.url_edit.setText("http://servidor-a")
         def accept(dialog):
-            dialog.subfolder_checks["Serie"].setChecked(True)
+            dialog._append_row("/series/a", "Serie", True)
+            dialog._append_row("/series/b", "Serie", False)
             dialog._accept()
             return dialog.result()
         with mock.patch.object(DirectoryConfigDialog, "exec", accept):
             window._open_directory_config()
-        self.assertTrue(window._app_config.subfolder_enabled("http://servidor-a", "Serie"))
-        self.assertTrue(load(self.root / "widths.json").subfolder_enabled("http://servidor-a", "Serie"))
-        self.assertFalse(window._app_config.subfolder_enabled("http://servidor-b", "Serie"))
+        configured = load(self.root / "widths.json").directories
+        self.assertIn(DirectoryConfig("/series/a", "Serie", "http://servidor-a", True), configured)
+        self.assertIn(DirectoryConfig("/series/b", "Serie", "http://servidor-a", False), configured)
 
-    def test_import_uses_subfolder_policy_for_active_server(self):
-        from qbt.config import SubfolderConfig
+    def test_selecting_configured_root_applies_its_individual_policy(self):
         source = self.root / "Demo.S01E01.torrent"
         make_torrent(source)
         window = self.window()
-        window._app_config = replace(window._app_config, subfolders=(
-            SubfolderConfig("", "Serie", True),
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", True),
+            DirectoryConfig("/series/b", "Serie", "", False),
+        ))
+        window.import_files([str(source)])
+        combo = window.local_table.cellWidget(0, 5)
+        self.assertIsInstance(combo, QComboBox)
+        assert isinstance(combo, QComboBox)
+        index = combo.findText("/series/a")
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+        self.assertEqual(window.local_group._records[0].destination, "/series/a/Demo")
+        combo = window.local_table.cellWidget(0, 5)
+        assert isinstance(combo, QComboBox)
+        index = combo.findText("/series/b")
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+        self.assertEqual(window.local_group._records[0].destination, "/series/b")
+
+    def test_selecting_root_reuses_existing_folder_spelling(self):
+        source = self.root / "Demo.Serie.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", True),
+            DirectoryConfig("/series/b", "Serie", "", False),
+        ))
+        window.local_group._dir_cache = lambda: {
+            "/series/a": [{"name": "DEMO.Serie", "type": "dir"}]
+        }
+        window.import_files([str(source)])
+        window.local_group._choose_destination(str(source.resolve()), "/series/a")
+        self.assertEqual(window.local_group._records[0].destination, "/series/a/DEMO.Serie")
+
+    def test_import_uses_subfolder_policy_for_active_server(self):
+        source = self.root / "Demo.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/library/series", "Serie", "", True),
         ))
         window.import_files([str(source)])
         self.assertEqual(window.local_group._records[0].destination, "/library/series/Demo")

@@ -4,16 +4,22 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QCheckBox, QGroupBox
 
-from qbt.config import (
-    AppConfig,
-    DIRECTORY_KINDS,
-    DirectoryConfig,
-    SubfolderConfig,
-    replace_subfolders,
-)
+from qbt.config import DIRECTORY_KINDS, DirectoryConfig
 from qbt.directory_dialog import DirectoryConfigDialog
+
+SERVER = "http://servidor:8080"
+
+
+def make_dialog(directories, **kwargs):
+    return DirectoryConfigDialog(list(directories), **kwargs)
+
+
+def row_check(dialog, row):
+    widget = dialog.table.cellWidget(row, 2)
+    assert isinstance(widget, QCheckBox), f"la fila {row} no tiene casilla"
+    return widget
 
 
 class DirectoryDialogTests(unittest.TestCase):
@@ -21,124 +27,205 @@ class DirectoryDialogTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_server_context_is_visible_including_offline(self):
+    def test_hint_explains_fallback_policy_applies_to_all_types(self):
         from PySide6.QtWidgets import QLabel
-        offline = DirectoryConfigDialog([])
-        self.assertTrue(any("sin servidor" in x.text().lower() for x in offline.findChildren(QLabel)))
-        online = DirectoryConfigDialog([], server="http://servidor-a")
-        self.assertTrue(any("http://servidor-a" in x.text() for x in online.findChildren(QLabel)))
+        dialog = make_dialog([])
+        self.assertTrue(any("todos los tipos" in label.text() for label in dialog.findChildren(QLabel)))
 
-    def test_existing_call_still_works_and_defaults_every_kind_disabled(self):
-        dialog = DirectoryConfigDialog([DirectoryConfig("/mnt/a", "Película")])
-
-        self.assertEqual(dialog.table.rowCount(), 1)
-        self.assertEqual(list(dialog.subfolder_checks), list(DIRECTORY_KINDS))
-        self.assertFalse(any(check.isChecked() for check in dialog.subfolder_checks.values()))
-        self.assertIsNone(dialog.subfolder_preferences())
-
-        dialog._accept()
-
-        self.assertEqual(dialog.directories(), [DirectoryConfig("/mnt/a", "Película")])
-        self.assertEqual(
-            dialog.subfolder_preferences(),
-            [SubfolderConfig("", kind, False) for kind in DIRECTORY_KINDS],
-        )
-
-    def test_loaded_preferences_check_only_kinds_of_the_dialog_server(self):
-        dialog = DirectoryConfigDialog(
-            [DirectoryConfig("/mnt/a", "Serie", "http://x:8080")],
-            subfolders=(
-                SubfolderConfig("http://x:8080", "Serie", True),
-                SubfolderConfig("http://x:8080", "Libro", True),
-                SubfolderConfig("http://otro:8080", "Película", True),
-            ),
-        )
-
-        self.assertTrue(dialog.subfolder_checks["Serie"].isChecked())
-        self.assertTrue(dialog.subfolder_checks["Libro"].isChecked())
-        self.assertFalse(dialog.subfolder_checks["Película"].isChecked())
-
-        dialog._accept()
-
-        preferences = dialog.subfolder_preferences()
-        assert preferences is not None
-        self.assertEqual({item.kind for item in preferences if item.enabled}, {"Serie", "Libro"})
-        self.assertEqual({item.server for item in preferences}, {"http://x:8080"})
-        self.assertEqual(len(preferences), len(DIRECTORY_KINDS))
-
-    def test_explicit_server_wins_over_directories_and_is_normalized(self):
-        dialog = DirectoryConfigDialog(
-            [],
-            server="  http://otro:8080/  ",
-            subfolders=(SubfolderConfig("http://otro:8080", "Otros", True),),
-        )
-
-        self.assertTrue(dialog.subfolder_checks["Otros"].isChecked())
-        dialog._accept()
-
-        self.assertEqual(
-            dialog.subfolder_preferences(),
+    def test_rows_show_path_kind_and_subfolder_checkbox(self):
+        dialog = make_dialog(
             [
-                SubfolderConfig("http://otro:8080", kind, kind == "Otros")
-                for kind in DIRECTORY_KINDS
+                DirectoryConfig("/mnt/pelis", "Película", SERVER, True),
+                DirectoryConfig("/mnt/series", "Serie", SERVER, False),
+            ],
+            server=SERVER,
+        )
+
+        self.assertEqual(dialog.table.columnCount(), 3)
+        headers = [
+            dialog.table.horizontalHeaderItem(column).text()
+            for column in range(dialog.table.columnCount())
+        ]
+        self.assertEqual(headers, ["Ruta", "Tipo", "Subcarpeta"])
+
+        self.assertEqual(dialog.table.item(0, 0).text(), "/mnt/pelis")
+        self.assertEqual(dialog.table.cellWidget(0, 1).currentText(), "Película")
+        self.assertTrue(row_check(dialog, 0).isChecked())
+
+        self.assertEqual(dialog.table.item(1, 0).text(), "/mnt/series")
+        self.assertEqual(dialog.table.cellWidget(1, 1).currentText(), "Serie")
+        self.assertFalse(row_check(dialog, 1).isChecked())
+
+    def test_two_directories_with_same_kind_keep_independent_states(self):
+        directories = [
+            DirectoryConfig("/mnt/pelis-a", "Película", SERVER, True),
+            DirectoryConfig("/mnt/pelis-b", "Película", SERVER, False),
+        ]
+        dialog = make_dialog(directories, server=SERVER)
+
+        self.assertEqual(dialog.table.cellWidget(0, 1).currentText(), "Película")
+        self.assertEqual(dialog.table.cellWidget(1, 1).currentText(), "Película")
+        self.assertTrue(row_check(dialog, 0).isChecked())
+        self.assertFalse(row_check(dialog, 1).isChecked())
+
+        dialog._accept()
+
+        self.assertEqual(dialog.directories(), directories)
+
+    def test_editing_kind_and_path_keeps_subfolder_state(self):
+        dialog = make_dialog(
+            [DirectoryConfig("/mnt/origen", "Película", SERVER, True)],
+            server=SERVER,
+        )
+
+        dialog.table.cellWidget(0, 1).setCurrentText("Serie")
+        dialog.table.item(0, 0).setText("/mnt/destino")
+
+        self.assertTrue(row_check(dialog, 0).isChecked())
+        dialog._accept()
+
+        self.assertEqual(
+            dialog.directories(),
+            [DirectoryConfig("/mnt/destino", "Serie", SERVER, True)],
+        )
+
+    def test_toggling_one_row_does_not_change_rows_of_the_same_kind(self):
+        dialog = make_dialog(
+            [
+                DirectoryConfig("/mnt/a", "Libro", SERVER, True),
+                DirectoryConfig("/mnt/b", "Libro", SERVER, True),
+            ],
+            server=SERVER,
+        )
+
+        row_check(dialog, 0).setChecked(False)
+
+        self.assertFalse(row_check(dialog, 0).isChecked())
+        self.assertTrue(row_check(dialog, 1).isChecked())
+        dialog._accept()
+        self.assertEqual(
+            dialog.directories(),
+            [
+                DirectoryConfig("/mnt/a", "Libro", SERVER, False),
+                DirectoryConfig("/mnt/b", "Libro", SERVER, True),
             ],
         )
 
-    def test_toggling_checkboxes_changes_returned_preferences(self):
-        dialog = DirectoryConfigDialog(
-            [DirectoryConfig("/mnt/a", "Película", "http://x:8080")]
+    def test_new_rows_are_added_unchecked(self):
+        dialog = make_dialog(
+            [DirectoryConfig("/mnt/a", "Película", SERVER, True)],
+            server=SERVER,
         )
-        dialog.subfolder_checks["Serie"].setChecked(True)
+
+        dialog._add_row()
+
+        self.assertEqual(dialog.table.rowCount(), 2)
+        self.assertEqual(row_check(dialog, 1).isChecked(), False)
+        self.assertEqual(dialog.table.item(1, 0).text(), "")
+
+    def test_new_rows_from_browser_are_added_unchecked(self):
+        dialog = make_dialog(
+            [DirectoryConfig("/mnt/a", "Película", SERVER, True)],
+            server=SERVER,
+            browser_opener=lambda _initial: "/mnt/nueva",
+        )
+
+        dialog._add_row()
+
+        self.assertEqual(dialog.table.item(1, 0).text(), "/mnt/nueva")
+        self.assertFalse(row_check(dialog, 1).isChecked())
+        dialog._accept()
+        self.assertEqual(
+            dialog.directories(),
+            [
+                DirectoryConfig("/mnt/a", "Película", SERVER, True),
+                DirectoryConfig("/mnt/nueva", DIRECTORY_KINDS[0], SERVER, False),
+            ],
+        )
+
+    def test_removing_a_row_keeps_the_state_of_the_others(self):
+        dialog = make_dialog(
+            [
+                DirectoryConfig("/mnt/a", "Película", SERVER, True),
+                DirectoryConfig("/mnt/b", "Película", SERVER, False),
+                DirectoryConfig("/mnt/c", "Película", SERVER, True),
+            ],
+            server=SERVER,
+        )
+
+        dialog.table.selectRow(1)
+        dialog._remove_rows()
         dialog._accept()
 
-        preferences = dialog.subfolder_preferences()
-        assert preferences is not None
-        enabled = {item.kind: item.enabled for item in preferences}
-        self.assertTrue(enabled["Serie"])
-        self.assertFalse(enabled["Película"])
+        self.assertEqual(
+            dialog.directories(),
+            [
+                DirectoryConfig("/mnt/a", "Película", SERVER, True),
+                DirectoryConfig("/mnt/c", "Película", SERVER, True),
+            ],
+        )
 
-    def test_cancel_exposes_no_preferences(self):
-        dialog = DirectoryConfigDialog([DirectoryConfig("/mnt/a", "Película")])
-        dialog.reject()
+    def test_legacy_per_kind_block_is_gone(self):
+        dialog = make_dialog(
+            [DirectoryConfig("/mnt/a", "Película", SERVER, True)], server=SERVER
+        )
+
+        self.assertFalse(hasattr(dialog, "subfolder_checks"))
+        titles = [box.title() for box in dialog.findChildren(QGroupBox)]
+        self.assertNotIn("Subcarpeta propia por tipo", titles)
+        labeled = {check.text() for check in dialog.findChildren(QCheckBox) if check.text()}
+        self.assertFalse(labeled & set(DIRECTORY_KINDS))
+
+    def test_accept_does_not_return_separate_global_preferences(self):
+        dialog = make_dialog(
+            [DirectoryConfig("/mnt/a", "Película", SERVER, True)], server=SERVER
+        )
+        dialog._accept()
+
+        self.assertIsNotNone(dialog.directories())
         self.assertIsNone(dialog.subfolder_preferences())
 
-    def test_invalid_directory_keeps_preferences_unset(self):
-        dialog = DirectoryConfigDialog([DirectoryConfig("relativa", "Película")])
+    def test_explicit_server_is_normalized_and_applied_to_every_row(self):
+        dialog = make_dialog(
+            [DirectoryConfig("/mnt/a", "Película", "http://otro:8080", True)],
+            server="  http://servidor:8080/  ",
+            subfolders=(),
+        )
+
+        dialog._accept()
+
+        self.assertEqual(
+            dialog.directories(),
+            [DirectoryConfig("/mnt/a", "Película", SERVER, True)],
+        )
+
+    def test_cancel_exposes_no_results(self):
+        dialog = make_dialog(
+            [DirectoryConfig("/mnt/a", "Película", SERVER, True)], server=SERVER
+        )
+        dialog.reject()
+
+        self.assertIsNone(dialog.directories())
+        self.assertIsNone(dialog.subfolder_preferences())
+
+    def test_invalid_directory_keeps_results_unset(self):
+        dialog = make_dialog(
+            [DirectoryConfig("relativa", "Película", SERVER, True)], server=SERVER
+        )
+
         with mock.patch("qbt.directory_dialog.QMessageBox.warning") as warning:
             dialog._accept()
+
         self.assertIsNone(dialog.directories())
         self.assertIsNone(dialog.subfolder_preferences())
         self.assertEqual(warning.call_count, 1)
 
-    def test_dialog_preferences_replace_only_their_server(self):
-        config = AppConfig(
-            base_url="http://b:8080",
-            directories=(
-                DirectoryConfig("/mnt/a", "Película", "http://a:8080"),
-                DirectoryConfig("/mnt/b", "Serie", "http://b:8080"),
-            ),
-            subfolders=(
-                SubfolderConfig("http://a:8080", "Serie", True),
-                SubfolderConfig("http://b:8080", "Libro", True),
-            ),
-        )
-        dialog = DirectoryConfigDialog(
-            [DirectoryConfig("/mnt/a", "Película", "http://a:8080")],
-            subfolders=config.subfolders_for("http://a:8080"),
-        )
-        dialog.subfolder_checks["Serie"].setChecked(False)
-        dialog.subfolder_checks["Otros"].setChecked(True)
+    def test_empty_list_is_accepted(self):
+        dialog = make_dialog([], server=SERVER)
+
         dialog._accept()
 
-        updated = replace_subfolders(
-            config, "http://a:8080", dialog.subfolder_preferences() or ()
-        )
-
-        self.assertTrue(updated.subfolder_enabled("http://a:8080", "Otros"))
-        self.assertFalse(updated.subfolder_enabled("http://a:8080", "Serie"))
-        self.assertTrue(updated.subfolder_enabled("http://b:8080", "Libro"))
-        self.assertEqual(updated.directories, config.directories)
-        self.assertEqual(updated.base_url, config.base_url)
+        self.assertEqual(dialog.directories(), [])
 
 
 if __name__ == "__main__":

@@ -27,14 +27,13 @@ def _valid_destination(value: str) -> bool:
 
 class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
-                 browser_opener=None, send_callback=None, subfolder_enabled=None) -> None:
+                 browser_opener=None, send_callback=None) -> None:
         super().__init__("Archivos locales")
         self._directories = directories
         self._dir_cache = dir_cache
         self._server = server if server is not None else (lambda: "")
         self._browser_opener = browser_opener
         self._send_callback = send_callback
-        self._subfolder_enabled = subfolder_enabled or (lambda kind: False)
         self._rendering = False
         self._last_save_error: str | None = None
         self._records: list[LocalRecord] = []
@@ -164,7 +163,7 @@ class LocalReviewPanel(QGroupBox):
     def _proposed_destination(self, kind: str, title: str, season: int | None = None) -> str:
         return propose_destination(
             kind, title, self._directories(), self._records, self._dir_cache(), season,
-            self._server(), subfolder=self._subfolder_enabled(kind),
+            self._server(),
         )
 
     def _on_row_double_clicked(self, row: int, column: int) -> None:
@@ -180,7 +179,24 @@ class LocalReviewPanel(QGroupBox):
         record = records[row]
         chosen = self._browser_opener(record.destination or "")
         if chosen:
-            self._change(record.source, destination=chosen)
+            self._choose_destination(record.source, chosen)
+
+    def _choose_destination(self, source: str, chosen: str) -> None:
+        """Aplica la opción de la raíz configurada solo al elegirla expresamente."""
+        record = next(record for record in self._records if record.source == source)
+        root = next((directory for directory in self._directories()
+                     if directory.path == chosen and directory.server == self._server()), None)
+        if root is not None:
+            destination = propose_destination(
+                root.kind, record.title, [root], (), self._dir_cache(),
+                record.season, self._server(),
+            )
+            if not destination:
+                self._reject("No se puede proponer una subcarpeta segura; elija el destino manualmente.")
+                self._render()
+                return
+            chosen = destination
+        self._change(source, destination=chosen)
 
     def import_files(self, files: list[str]) -> None:
         if self._catalog is None:
@@ -325,7 +341,7 @@ class LocalReviewPanel(QGroupBox):
                 destination.setEditText(record.destination)
                 destination.activated.connect(
                     lambda _index, source=record.source, combo=destination:
-                    self._change(source, destination=combo.currentText().strip())
+                    self._choose_destination(source, combo.currentText().strip())
                 )
                 destination.lineEdit().editingFinished.connect(
                     lambda source=record.source, combo=destination:
@@ -360,12 +376,12 @@ class LocalReviewPanel(QGroupBox):
             new_season = changes.get("season", record.season)
             old_proposal = propose_destination(
                 record.kind, record.title, self._directories(), prior, self._dir_cache(),
-                record.season, self._server(), subfolder=self._subfolder_enabled(record.kind),
+                record.season, self._server(),
             )
             if not record.destination or record.destination == old_proposal:
                 changes["destination"] = propose_destination(
                     new_kind, new_title, self._directories(), prior, self._dir_cache(),
-                    new_season, self._server(), subfolder=self._subfolder_enabled(new_kind),
+                    new_season, self._server(),
                 )
         if "destination" in changes:
             # El destino queda asociado al servidor para el que se elige.

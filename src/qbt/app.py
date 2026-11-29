@@ -37,7 +37,6 @@ from .config import (
     ConfigError,
     DirectoryConfig,
     load as load_config,
-    replace_subfolders,
     save as save_config,
 )
 from .connection_dialog import ConnectionDialog, URL_PLACEHOLDER
@@ -352,7 +351,6 @@ class MainWindow(QMainWindow):
             self._settings, self._directories, self._dir_cache, catalog_path,
             self._current_server, browser_opener=self._open_directory_browser,
             send_callback=self._send_torrents,
-            subfolder_enabled=lambda kind: self._app_config.subfolder_enabled(self._current_server(), kind),
         )
         self.local_group = local_group
         self.local_status_label = local_group.status_label
@@ -612,8 +610,7 @@ class MainWindow(QMainWindow):
         current = [directory for directory in self._app_config.directories
                    if directory.server == server]
         dialog = DirectoryConfigDialog(
-            current, self, browser_opener=self._open_directory_browser,
-            subfolders=self._app_config.subfolders_for(server), server=server,
+            current, self, browser_opener=self._open_directory_browser, server=server,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -624,9 +621,6 @@ class MainWindow(QMainWindow):
         others = [directory for directory in self._app_config.directories
                   if directory.server != server]
         config = replace(self._app_config, directories=tuple(others + updated))
-        preferences = dialog.subfolder_preferences()
-        if preferences is not None:
-            config = replace_subfolders(config, server, preferences)
         if not self._store_config(config):
             return
         self._directory_cache.clear()

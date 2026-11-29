@@ -16,8 +16,8 @@ from qbt.config import (
 )
 
 
-def directory(path="/mnt/descargas/peliculas", kind="Película"):
-    return DirectoryConfig(path, kind)
+def directory(path="/mnt/descargas/peliculas", kind="Película", server="", subfolder=False):
+    return DirectoryConfig(path, kind, server, subfolder)
 
 
 def config(base_url="http://10.0.4.56:8080", directories=()):
@@ -26,11 +26,47 @@ def config(base_url="http://10.0.4.56:8080", directories=()):
     return AppConfig(base_url=base_url, directories=tuple(directories))
 
 
+def v5_payload(directories, subfolders=None, **extra):
+    payload = {
+        "version": 5,
+        "base_url": "http://servidor:8080",
+        "connection_mode": "remote",
+        "setup_completed": True,
+        "query_on_startup": False,
+        "local_url": "http://127.0.0.1:9090",
+        "remote_url": "http://192.168.0.50:8080",
+        "directories": list(directories),
+        "subfolders": [] if subfolders is None else list(subfolders),
+    }
+    payload.update(extra)
+    return payload
+
+
+def v6_payload(directories, **extra):
+    payload = {
+        "version": 6,
+        "base_url": "",
+        "connection_mode": "offline",
+        "setup_completed": False,
+        "query_on_startup": True,
+        "local_url": "",
+        "remote_url": "",
+        "directories": list(directories),
+    }
+    payload.update(extra)
+    return payload
+
+
 class ConfigTempDir(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         self.dir = Path(self._dir.name)
+
+    def write_json(self, name, payload):
+        path = self.dir / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
 
 
 class ConfigFileTests(ConfigTempDir):
@@ -39,7 +75,7 @@ class ConfigFileTests(ConfigTempDir):
         saved = config(
             "http://10.0.4.56:8080",
             directories=(
-                directory("/mnt/descargas/peliculas", "Película"),
+                directory("/mnt/descargas/peliculas", "Película", subfolder=True),
                 directory("/mnt/descargas/series", "Serie"),
                 directory(r"C:\descargas\otros", "Otros"),
             ),
@@ -50,64 +86,86 @@ class ConfigFileTests(ConfigTempDir):
 
         self.assertEqual(reopened, saved)
 
-    def test_legacy_config_preserves_values_and_enables_existing_startup(self):
-        path = self.dir / "legacy.json"
-        original = json.dumps({"version": 1, "base_url": "http://existing:9090",
-                               "directories": [{"path": "/library", "kind": "Libro"}]})
-        path.write_text(original, encoding="utf-8")
+    def test_v1_config_associates_directories_with_base_url_and_startup_defaults(self):
+        path = self.write_json(
+            "v1.json",
+            {
+                "version": 1,
+                "base_url": "http://existing:9090",
+                "directories": [{"path": "/library", "kind": "Libro"}],
+            },
+        )
+        original = path.read_text(encoding="utf-8")
         loaded = load(path)
-        self.assertTrue(getattr(loaded, "setup_completed", False))
+
+        self.assertEqual(loaded.base_url, "http://existing:9090")
+        self.assertTrue(loaded.setup_completed)
         self.assertTrue(loaded.query_on_startup)
         self.assertEqual(loaded.connection_mode, "remote")
-        self.assertEqual(loaded.base_url, "http://existing:9090")
         self.assertEqual(
-            loaded.directories, (DirectoryConfig("/library", "Libro", "http://existing:9090"),)
+            loaded.directories,
+            (DirectoryConfig("/library", "Libro", "http://existing:9090", False),),
         )
         self.assertEqual(path.read_text(encoding="utf-8"), original)
-        save(loaded, path)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], SCHEMA_VERSION)
-        self.assertEqual(load(path), loaded)
 
-    def test_v2_config_associates_existing_directories_with_base_url(self):
-        path = self.dir / "v2.json"
-        path.write_text(
-            json.dumps({
+    def test_v1_config_without_url_does_not_complete_setup(self):
+        path = self.write_json("v1-sin-url.json", {"version": 1, "base_url": "", "directories": []})
+        loaded = load(path)
+
+        self.assertFalse(loaded.setup_completed)
+        self.assertEqual(loaded.connection_mode, "remote")
+        self.assertTrue(loaded.query_on_startup)
+
+    def test_v2_config_associates_directories_with_base_url(self):
+        path = self.write_json(
+            "v2.json",
+            {
                 "version": 2,
                 "base_url": "http://servidor:8080",
-                "connection_mode": "remote",
+                "connection_mode": "local",
                 "setup_completed": True,
-                "query_on_startup": True,
+                "query_on_startup": False,
                 "directories": [{"path": "/library", "kind": "Libro"}],
-            }),
-            encoding="utf-8",
+            },
         )
         loaded = load(path)
-        self.assertEqual(
-            loaded.directories,
-            (DirectoryConfig("/library", "Libro", "http://servidor:8080"),),
-        )
 
-    def test_v3_config_keeps_per_directory_server_and_empty_mode_urls(self):
-        path = self.dir / "v3.json"
-        path.write_text(
-            json.dumps({
-                "version": 3,
-                "base_url": "http://servidor:8080",
-                "connection_mode": "remote",
-                "setup_completed": True,
-                "query_on_startup": True,
-                "directories": [{"path": "/library", "kind": "Libro",
-                                 "server": "http://otro:8080"}],
-            }),
-            encoding="utf-8",
-        )
-        loaded = load(path)
         self.assertEqual(
             loaded.directories,
-            (DirectoryConfig("/library", "Libro", "http://otro:8080"),),
+            (DirectoryConfig("/library", "Libro", "http://servidor:8080", False),),
         )
-        self.assertEqual(loaded.local_url, "")
-        self.assertEqual(loaded.remote_url, "")
+        self.assertEqual(loaded.connection_mode, "local")
+        self.assertFalse(loaded.query_on_startup)
+
+    def test_v3_and_v4_configs_keep_per_directory_server(self):
+        for version in (3, 4):
+            with self.subTest(version=version):
+                path = self.write_json(
+                    f"v{version}.json",
+                    {
+                        "version": version,
+                        "base_url": "http://servidor:8080",
+                        "connection_mode": "remote",
+                        "setup_completed": True,
+                        "query_on_startup": True,
+                        "directories": [
+                            {"path": "/library", "kind": "Libro",
+                             "server": "http://otro:8080"},
+                            {"path": "/mnt/a", "kind": "Serie"},
+                        ],
+                    },
+                )
+                loaded = load(path)
+
+                self.assertEqual(
+                    loaded.directories,
+                    (
+                        DirectoryConfig("/library", "Libro", "http://otro:8080", False),
+                        DirectoryConfig("/mnt/a", "Serie", "", False),
+                    ),
+                )
+                self.assertEqual(loaded.local_url, "")
+                self.assertEqual(loaded.remote_url, "")
 
     def test_save_round_trips_remembered_mode_urls(self):
         path = self.dir / "urls.json"
@@ -130,15 +188,6 @@ class ConfigFileTests(ConfigTempDir):
         self.assertTrue(path.is_file())
         self.assertEqual(load(path), config())
 
-    def test_legacy_config_without_url_does_not_complete_setup(self):
-        path = self.dir / "legacy-sin-url.json"
-        path.write_text(json.dumps({"version": 1, "base_url": "", "directories": []}), encoding="utf-8")
-        loaded = load(path)
-        self.assertFalse(loaded.setup_completed)
-        self.assertEqual(loaded.base_url, "")
-        self.assertEqual(loaded.directories, ())
-        self.assertEqual(loaded.connection_mode, "remote")
-
     def test_rejects_invalid_json(self):
         path = self.dir / "corrupto.json"
         path.write_text("{esto no es json", encoding="utf-8")
@@ -160,9 +209,10 @@ class ConfigFileTests(ConfigTempDir):
                              ("setup_completed", "false"),
                              ("query_on_startup", 1)):
             with self.subTest(field=field, value=value):
-                path = self.dir / "invalid.json"
-                data = {"version": 2, "base_url": "http://localhost:8080", field: value}
-                path.write_text(json.dumps(data), encoding="utf-8")
+                path = self.write_json(
+                    "invalid.json",
+                    v5_payload([], base_url="http://localhost:8080", **{field: value}),
+                )
                 with self.assertRaises(ConfigError):
                     load(path)
 
@@ -175,10 +225,9 @@ class ConfigFileTests(ConfigTempDir):
         self.assertIn("objeto", str(caught.exception))
 
     def test_rejects_unknown_schema_version_without_rewriting(self):
-        path = self.dir / "ajeno.json"
-        path.write_text(
-            json.dumps({"version": 7, "base_url": "http://x", "directories": []}),
-            encoding="utf-8",
+        path = self.write_json(
+            "ajeno.json",
+            {"version": 7, "base_url": "http://x", "directories": []},
         )
 
         with self.assertRaises(ConfigError) as caught:
@@ -188,11 +237,7 @@ class ConfigFileTests(ConfigTempDir):
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], 7)
 
     def test_corrupt_field_is_rejected_on_read(self):
-        path = self.dir / "campo.json"
-        path.write_text(
-            json.dumps({"version": 1, "base_url": 123, "directories": []}),
-            encoding="utf-8",
-        )
+        path = self.write_json("campo.json", v5_payload([], base_url=123))
 
         with self.assertRaises(ConfigError) as caught:
             load(path)
@@ -215,17 +260,21 @@ class ConfigFileTests(ConfigTempDir):
             json.loads(readonly_path.read_text(encoding="utf-8"))["base_url"], "http://vieja"
         )
 
+    def test_invalid_config_does_not_overwrite_existing_file(self):
+        path = self.dir / "existente.json"
+        save(config("http://valida"), path)
+        original = path.read_text(encoding="utf-8")
+
+        with self.assertRaises(ConfigError):
+            save(config(directories=directory("relativa")), path)
+
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
     def test_load_strips_whitespace_from_paths(self):
-        path = self.dir / "espacios.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "base_url": "http://x",
-                    "directories": [{"path": "  /mnt/descargas  ", "kind": "Película"}],
-                }
-            ),
-            encoding="utf-8",
+        path = self.write_json(
+            "espacios.json",
+            v5_payload([{"path": "  /mnt/descargas  ", "kind": "Película",
+                         "server": "http://x"}]),
         )
 
         self.assertEqual(
@@ -298,8 +347,287 @@ class ConfigValidationTests(unittest.TestCase):
             DIRECTORY_KINDS, ("Película", "Serie", "Libro", "Otros", "Sin determinar")
         )
 
+    def test_rejects_non_boolean_directory_subfolder(self):
+        for value in (1, 0, "sí", None, []):
+            with self.subTest(value=value):
+                bad = config(directories=directory("/mnt/a", "Película", "", value))
+                with self.assertRaises(ConfigError) as caught:
+                    save(bad, Path(tempfile.mkdtemp()) / "config.json")
+                self.assertIn("subcarpeta", str(caught.exception).lower())
+
+
+class SubfolderPerDirectoryTests(ConfigTempDir):
+    """Modelo v6: cada directorio lleva su propia casilla de subcarpeta."""
+
+    def test_defaults_disable_subfolder_per_directory(self):
+        entry = DirectoryConfig("/mnt/a", "Película")
+        self.assertIs(entry.subfolder, False)
+        self.assertIs(AppConfig().directories, ())
+
+    def test_save_v6_writes_subfolder_inside_each_directory_and_no_legacy_list(self):
+        path = self.dir / "v6.json"
+        saved = AppConfig(
+            base_url="http://10.0.4.56:8080",
+            directories=(
+                DirectoryConfig("/mnt/pelis", "Película", "http://10.0.4.56:8080", True),
+                DirectoryConfig("/mnt/series", "Serie", "http://10.0.4.56:8080", False),
+            ),
+        )
+        save(saved, path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["version"], 6)
+        self.assertEqual(SCHEMA_VERSION, 6)
+        self.assertNotIn("subfolders", payload)
+        self.assertEqual(
+            payload["directories"],
+            [
+                {"path": "/mnt/pelis", "kind": "Película",
+                 "server": "http://10.0.4.56:8080", "subfolder": True},
+                {"path": "/mnt/series", "kind": "Serie",
+                 "server": "http://10.0.4.56:8080", "subfolder": False},
+            ],
+        )
+        self.assertEqual(load(path), saved)
+
+    def test_legacy_subfolders_field_is_not_persisted(self):
+        path = self.dir / "compat.json"
+        saved = AppConfig(
+            base_url="http://a:8080",
+            directories=(DirectoryConfig("/mnt/a", "Serie", "http://a:8080", False),),
+            subfolders=(SubfolderConfig("http://a:8080", "Serie", True),),
+        )
+        save(saved, path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+
+        self.assertNotIn("subfolders", payload)
+        self.assertIs(payload["directories"][0]["subfolder"], False)
+        self.assertEqual(load(path).subfolders, ())
+
+    def test_v6_load_accepts_missing_subfolder_as_false(self):
+        path = self.write_json(
+            "v6-sin-campo.json",
+            v6_payload([{"path": "/library", "kind": "Libro", "server": "http://x"}]),
+        )
+        self.assertEqual(
+            load(path).directories,
+            (DirectoryConfig("/library", "Libro", "http://x", False),),
+        )
+
+    def test_v6_rejects_non_boolean_subfolder_without_rewriting(self):
+        for value in (1, 0, "true", None, []):
+            with self.subTest(value=value):
+                path = self.write_json(
+                    "v6-invalido.json",
+                    v6_payload([{"path": "/library", "kind": "Libro",
+                                 "server": "http://x", "subfolder": value}]),
+                )
+                original = path.read_text(encoding="utf-8")
+                with self.assertRaises(ConfigError) as caught:
+                    load(path)
+                self.assertIn("subcarpeta", str(caught.exception).lower())
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_v6_keeps_every_directory_independent(self):
+        path = self.write_json(
+            "v6-mixto.json",
+            v6_payload([
+                {"path": "/mnt/pelis", "kind": "Película", "server": "", "subfolder": True},
+                {"path": "/mnt/pelis-b", "kind": "Película", "server": "", "subfolder": False},
+                {"path": "/mnt/series", "kind": "Serie", "server": "", "subfolder": True},
+            ]),
+        )
+        loaded = load(path)
+
+        self.assertEqual(
+            tuple(entry.subfolder for entry in loaded.directories), (True, False, True)
+        )
+
+    def test_v6_ignores_a_stray_legacy_subfolders_list(self):
+        path = self.write_json(
+            "v6-con-lista.json",
+            v6_payload(
+                [{"path": "/mnt/pelis", "kind": "Película", "server": "", "subfolder": False}],
+                subfolders=[{"server": "", "kind": "Película", "enabled": True}],
+            ),
+        )
+        loaded = load(path)
+
+        self.assertEqual(
+            loaded.directories, (DirectoryConfig("/mnt/pelis", "Película", "", False),)
+        )
+
+    def test_rejects_non_list_directories(self):
+        path = self.write_json("directorios.json", v6_payload([]) | {"directories": {}})
+        with self.assertRaises(ConfigError) as caught:
+            load(path)
+        self.assertIn("directories", str(caught.exception))
+
+
+class V5MigrationTests(ConfigTempDir):
+    """v5 migra la lista (servidor, tipo) a la casilla de cada directorio."""
+
+    def migrate(self, directories, subfolders=None, **extra):
+        path = self.write_json("v5.json", v5_payload(directories, subfolders, **extra))
+        original = path.read_text(encoding="utf-8")
+        loaded = load(path)
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+        return path, loaded
+
+    def test_exact_server_and_kind_pair_sets_the_directory_flag(self):
+        _, loaded = self.migrate(
+            [
+                {"path": "/mnt/pelis", "kind": "Película", "server": "http://a:8080"},
+                {"path": "/mnt/series", "kind": "Serie", "server": "http://a:8080"},
+                {"path": "/mnt/libros", "kind": "Libro", "server": "http://a:8080"},
+            ],
+            [
+                {"server": "http://a:8080", "kind": "Película", "enabled": True},
+                {"server": "http://a:8080", "kind": "Serie", "enabled": False},
+            ],
+        )
+        self.assertEqual(
+            loaded.directories,
+            (
+                DirectoryConfig("/mnt/pelis", "Película", "http://a:8080", True),
+                DirectoryConfig("/mnt/series", "Serie", "http://a:8080", False),
+                DirectoryConfig("/mnt/libros", "Libro", "http://a:8080", False),
+            ),
+        )
+
+    def test_sin_determinar_entry_only_matches_its_own_directory(self):
+        _, loaded = self.migrate(
+            [
+                {"path": "/mnt/pelis", "kind": "Película", "server": "http://a:8080"},
+                {"path": "/mnt/mixto", "kind": "Sin determinar", "server": "http://a:8080"},
+                {"path": "/mnt/otros", "kind": "Otros", "server": "http://a:8080"},
+            ],
+            [{"server": "http://a:8080", "kind": "Sin determinar", "enabled": True}],
+        )
+        self.assertEqual(
+            tuple(entry.subfolder for entry in loaded.directories), (False, True, False)
+        )
+
+    def test_sin_determinar_entry_is_not_a_fallback_for_missing_pairs(self):
+        _, loaded = self.migrate(
+            [
+                {"path": "/mnt/pelis", "kind": "Película", "server": "http://a:8080"},
+                {"path": "/mnt/series", "kind": "Serie", "server": "http://a:8080"},
+            ],
+            [
+                {"server": "http://a:8080", "kind": "Sin determinar", "enabled": True},
+                {"server": "http://a:8080", "kind": "Serie", "enabled": False},
+            ],
+        )
+        self.assertEqual(
+            tuple(entry.subfolder for entry in loaded.directories), (False, False)
+        )
+
+    def test_entries_from_another_server_are_ignored(self):
+        _, loaded = self.migrate(
+            [
+                {"path": "/mnt/a", "kind": "Libro", "server": "http://a:8080"},
+                {"path": "/mnt/b", "kind": "Libro", "server": "http://b:8080"},
+                {"path": "/mnt/c", "kind": "Otros", "server": "http://b:8080"},
+            ],
+            [
+                {"server": "http://a:8080", "kind": "Libro", "enabled": True},
+                {"server": "http://b:8080", "kind": "Libro", "enabled": False},
+            ],
+        )
+        self.assertEqual(
+            tuple(entry.subfolder for entry in loaded.directories), (True, False, False)
+        )
+
+    def test_server_trailing_slash_is_normalized_before_matching(self):
+        _, loaded = self.migrate(
+            [{"path": "/mnt/a", "kind": "Serie", "server": "  http://a:8080/  "}],
+            [{"server": "http://a:8080", "kind": "Serie", "enabled": True}],
+        )
+        self.assertEqual(
+            loaded.directories, (DirectoryConfig("/mnt/a", "Serie", "http://a:8080", True),)
+        )
+
+    def test_v5_without_subfolders_key_disables_every_directory(self):
+        path = self.write_json(
+            "v5-sin-lista.json",
+            {
+                "version": 5,
+                "base_url": "http://servidor:8080",
+                "directories": [
+                    {"path": "/library", "kind": "Libro", "server": "http://servidor:8080"}
+                ],
+            },
+        )
+        loaded = load(path)
+        self.assertEqual(
+            loaded.directories, (DirectoryConfig("/library", "Libro", "http://servidor:8080"),)
+        )
+
+    def test_migration_preserves_the_rest_of_the_config(self):
+        _, loaded = self.migrate(
+            [{"path": "/library", "kind": "Libro", "server": "http://servidor:8080"}],
+            [{"server": "http://servidor:8080", "kind": "Libro", "enabled": True}],
+        )
+        self.assertEqual(loaded.base_url, "http://servidor:8080")
+        self.assertEqual(loaded.connection_mode, "remote")
+        self.assertTrue(loaded.setup_completed)
+        self.assertFalse(loaded.query_on_startup)
+        self.assertEqual(loaded.local_url, "http://127.0.0.1:9090")
+        self.assertEqual(loaded.remote_url, "http://192.168.0.50:8080")
+        self.assertIs(loaded.directories[0].subfolder, True)
+
+    def test_migrated_config_saves_as_v6_without_the_legacy_list(self):
+        path, loaded = self.migrate(
+            [
+                {"path": "/mnt/pelis", "kind": "Película", "server": "http://a:8080"},
+                {"path": "/mnt/series", "kind": "Serie", "server": "http://a:8080"},
+            ],
+            [
+                {"server": "http://a:8080", "kind": "Película", "enabled": True},
+                {"server": "http://a:8080", "kind": "Serie", "enabled": False},
+            ],
+        )
+        save(loaded, path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["version"], 6)
+        self.assertNotIn("subfolders", payload)
+        self.assertEqual(
+            [entry["subfolder"] for entry in payload["directories"]], [True, False]
+        )
+        self.assertEqual(load(path), loaded)
+
+    def test_rejects_invalid_v5_subfolder_shapes(self):
+        for subfolders in (
+            "no-lista",
+            [1],
+            [{"server": "http://a:8080", "kind": "Película", "enabled": "sí"}],
+            [{"server": "http://a:8080", "kind": "Música", "enabled": True}],
+            [
+                {"server": "http://a:8080", "kind": "Serie", "enabled": True},
+                {"server": "http://a:8080", "kind": "Serie", "enabled": False},
+            ],
+        ):
+            with self.subTest(subfolders=subfolders):
+                path = self.write_json(
+                    "v5-invalido.json",
+                    v5_payload([], subfolders=subfolders),
+                )
+                original = path.read_text(encoding="utf-8")
+                with self.assertRaises(ConfigError):
+                    load(path)
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_rejects_unknown_schema_version_beyond_6(self):
+        path = self.write_json("futuro.json", {"version": 7})
+        with self.assertRaises(ConfigError):
+            load(path)
+
 
 class SubfolderConfigTests(ConfigTempDir):
+    """Compatibilidad temporal con la API anterior (la integración la retirará)."""
+
     def test_defaults_disable_every_kind_for_every_server(self):
         default = AppConfig()
         self.assertEqual(default.subfolders, ())
@@ -308,30 +636,6 @@ class SubfolderConfigTests(ConfigTempDir):
             with self.subTest(kind=kind):
                 self.assertIs(default.subfolder_enabled("http://x:8080", kind), False)
         self.assertIs(default.subfolder_enabled("", DIRECTORY_KINDS[0]), False)
-
-    def test_save_round_trips_subfolders_per_server_and_kind(self):
-        path = self.dir / "subcarpetas.json"
-        saved = AppConfig(
-            base_url="http://10.0.4.56:8080",
-            directories=(directory("/mnt/descargas/peliculas", "Película"),),
-            subfolders=(
-                SubfolderConfig("http://10.0.4.56:8080", "Película", True),
-                SubfolderConfig("http://10.0.4.56:8080", "Serie", False),
-                SubfolderConfig("http://192.168.0.50:8080", "Libro", True),
-            ),
-        )
-        save(saved, path)
-        self.assertEqual(load(path), saved)
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(payload["version"], SCHEMA_VERSION)
-        self.assertEqual(
-            payload["subfolders"],
-            [
-                {"server": "http://10.0.4.56:8080", "kind": "Película", "enabled": True},
-                {"server": "http://10.0.4.56:8080", "kind": "Serie", "enabled": False},
-                {"server": "http://192.168.0.50:8080", "kind": "Libro", "enabled": True},
-            ],
-        )
 
     def test_subfolder_enabled_matches_exact_server_and_kind(self):
         configured = AppConfig(
@@ -352,50 +656,6 @@ class SubfolderConfigTests(ConfigTempDir):
             ),
         )
         self.assertEqual(configured.subfolders_for("http://otro:8080"), ())
-
-    def test_version_4_config_loads_with_every_subfolder_disabled(self):
-        path = self.dir / "v4.json"
-        original = json.dumps({
-            "version": 4,
-            "base_url": "http://servidor:8080",
-            "connection_mode": "remote",
-            "setup_completed": True,
-            "query_on_startup": False,
-            "local_url": "http://127.0.0.1:9090",
-            "remote_url": "http://192.168.0.50:8080",
-            "directories": [{"path": "/library", "kind": "Libro",
-                             "server": "http://servidor:8080"}],
-        })
-        path.write_text(original, encoding="utf-8")
-        loaded = load(path)
-        self.assertEqual(loaded.subfolders, ())
-        self.assertFalse(loaded.query_on_startup)
-        self.assertEqual(loaded.local_url, "http://127.0.0.1:9090")
-        self.assertEqual(loaded.directories,
-                         (DirectoryConfig("/library", "Libro", "http://servidor:8080"),))
-        for kind in DIRECTORY_KINDS:
-            self.assertFalse(loaded.subfolder_enabled("http://servidor:8080", kind))
-        self.assertEqual(path.read_text(encoding="utf-8"), original)
-        save(loaded, path)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], SCHEMA_VERSION)
-        self.assertEqual(load(path), loaded)
-
-    def test_rejects_bad_subfolder_shapes_on_load(self):
-        for subfolders in ("no-lista", [1], [{"server": "/x", "kind": "Película", "enabled": "sí"}]):
-            with self.subTest(subfolders=subfolders):
-                path = self.dir / "subcarpetas-invalidas.json"
-                path.write_text(
-                    json.dumps({"version": 5, "base_url": "", "subfolders": subfolders}),
-                    encoding="utf-8",
-                )
-                with self.assertRaises(ConfigError):
-                    load(path)
-
-    def test_rejects_unknown_schema_version_beyond_5(self):
-        path = self.dir / "futuro.json"
-        path.write_text(json.dumps({"version": 6}), encoding="utf-8")
-        with self.assertRaises(ConfigError):
-            load(path)
 
     def test_replace_subfolders_keeps_other_servers_and_the_rest_of_config(self):
         original = AppConfig(
@@ -507,10 +767,18 @@ class ContractShapeTests(unittest.TestCase):
             SubfolderConfig("", "Serie").enabled = True
 
     def test_directory_config_field_order_and_immutability(self):
-        self.assertEqual(list(DirectoryConfig.__dataclass_fields__), ["path", "kind", "server"])
+        self.assertEqual(
+            list(DirectoryConfig.__dataclass_fields__),
+            ["path", "kind", "server", "subfolder"],
+        )
         self.assertEqual(DirectoryConfig.__dataclass_fields__["server"].default, "")
+        self.assertEqual(DirectoryConfig.__dataclass_fields__["subfolder"].default, False)
         with self.assertRaises(AttributeError):
             directory().path = "otra"
+        self.assertEqual(
+            DirectoryConfig("/mnt/a", "Serie", "http://a:8080", True),
+            DirectoryConfig(path="/mnt/a", kind="Serie", server="http://a:8080", subfolder=True),
+        )
 
 
 if __name__ == "__main__":

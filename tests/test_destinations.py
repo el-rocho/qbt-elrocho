@@ -2,7 +2,11 @@ import unittest
 from types import SimpleNamespace
 
 from qbt.config import DirectoryConfig
-from qbt.destinations import candidate_destinations, normalize_title, propose_destination
+from qbt.destinations import (
+    candidate_destinations,
+    normalize_title,
+    propose_destination,
+)
 
 
 def rec(title, destination="", kind="Serie", season=None, server=""):
@@ -318,6 +322,179 @@ class SubfolderDestinationTests(unittest.TestCase):
             subfolder=True,
         )
         self.assertEqual(result, "")
+
+
+def sfd(path, kind, subfolder, server=""):
+    """Directorio con la opción de subcarpeta propia de esa raíz."""
+    return SimpleNamespace(path=path, kind=kind, server=server, subfolder=subfolder)
+
+
+class PerDirectorySubfolderTests(unittest.TestCase):
+    """Cada raíz decide su subcarpeta; ``subfolder=`` explícito es el modo antiguo."""
+
+    def test_root_with_subfolder_joins_title(self):
+        roots = [sfd("/mnt/series", "Serie", True)]
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots), "/mnt/series/Nueva Serie"
+        )
+
+    def test_root_without_subfolder_returns_root(self):
+        roots = [sfd("/mnt/series", "Serie", False)]
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots), "/mnt/series")
+
+    def test_windows_root_with_subfolder_joins_title(self):
+        roots = [sfd(r"D:\Series", "Serie", True)]
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots), r"D:\Series\Nueva Serie"
+        )
+
+    def test_two_roots_are_ambiguous_even_when_both_enable_subfolder(self):
+        roots = [sfd("/mnt/a", "Serie", True), sfd("/mnt/b", "Serie", True)]
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots), "")
+
+    def test_two_roots_with_mixed_options_are_ambiguous(self):
+        roots = [sfd("/mnt/a", "Serie", True), sfd("/mnt/b", "Serie", False)]
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots), "")
+
+    def test_existing_folder_with_subfolder_uses_real_name(self):
+        cache = {"/mnt/pelis": [{"name": "La Película", "type": "dir"}]}
+        roots = [sfd("/mnt/pelis", "Película", True)]
+        self.assertEqual(
+            propose_destination("Película", "LA PELÍCULA", roots, dir_cache=cache),
+            "/mnt/pelis/La Película",
+        )
+
+    def test_existing_folder_without_subfolder_returns_root(self):
+        cache = {"/mnt/pelis": [{"name": "La Película", "type": "dir"}]}
+        roots = [sfd("/mnt/pelis", "Película", False)]
+        self.assertEqual(
+            propose_destination("Película", "La Película", roots, dir_cache=cache),
+            "/mnt/pelis",
+        )
+
+    def test_matching_root_wins_over_other_root_with_its_own_option(self):
+        cache = {"/mnt/b": [{"name": "La Película", "type": "dir"}]}
+        roots = [sfd("/mnt/a", "Película", False), sfd("/mnt/b", "Película", True)]
+        self.assertEqual(
+            propose_destination("Película", "La Película", roots, dir_cache=cache),
+            "/mnt/b/La Película",
+        )
+
+    def test_matches_in_two_roots_are_ambiguous(self):
+        cache = {
+            "/mnt/a": [{"name": "La Película", "type": "dir"}],
+            "/mnt/b": [{"name": "La Película", "type": "dir"}],
+        }
+        roots = [sfd("/mnt/a", "Película", True), sfd("/mnt/b", "Película", True)]
+        self.assertEqual(
+            propose_destination("Película", "La Película", roots, dir_cache=cache), ""
+        )
+
+    def test_two_folders_in_one_root_with_subfolder_are_ambiguous(self):
+        cache = {"/mnt/pelis": [{"name": "Misión Imposible", "type": "dir"},
+                                {"name": "Misión.Imposible", "type": "dir"}]}
+        roots = [sfd("/mnt/pelis", "Película", True)]
+        self.assertEqual(
+            propose_destination("Película", "Misión Imposible", roots, dir_cache=cache), ""
+        )
+
+    def test_two_folders_in_one_root_without_subfolder_share_the_root(self):
+        cache = {"/mnt/pelis": [{"name": "Misión Imposible", "type": "dir"},
+                                {"name": "Misión.Imposible", "type": "dir"}]}
+        roots = [sfd("/mnt/pelis", "Película", False)]
+        self.assertEqual(
+            propose_destination("Película", "Misión Imposible", roots, dir_cache=cache),
+            "/mnt/pelis",
+        )
+
+    def test_fallback_uses_option_of_that_root(self):
+        self.assertEqual(
+            propose_destination("Película", "La Película",
+                                [sfd("/mnt/general", "Sin determinar", True)]),
+            "/mnt/general/La Película",
+        )
+        self.assertEqual(
+            propose_destination("Película", "La Película",
+                                [sfd("/mnt/general", "Sin determinar", False)]),
+            "/mnt/general",
+        )
+
+    def test_multiple_fallback_roots_are_ambiguous(self):
+        roots = [sfd("/mnt/a", "Sin determinar", True), sfd("/mnt/b", "Sin determinar", True)]
+        self.assertEqual(propose_destination("Película", "La Película", roots), "")
+
+    def test_concrete_root_wins_over_fallback_regardless_of_option(self):
+        roots = [sfd("/mnt/pelis", "Película", False),
+                 sfd("/mnt/general", "Sin determinar", True)]
+        self.assertEqual(propose_destination("Película", "La Película", roots), "/mnt/pelis")
+
+    def test_explicit_true_overrides_root_without_subfolder(self):
+        roots = [sfd("/mnt/series", "Serie", False)]
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots, subfolder=True),
+            "/mnt/series/Nueva Serie",
+        )
+
+    def test_explicit_false_overrides_root_with_subfolder(self):
+        roots = [sfd("/mnt/series", "Serie", True)]
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots, subfolder=False),
+            "/mnt/series",
+        )
+
+    def test_prior_destination_is_not_a_root_when_root_enables_subfolder(self):
+        prior = [rec("Otra Serie", "/mnt/series/otra")]
+        roots = [sfd("/mnt/series", "Serie", True)]
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots, prior),
+            "/mnt/series/Nueva Serie",
+        )
+
+    def test_prior_destination_is_a_root_when_root_disables_subfolder(self):
+        prior = [rec("Otra Serie", "/mnt/series/otra")]
+        roots = [sfd("/mnt/series", "Serie", False)]
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots, prior), "")
+
+    def test_catalog_destination_ignores_root_option(self):
+        prior = [rec("Nueva Serie", "/mnt/otra/ubicacion")]
+        roots = [sfd("/mnt/series", "Serie", True)]
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots, prior),
+            "/mnt/otra/ubicacion",
+        )
+
+    def test_each_root_option_respects_server_isolation(self):
+        roots = [sfd("/mnt/a", "Serie", True, server="http://a"),
+                 sfd("/mnt/b", "Serie", False, server="http://b")]
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots, server="http://b"), "/mnt/b"
+        )
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots, server="http://a"),
+            "/mnt/a/Nueva Serie",
+        )
+
+    def test_directory_without_subfolder_attribute_counts_as_false(self):
+        roots = [DirectoryConfig("/mnt/series", "Serie")]
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots), "/mnt/series")
+
+    def test_contradictory_duplicate_root_options_are_ambiguous(self):
+        roots = [sfd("/mnt/series", "Serie", True), sfd("/mnt/series", "Serie", False)]
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots), "")
+        self.assertEqual(
+            propose_destination("Serie", "Nueva Serie", roots, subfolder=True),
+            "/mnt/series/Nueva Serie",
+        )
+
+    def test_unsafe_title_with_root_subfolder_returns_empty(self):
+        roots = [sfd("/mnt/series", "Serie", True)]
+        for title in ("../fuera", "carpeta/sub", r"C:\fuera", "", "CON", "nombre."):
+            with self.subTest(title=title):
+                self.assertEqual(propose_destination("Serie", title, roots), "")
+
+    def test_unsafe_title_without_root_subfolder_still_returns_root(self):
+        roots = [sfd("/mnt/series", "Serie", False)]
+        self.assertEqual(propose_destination("Serie", "../fuera", roots), "/mnt/series")
 
 
 if __name__ == "__main__":
