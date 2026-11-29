@@ -80,7 +80,7 @@ class _ServerTestCase(unittest.TestCase):
         self.thread.join()
         self.server.server_close()
 
-    def route(self, method, path, status=200, body=b"", headers=None):
+    def route(self, method, path, status=200, body: str | bytes = b"", headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.server.routes[(method, path)] = (status, body, headers or {})
@@ -517,6 +517,29 @@ class AddTorrentTests(_ServerTestCase):
         self.route("POST", "/api/v2/torrents/add", 200, b"Ok.")
         client = QBittorrentClient(self.base_url)
         self.assertIsNone(client.add_torrent(b"x", "a.torrent", "/dest"))
+
+    def test_add_torrent_accepts_json_success(self):
+        # qBittorrent 5.2+ responde JSON con los contadores en vez de «Ok.».
+        body = ('{"added_torrent_ids":["c68f6fd34985fbf5f6ab9af44638439e0695c5ac"],'
+                '"failure_count":0,"pending_count":0,"success_count":1}')
+        self.route("POST", "/api/v2/torrents/add", 200, body)
+        client = QBittorrentClient(self.base_url)
+        self.assertIsNone(client.add_torrent(b"x", "a.torrent", "/dest"))
+
+    def test_add_torrent_json_all_failed_is_error(self):
+        body = '{"added_torrent_ids":[],"failure_count":1,"pending_count":0,"success_count":0}'
+        self.route("POST", "/api/v2/torrents/add", 200, body)
+        client = QBittorrentClient(self.base_url)
+        with self.assertRaises(QBittorrentError) as caught:
+            client.add_torrent(b"x", "a.torrent", "/dest")
+        self.assertIn("no añadió", str(caught.exception))
+
+    def test_add_torrent_409_is_duplicate(self):
+        self.route("POST", "/api/v2/torrents/add", 409, b"Conflict")
+        client = QBittorrentClient(self.base_url)
+        with self.assertRaises(QBittorrentError) as caught:
+            client.add_torrent(b"x", "a.torrent", "/dest")
+        self.assertIn("ya está en el servidor", str(caught.exception))
 
     def test_add_torrent_fails_response_is_error(self):
         self.route("POST", "/api/v2/torrents/add", 200, b"Fails.")

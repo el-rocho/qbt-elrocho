@@ -106,6 +106,27 @@ def _multipart_body(fields: dict[str, str], file_field: str, filename: str,
     return b"".join(parts)
 
 
+def _parse_add_result(content: bytes) -> dict | None:
+    """Parsea la respuesta JSON de ``torrents/add`` (qBittorrent 5.2+).
+
+    La API moderna responde con ``added_torrent_ids``, ``success_count``,
+    ``pending_count`` y ``failure_count`` en lugar del texto ``Ok.``. Devuelve
+    el objeto si trae los contadores numéricos esperados y ``None`` si la
+    respuesta no es ese JSON (por ejemplo, el ``Ok.`` de versiones antiguas).
+    """
+    try:
+        data = json.loads(content)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    for key in ("success_count", "pending_count", "failure_count"):
+        value = data.get(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+    return data
+
+
 class QBittorrentClient:
     def __init__(
         self,
@@ -181,6 +202,13 @@ class QBittorrentClient:
                     f"La ruta no existe en el servidor (HTTP 404) para {endpoint}",
                     status_code=code,
                 ) from None
+        if endpoint == "torrents/add" and code == 409:
+            # qBittorrent 5.2+ responde 409 cuando el torrent ya está en la
+            # lista de descargas (duplicado): no es un error de transporte.
+            raise QBittorrentError(
+                "El torrent ya está en el servidor (HTTP 409)",
+                status_code=code,
+            ) from None
         if endpoint == "torrents/add" and code == 415:
             raise QBittorrentError(
                 "qBittorrent rechazó el archivo: no es un torrent válido (HTTP 415)",
@@ -378,9 +406,11 @@ class QBittorrentClient:
 
         El archivo viaja como ``multipart/form-data`` en el campo ``torrents``;
         ``savepath`` es el destino y ``autoTMM=false`` asegura que qBittorrent
-        respete esa ruta en lugar de aplicar su gestión automática. ``Ok.`` es
-        éxito; ``Fails.``, 415 y los demás errores HTTP se traducen en
-        excepciones, y un 401/403 invalida la sesión como en el resto de la API.
+        respete esa ruta en lugar de aplicar su gestión automática. Acepta como
+        éxito tanto ``Ok.`` (API antigua) como el JSON de la API moderna
+        (``success_count`` mayor que cero). ``Fails.``, 415 (torrent inválido),
+        409 (ya está en el servidor) y los demás errores HTTP se traducen en
+        excepciones; un 401/403 invalida la sesión como en el resto de la API.
         """
         endpoint = "torrents/add"
         boundary = f"----qbt-elrocho-{secrets.token_hex(16)}"
@@ -397,6 +427,13 @@ class QBittorrentClient:
             return
         if text == "Fails.":
             raise QBittorrentError("qBittorrent rechazó el torrent (Fails.)")
+        added = _parse_add_result(response)
+        if added is not None:
+            if added["failure_count"] == 0 and added["success_count"] > 0:
+                return
+            raise QBittorrentError(
+                "qBittorrent no añadió el torrent: no es válido o ya está en el servidor"
+            )
         raise QBittorrentError(
             f"Respuesta inesperada de qBittorrent para {endpoint}: {text or 'vacía'}"
         )
