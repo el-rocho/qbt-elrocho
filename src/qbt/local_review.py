@@ -1,7 +1,10 @@
 """Panel de revisión y catálogo local; el envío lo orquesta la ventana principal."""
 
 from dataclasses import asdict, replace
+from difflib import SequenceMatcher
 from pathlib import Path, PureWindowsPath
+import re
+import unicodedata
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -10,13 +13,55 @@ from PySide6.QtWidgets import (
 )
 
 from .catalog import Catalog, CatalogError, LocalRecord
-from .classification import classify
-from .destinations import candidate_destinations, normalize_title, propose_destination
+from .classification import Proposal, classify
+from .destinations import candidate_destinations, propose_destination
 from .torrent import TorrentError, read_torrent
 from .review import find_matches
 from .style import SEND_BUTTON_QSS, TABLE_SELECTION_QSS
 
 KINDS = ("Sin determinar", "Película", "Serie", "Libro", "Otros")
+_CATALOG_TITLE_TOKEN = re.compile(r"[a-z0-9]+")
+
+
+def _catalog_title_key(value: str) -> str:
+    """Reduce variantes tipográficas sin perder las palabras del título."""
+    decomposed = unicodedata.normalize("NFKD", value).casefold()
+    without_accents = "".join(char for char in decomposed if not unicodedata.combining(char))
+    tokens = _CATALOG_TITLE_TOKEN.findall(without_accents)
+    if len(tokens) > 1 and re.fullmatch(r"\d{4}", tokens[-1]):
+        tokens.pop()
+    return "".join(tokens)
+
+
+def _catalog_title_score(left: str, right: str) -> float:
+    """Puntúa títulos tras normalizar acentos, separadores y año final."""
+    normalized_left = _catalog_title_key(left)
+    normalized_right = _catalog_title_key(right)
+    if not normalized_left or not normalized_right:
+        return 0.0
+    return SequenceMatcher(None, normalized_left, normalized_right).ratio()
+
+
+def _best_catalog_match(
+    records: list[LocalRecord], proposal: Proposal, server: str,
+) -> LocalRecord | None:
+    """Elige una única coincidencia sólida, usando el tipo cuando se conoce."""
+    candidates = [
+        record for record in records
+        if record.source != proposal.source
+        and record.server == server
+        and (proposal.kind == "Sin determinar" or record.kind == proposal.kind)
+    ]
+    ranked = sorted(
+        ((_catalog_title_score(record.title, proposal.title), record) for record in candidates),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    if not ranked or ranked[0][0] < 0.90:
+        return None
+    if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 0.04:
+        return None
+    return ranked[0][1]
 
 
 def _valid_destination(value: str) -> bool:
@@ -243,14 +288,10 @@ class LocalReviewPanel(QGroupBox):
                                        season=match["season"], quality=match["quality"],
                                        confidence="catálogo")
                 else:
-                    matching = [r for r in self._records if r.source != source
-                                and r.server == self._server()
-                                and normalize_title(r.title) == normalize_title(proposal.title)
-                                and (proposal.kind == "Sin determinar" or r.kind == proposal.kind)]
-                    identities = {(r.title, r.kind) for r in matching}
-                    if len(identities) == 1:
-                        title, kind = identities.pop()
-                        proposal = replace(proposal, title=title, kind=kind, confidence="título")
+                    identity = _best_catalog_match(self._records, proposal, self._server())
+                    if identity is not None:
+                        proposal = replace(proposal, title=identity.title, kind=identity.kind,
+                                           confidence="título")
             destination = self._proposed_destination(proposal.kind, proposal.title, proposal.season)
             record = LocalRecord(source, v1, v2, proposal.kind, proposal.title,
                                  proposal.season, proposal.quality, proposal.confidence,

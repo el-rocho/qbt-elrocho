@@ -223,6 +223,45 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(window.local_group._records[1].confidence, "título")
         self.assertEqual(window.local_group._records[1].destination, "/library/series")
 
+    def test_new_season_selects_series_catalog_title_across_character_variants(self):
+        first = self.root / "Miénteme.S01.1080p.AMZN.WEB-DL.torrent"
+        other_kind = self.root / "Mienteme.S01.1080p.AMZN.WEB-DL.torrent"
+        similar_series = self.root / "Mientemelo.S01.1080p.AMZN.WEB-DL.torrent"
+        second = self.root / "MIENTEME.S02.1080p.AMZN.WEB-DL.torrent"
+        make_torrent(first)
+        make_torrent(other_kind, byte=b"b")
+        make_torrent(similar_series, byte=b"c")
+        make_torrent(second, byte=b"d")
+        window = self.window()
+        window._app_config = replace(
+            window._app_config,
+            directories=(
+                DirectoryConfig("/library/series", "Serie", "", True),
+                DirectoryConfig("/library/movies", "Película", "", True),
+            ),
+        )
+        window.import_files([str(first)])
+        window.local_table.item(0, 2).setText("Miénteme-(2009)")
+        window.import_files([str(other_kind)])
+        other_kind_selector = window.local_table.cellWidget(1, 1)
+        assert isinstance(other_kind_selector, QComboBox)
+        other_kind_selector.setCurrentText("Película")
+        other_kind_title = window.local_table.item(1, 2)
+        assert other_kind_title is not None
+        other_kind_title.setText("Miénteme-(2009)")
+        window.import_files([str(similar_series)])
+        similar_series_title = window.local_table.item(2, 2)
+        assert similar_series_title is not None
+        similar_series_title.setText("Miéntemelo-(2009)")
+
+        window.import_files([str(second)])
+
+        record = next(record for record in window.local_group._records if record.source == str(second))
+        self.assertEqual(record.kind, "Serie")
+        self.assertEqual(record.title, "Miénteme-(2009)")
+        self.assertEqual(record.confidence, "título")
+        self.assertEqual(record.destination, "/library/series/Miénteme-(2009)")
+
     def test_duplicate_does_not_replace_a_known_type_with_undetermined(self):
         first = self.root / "original.torrent"
         duplicate = self.root / "Serie.S01E01.torrent"

@@ -205,9 +205,12 @@ los destinos de las filas revisadas.
   elegida manualmente que coincida con esa propuesta también puede recalcularse.
   Al reimportar un
   archivo cuya identidad ya está en el catálogo de ese servidor, si hay una
-  sola coincidencia se copian sus datos revisados. Una coincidencia única por
-  título también puede sugerir título y tipo, marcada «título»: no acredita
-  identidad ni impide al usuario corregirlos.
+  sola coincidencia se copian sus datos revisados. Al buscar por título, compara
+  variantes de mayúsculas, acentos, separadores, puntuación y un año final; si
+  hay varias opciones, selecciona la mejor coincidencia clara y prioriza el tipo
+  ya detectado. La sugerencia queda marcada «título»: no acredita identidad ni
+  impide al usuario corregirla. Si no existe una opción claramente mejor, no
+  selecciona un título automáticamente.
 - **Destinos por usuario:** cada fila permite seleccionar o escribir su destino
   absoluto; también ofrece los directorios configurados de su tipo y los
   destinos ya guardados del mismo tipo. Doble clic sobre una fila abre el

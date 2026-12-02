@@ -207,6 +207,14 @@ si qBittorrent puede escribir. La aplicación no crea carpetas. La propuesta de
 destino usa ese listado temporal de primer nivel: si el nivel no se ha
 consultado, no reconoce carpetas existentes con el mismo título.
 
+Al añadir una temporada nueva, la aplicación compara el título con todo el
+catálogo del servidor sin distinguir mayúsculas, acentos, guiones, puntos u otros
+separadores, y tampoco penaliza un año final entre paréntesis, como `Miénteme` y
+`Miénteme-(2009)`. Si el tipo ya se ha detectado, prioriza las coincidencias de
+ese mismo tipo y elige la mejor opción solo cuando su ventaja es clara. Si las
+opciones son demasiado similares, deja el título y el destino para revisión
+manual.
+
 Sin directorios configurados puede consultar torrents y revisar archivos. Los
 destinos del catálogo anterior siguen siendo candidatos; eliminar una raíz no
 borra los destinos de las filas. Cada directorio y cada destino se asocian a la
