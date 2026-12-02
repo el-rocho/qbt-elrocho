@@ -14,13 +14,20 @@ from PySide6.QtWidgets import (
 
 from .catalog import Catalog, CatalogError, LocalRecord
 from .classification import Proposal, classify
-from .destinations import candidate_destinations, propose_destination
+from .destinations import (
+    DestinationProposal,
+    candidate_destinations,
+    propose_destination,
+    propose_destination_with_confidence,
+)
 from .torrent import TorrentError, read_torrent
 from .review import find_matches
 from .style import SEND_BUTTON_QSS, TABLE_SELECTION_QSS
 
 KINDS = ("Sin determinar", "Película", "Serie", "Libro", "Otros")
 _CATALOG_TITLE_TOKEN = re.compile(r"[a-z0-9]+")
+_FINAL_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})[)\]]?\s*$")
+_BRACKETED_YEAR = re.compile(r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]\s*$")
 
 
 def _catalog_title_key(value: str) -> str:
@@ -28,15 +35,32 @@ def _catalog_title_key(value: str) -> str:
     decomposed = unicodedata.normalize("NFKD", value).casefold()
     without_accents = "".join(char for char in decomposed if not unicodedata.combining(char))
     tokens = _CATALOG_TITLE_TOKEN.findall(without_accents)
-    if len(tokens) > 1 and re.fullmatch(r"\d{4}", tokens[-1]):
+    if len(tokens) > 1 and _BRACKETED_YEAR.search(value):
         tokens.pop()
     return "".join(tokens)
 
 
 def _catalog_title_score(left: str, right: str) -> float:
     """Puntúa títulos tras normalizar acentos, separadores y año final."""
+    left_year, right_year = _FINAL_YEAR.search(left), _FINAL_YEAR.search(right)
+    left_explicit, right_explicit = _BRACKETED_YEAR.search(left), _BRACKETED_YEAR.search(right)
+    if left_explicit and right_explicit and left_year and right_year and left_year.group(1) != right_year.group(1):
+        return 0.0
     normalized_left = _catalog_title_key(left)
     normalized_right = _catalog_title_key(right)
+    if left_year and right_year and left_year.group(1) == right_year.group(1):
+        if left_explicit and not right_explicit:
+            normalized_right = normalized_right[:-4]
+        elif right_explicit and not left_explicit:
+            normalized_left = normalized_left[:-4]
+    elif left_explicit and not right_explicit and left_year and right_year:
+        if normalized_left != normalized_right:
+            return 0.0
+    elif right_explicit and not left_explicit:
+        # No borrar el año explícito de la propuesta al adoptar un registro
+        # sin año. Un título numérico completo (Blade Runner 2049) es excepción.
+        if not left_year or normalized_left != normalized_right:
+            return 0.0
     if not normalized_left or not normalized_right:
         return 0.0
     return SequenceMatcher(None, normalized_left, normalized_right).ratio()
@@ -52,8 +76,12 @@ def _best_catalog_match(
         and record.server == server
         and (proposal.kind == "Sin determinar" or record.kind == proposal.kind)
     ]
+    # Varias temporadas del mismo título no son identidades competidoras.
+    unique = {}
+    for record in candidates:
+        unique.setdefault((record.kind, record.title), record)
     ranked = sorted(
-        ((_catalog_title_score(record.title, proposal.title), record) for record in candidates),
+        ((_catalog_title_score(record.title, proposal.title), record) for record in unique.values()),
         key=lambda item: item[0],
         reverse=True,
     )
@@ -207,8 +235,9 @@ class LocalReviewPanel(QGroupBox):
         options = candidate_destinations(kind, self._directories(), self._records, self._server())
         return [option for option in options if _valid_destination(option)]
 
-    def _proposed_destination(self, kind: str, title: str, season: int | None = None) -> str:
-        return propose_destination(
+    def _proposed_destination(self, kind: str, title: str,
+                              season: int | None = None) -> DestinationProposal:
+        return propose_destination_with_confidence(
             kind, title, self._directories(), self._records, self._dir_cache(), season,
             self._server(),
         )
@@ -298,10 +327,23 @@ class LocalReviewPanel(QGroupBox):
                     if identity is not None:
                         proposal = replace(proposal, title=identity.title, kind=identity.kind,
                                            confidence="título")
-            destination = self._proposed_destination(proposal.kind, proposal.title, proposal.season)
+            destination_proposal = self._proposed_destination(
+                proposal.kind, proposal.title, proposal.season
+            )
+            # La columna Confianza describe el destino. La procedencia del
+            # título solo se muestra cuando el destino también es inequívoco;
+            # una raíz ambigua o el respaldo rebajan la confianza aunque el
+            # título proceda del catálogo.
+            confidence = (
+                proposal.confidence
+                if proposal.confidence in ("catálogo", "título")
+                and destination_proposal.confidence == "alta"
+                else destination_proposal.confidence
+            )
             record = LocalRecord(source, v1, v2, proposal.kind, proposal.title,
-                                 proposal.season, proposal.quality, proposal.confidence,
-                                 destination, not error and previous is None, error,
+                                 proposal.season, proposal.quality, confidence,
+                                 destination_proposal.destination,
+                                 not error and previous is None, error,
                                  server=self._server())
             exact, _similar = find_matches(v1, v2, record.title,
                                             [asdict(r) for r in self._records
@@ -432,7 +474,6 @@ class LocalReviewPanel(QGroupBox):
                 return
             changes["destination"] = destination
         if "kind" in changes or "season" in changes or "title" in changes:
-            changes["confidence"] = "manual"
             prior = [record for record in self._records if record.source != source]
             new_kind = changes.get("kind", record.kind)
             new_title = changes.get("title", record.title)
@@ -441,12 +482,33 @@ class LocalReviewPanel(QGroupBox):
                 record.kind, record.title, self._directories(), prior, self._dir_cache(),
                 record.season, self._server(),
             )
-            if not record.destination or record.destination == old_proposal:
+            # Un destino vacío solo se recalcula si no lo vació el usuario:
+            # una elección manual (incluida «sin destino») se conserva.
+            if record.destination == old_proposal or (
+                not record.destination and record.confidence != "manual"
+            ):
                 changes["destination"] = propose_destination(
                     new_kind, new_title, self._directories(), prior, self._dir_cache(),
                     new_season, self._server(),
                 )
+                # La confianza califica la certeza del destino recalculado. Una
+                # corrección de título, tipo o temporada mantiene «manual» solo
+                # si el destino es inequívoco; si sigue siendo ambiguo conserva
+                # «baja» (o «media»), para que otra temporada no lo herede como
+                # «alta».
+                destination_confidence = propose_destination_with_confidence(
+                    new_kind, new_title, self._directories(), prior, self._dir_cache(),
+                    new_season, self._server(),
+                ).confidence
+                changes["confidence"] = (
+                    "manual" if destination_confidence == "alta" else destination_confidence
+                )
         if "destination" in changes:
+            # Una ruta elegida o escrita por el usuario deja de ser una
+            # propuesta automática; su confianza es manual. Si el destino se
+            # recalculó junto con título, tipo o temporada, ya trae su propia
+            # confianza y no se sobrescribe.
+            changes.setdefault("confidence", "manual")
             # El destino queda asociado al servidor para el que se elige.
             changes["server"] = self._server()
         self._save(replace(record, **changes))
@@ -466,7 +528,7 @@ class LocalReviewPanel(QGroupBox):
                 self._reject("El título no puede estar vacío.")
                 self._render()
                 return
-            changes = {"title": text, "confidence": "manual"}
+            changes = {"title": text}
         elif column == 3:
             if text in ("", "—"):
                 season = None
@@ -476,7 +538,7 @@ class LocalReviewPanel(QGroupBox):
                 self._reject("Temporada no válida: use un entero de 0 a 999 o deje el campo vacío.")
                 self._render()
                 return
-            changes = {"season": season, "confidence": "manual"}
+            changes = {"season": season}
         elif column == 6:
             changes = {"included": item.checkState() == Qt.Checked and not record.error}
         if changes:

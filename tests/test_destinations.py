@@ -3,9 +3,11 @@ from types import SimpleNamespace
 
 from qbt.config import DirectoryConfig
 from qbt.destinations import (
+    DestinationProposal,
     candidate_destinations,
     normalize_title,
     propose_destination,
+    propose_destination_with_confidence,
 )
 
 
@@ -31,6 +33,27 @@ class NormalizeTitleTests(unittest.TestCase):
 
 
 class ProposeDestinationTests(unittest.TestCase):
+    def test_conflicting_prior_destinations_do_not_claim_high_confidence(self):
+        prior = [rec("Demo", "/series/a", season=1), rec("Demo", "/series/b", season=1)]
+        proposal = propose_destination_with_confidence("Serie", "Demo", (), prior, season=1)
+        self.assertEqual(proposal.destination, "/series/a")
+        self.assertEqual(proposal.confidence, "baja")
+
+    def test_inherited_ambiguous_destination_remains_low_confidence(self):
+        previous = rec("Demo", "/series/a", season=1)
+        previous.confidence = "baja"
+        proposal = propose_destination_with_confidence("Serie", "Demo", (), [previous], season=2)
+        self.assertEqual(proposal.destination, "/series/a")
+        self.assertEqual(proposal.confidence, "baja")
+
+    def test_inherited_low_confidence_is_not_overridden_by_another_record(self):
+        uncertain = rec("Demo", "/series/a", season=1)
+        uncertain.confidence = "baja"
+        reviewed = rec("Demo", "/series/a", season=1)
+        reviewed.confidence = "manual"
+        proposal = propose_destination_with_confidence("Serie", "Demo", (), [uncertain, reviewed], season=1)
+        self.assertEqual(proposal.confidence, "baja")
+
     def test_reuses_prior_destination_with_same_title(self):
         prior = [rec("Tierra de Mafiosos", "/mnt/series/mafiosos")]
         result = propose_destination(
@@ -75,17 +98,17 @@ class ProposeDestinationTests(unittest.TestCase):
         result = propose_destination("Serie", "Nueva Serie", dirs(("/mnt/series", "Serie")))
         self.assertEqual(result, "/mnt/series")
 
-    def test_multiple_concrete_directories_require_choice(self):
+    def test_multiple_concrete_directories_pick_the_first(self):
         result = propose_destination(
             "Serie", "Nueva Serie",
             dirs(("/mnt/series/a", "Serie"), ("/mnt/series/b", "Serie")),
         )
-        self.assertEqual(result, "")
+        self.assertEqual(result, "/mnt/series/a")
 
-    def test_prior_destination_counts_as_second_root(self):
+    def test_prior_destination_is_another_root_and_the_configured_root_wins(self):
         prior = [rec("Otra Serie", "/mnt/series/otra")]
         result = propose_destination("Serie", "Nueva Serie", dirs(("/mnt/series", "Serie")), prior)
-        self.assertEqual(result, "")
+        self.assertEqual(result, "/mnt/series")
 
     def test_fallback_directory_when_no_concrete(self):
         result = propose_destination("Película", "La Película", dirs(("/mnt/general", "Sin determinar")))
@@ -125,12 +148,12 @@ class ProposeDestinationTests(unittest.TestCase):
         result = propose_destination("Serie", "Serie\n", dirs(("/series", "Serie")), subfolder=True)
         self.assertEqual(result, "")
 
-    def test_two_matching_folders_in_same_root_are_ambiguous(self):
+    def test_two_matching_folders_in_same_root_pick_the_first(self):
         cache = {"/series": [{"name": "Mi.Serie", "type": "dir"},
                              {"name": "Mi_Serie", "type": "dir"}]}
         result = propose_destination("Serie", "Mi Serie", dirs(("/series", "Serie")),
                                      dir_cache=cache, subfolder=True)
-        self.assertEqual(result, "")
+        self.assertEqual(result, "/series/Mi.Serie")
 
 class CandidateDestinationsTests(unittest.TestCase):
     def test_deduplicates_concrete_fallback_and_prior(self):
@@ -183,8 +206,9 @@ class ServerIsolationTests(unittest.TestCase):
             server_dirs("http://servidor-a", ("/mnt/series", "Serie")),
             prior, server="http://servidor-a",
         )
-        # Solo cuenta el destino previo del servidor A: dos raíces → elige el usuario.
-        self.assertEqual(result, "")
+        # Solo cuenta el destino previo del servidor A: la raíz configurada
+        # ocupa el primer lugar entre las candidatas.
+        self.assertEqual(result, "/mnt/series")
 
 
 class SubfolderDestinationTests(unittest.TestCase):
@@ -229,20 +253,20 @@ class SubfolderDestinationTests(unittest.TestCase):
         )
         self.assertEqual(result, r"D:\Descargas\Películas\Ángel de la Muerte")
 
-    def test_multiple_matching_folders_are_ambiguous(self):
+    def test_multiple_matching_folders_pick_the_first(self):
         cache = {
             "/mnt/a": [{"name": "La Película", "type": "dir"}],
             "/mnt/b": [{"name": "La Película", "type": "dir"}],
         }
         directories = dirs(("/mnt/a", "Película"), ("/mnt/b", "Película"))
         self.assertEqual(
-            propose_destination("Película", "La Película", directories, (), cache), ""
+            propose_destination("Película", "La Película", directories, (), cache), "/mnt/a"
         )
         self.assertEqual(
             propose_destination(
                 "Película", "La Película", directories, (), cache, subfolder=True
             ),
-            "",
+            "/mnt/a/La Película",
         )
 
     def test_folder_matching_is_limited_to_kind_roots(self):
@@ -265,13 +289,13 @@ class SubfolderDestinationTests(unittest.TestCase):
         )
         self.assertEqual(result, r"D:\Series\Nueva Serie")
 
-    def test_multiple_roots_with_subfolder_require_choice(self):
+    def test_multiple_roots_with_subfolder_pick_the_first(self):
         result = propose_destination(
             "Serie", "Nueva Serie",
             dirs(("/mnt/series/a", "Serie"), ("/mnt/series/b", "Serie")),
             subfolder=True,
         )
-        self.assertEqual(result, "")
+        self.assertEqual(result, "/mnt/series/a/Nueva Serie")
 
     def test_unsafe_title_returns_empty_with_subfolder(self):
         for title in ("../fuera", "carpeta/sub", r"C:\fuera", "", "CON", "nombre.",
@@ -348,13 +372,15 @@ class PerDirectorySubfolderTests(unittest.TestCase):
             propose_destination("Serie", "Nueva Serie", roots), r"D:\Series\Nueva Serie"
         )
 
-    def test_two_roots_are_ambiguous_even_when_both_enable_subfolder(self):
+    def test_two_roots_pick_the_first_even_when_both_enable_subfolder(self):
         roots = [sfd("/mnt/a", "Serie", True), sfd("/mnt/b", "Serie", True)]
-        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots), "")
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots),
+                         "/mnt/a/Nueva Serie")
 
-    def test_two_roots_with_mixed_options_are_ambiguous(self):
+    def test_two_roots_with_mixed_options_pick_the_first(self):
         roots = [sfd("/mnt/a", "Serie", True), sfd("/mnt/b", "Serie", False)]
-        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots), "")
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots),
+                         "/mnt/a/Nueva Serie")
 
     def test_existing_folder_with_subfolder_uses_real_name(self):
         cache = {"/mnt/pelis": [{"name": "La Película", "type": "dir"}]}
@@ -380,22 +406,24 @@ class PerDirectorySubfolderTests(unittest.TestCase):
             "/mnt/b/La Película",
         )
 
-    def test_matches_in_two_roots_are_ambiguous(self):
+    def test_matches_in_two_roots_pick_the_first(self):
         cache = {
             "/mnt/a": [{"name": "La Película", "type": "dir"}],
             "/mnt/b": [{"name": "La Película", "type": "dir"}],
         }
         roots = [sfd("/mnt/a", "Película", True), sfd("/mnt/b", "Película", True)]
         self.assertEqual(
-            propose_destination("Película", "La Película", roots, dir_cache=cache), ""
+            propose_destination("Película", "La Película", roots, dir_cache=cache),
+            "/mnt/a/La Película",
         )
 
-    def test_two_folders_in_one_root_with_subfolder_are_ambiguous(self):
+    def test_two_folders_in_one_root_with_subfolder_pick_the_first(self):
         cache = {"/mnt/pelis": [{"name": "Misión Imposible", "type": "dir"},
                                 {"name": "Misión.Imposible", "type": "dir"}]}
         roots = [sfd("/mnt/pelis", "Película", True)]
         self.assertEqual(
-            propose_destination("Película", "Misión Imposible", roots, dir_cache=cache), ""
+            propose_destination("Película", "Misión Imposible", roots, dir_cache=cache),
+            "/mnt/pelis/Misión Imposible",
         )
 
     def test_two_folders_in_one_root_without_subfolder_share_the_root(self):
@@ -419,9 +447,10 @@ class PerDirectorySubfolderTests(unittest.TestCase):
             "/mnt/general",
         )
 
-    def test_multiple_fallback_roots_are_ambiguous(self):
+    def test_multiple_fallback_roots_pick_the_first(self):
         roots = [sfd("/mnt/a", "Sin determinar", True), sfd("/mnt/b", "Sin determinar", True)]
-        self.assertEqual(propose_destination("Película", "La Película", roots), "")
+        self.assertEqual(propose_destination("Película", "La Película", roots),
+                         "/mnt/a/La Película")
 
     def test_concrete_root_wins_over_fallback_regardless_of_option(self):
         roots = [sfd("/mnt/pelis", "Película", False),
@@ -453,7 +482,8 @@ class PerDirectorySubfolderTests(unittest.TestCase):
     def test_prior_destination_is_a_root_when_root_disables_subfolder(self):
         prior = [rec("Otra Serie", "/mnt/series/otra")]
         roots = [sfd("/mnt/series", "Serie", False)]
-        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots, prior), "")
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots, prior),
+                         "/mnt/series")
 
     def test_catalog_destination_ignores_root_option(self):
         prior = [rec("Nueva Serie", "/mnt/otra/ubicacion")]
@@ -495,6 +525,162 @@ class PerDirectorySubfolderTests(unittest.TestCase):
     def test_unsafe_title_without_root_subfolder_still_returns_root(self):
         roots = [sfd("/mnt/series", "Serie", False)]
         self.assertEqual(propose_destination("Serie", "../fuera", roots), "/mnt/series")
+
+
+class TitleYearMatchingTests(unittest.TestCase):
+    """Un año final entre paréntesis es metadato; un año suelto es título."""
+
+    def test_existing_folder_without_year_matches_title_with_explicit_year(self):
+        cache = {"/mnt/pelis": [{"name": "Oppenheimer", "type": "dir"}]}
+        roots = [sfd("/mnt/pelis", "Película", True)]
+        self.assertEqual(
+            propose_destination("Película", "Oppenheimer (2023)", roots, dir_cache=cache),
+            "/mnt/pelis/Oppenheimer",
+        )
+
+    def test_existing_folder_with_the_same_explicit_year_matches(self):
+        cache = {"/mnt/pelis": [{"name": "Oppenheimer (2023)", "type": "dir"}]}
+        roots = [sfd("/mnt/pelis", "Película", True)]
+        self.assertEqual(
+            propose_destination("Película", "Oppenheimer (2023)", roots, dir_cache=cache),
+            "/mnt/pelis/Oppenheimer (2023)",
+        )
+
+    def test_existing_folder_with_another_explicit_year_does_not_match(self):
+        cache = {"/mnt/pelis": [
+            {"name": "Oppenheimer (2020)", "type": "dir"},
+            {"name": "Oppenheimer (2023)", "type": "dir"},
+        ]}
+        roots = [sfd("/mnt/pelis", "Película", True)]
+        self.assertEqual(
+            propose_destination("Película", "Oppenheimer (2023)", roots, dir_cache=cache),
+            "/mnt/pelis/Oppenheimer (2023)",
+        )
+
+    def test_bare_numeric_title_is_not_reduced_to_the_word_before_it(self):
+        cache = {"/mnt/pelis": [
+            {"name": "Blade Runner", "type": "dir"},
+            {"name": "Blade Runner 2049", "type": "dir"},
+        ]}
+        roots = [sfd("/mnt/pelis", "Película", True)]
+        self.assertEqual(
+            propose_destination("Película", "Blade Runner 2049 (2017)", roots, dir_cache=cache),
+            "/mnt/pelis/Blade Runner 2049",
+        )
+
+    def test_prior_record_without_year_is_reused_for_title_with_explicit_year(self):
+        prior = [rec("Oppenheimer", "/mnt/pelis/Oppenheimer", kind="Película")]
+        self.assertEqual(
+            propose_destination("Película", "Oppenheimer (2023)",
+                                dirs(("/mnt/pelis", "Película")), prior),
+            "/mnt/pelis/Oppenheimer",
+        )
+
+    def test_prior_record_with_another_explicit_year_is_not_reused(self):
+        prior = [rec("Oppenheimer (2020)", "/mnt/pelis/Oppenheimer (2020)", kind="Película")]
+        self.assertEqual(
+            propose_destination("Película", "Oppenheimer (2023)",
+                                dirs(("/mnt/pelis", "Película")), prior),
+            "/mnt/pelis",
+        )
+
+
+class DestinationConfidenceTests(unittest.TestCase):
+    """La confianza describe la propuesta de destino, no el tipo detectado."""
+
+    def test_single_root_without_subfolder_is_high_confidence(self):
+        proposal = propose_destination_with_confidence(
+            "Serie", "Nueva Serie", [sfd("/mnt/series", "Serie", False)]
+        )
+        self.assertEqual(proposal, DestinationProposal("/mnt/series", "alta"))
+
+    def test_single_root_with_subfolder_is_high_confidence(self):
+        proposal = propose_destination_with_confidence(
+            "Serie", "Nueva Serie", [sfd("/mnt/series", "Serie", True)]
+        )
+        self.assertEqual(proposal, DestinationProposal("/mnt/series/Nueva Serie", "alta"))
+
+    def test_multiple_roots_pick_the_first_with_low_confidence(self):
+        roots = [sfd("/mnt/series/a", "Serie", False), sfd("/mnt/series/b", "Serie", False)]
+        proposal = propose_destination_with_confidence("Serie", "Nueva Serie", roots)
+        self.assertEqual(proposal, DestinationProposal("/mnt/series/a", "baja"))
+
+    def test_multiple_roots_with_subfolder_pick_the_first_with_low_confidence(self):
+        roots = [sfd("/mnt/series/a", "Serie", True), sfd("/mnt/series/b", "Serie", True)]
+        proposal = propose_destination_with_confidence("Serie", "Nueva Serie", roots)
+        self.assertEqual(proposal, DestinationProposal("/mnt/series/a/Nueva Serie", "baja"))
+
+    def test_single_fallback_root_is_medium_confidence(self):
+        proposal = propose_destination_with_confidence(
+            "Película", "La Película", [sfd("/mnt/general", "Sin determinar", False)]
+        )
+        self.assertEqual(proposal, DestinationProposal("/mnt/general", "media"))
+
+    def test_multiple_fallback_roots_pick_the_first_with_low_confidence(self):
+        roots = [sfd("/mnt/a", "Sin determinar", True), sfd("/mnt/b", "Sin determinar", True)]
+        proposal = propose_destination_with_confidence("Película", "La Película", roots)
+        self.assertEqual(proposal, DestinationProposal("/mnt/a/La Película", "baja"))
+
+    def test_existing_folder_is_high_confidence_and_uses_the_real_name(self):
+        cache = {"/mnt/pelis": [{"name": "La Película", "type": "dir"}]}
+        proposal = propose_destination_with_confidence(
+            "Película", "LA PELÍCULA", [sfd("/mnt/pelis", "Película", True)], dir_cache=cache
+        )
+        self.assertEqual(proposal, DestinationProposal("/mnt/pelis/La Película", "alta"))
+
+    def test_multiple_matching_folders_pick_the_first_with_low_confidence(self):
+        cache = {
+            "/mnt/a": [{"name": "La Película", "type": "dir"}],
+            "/mnt/b": [{"name": "La Película", "type": "dir"}],
+        }
+        roots = [sfd("/mnt/a", "Película", True), sfd("/mnt/b", "Película", True)]
+        proposal = propose_destination_with_confidence(
+            "Película", "La Película", roots, dir_cache=cache
+        )
+        self.assertEqual(proposal, DestinationProposal("/mnt/a/La Película", "baja"))
+
+    def test_prior_destination_outranks_root_ambiguity(self):
+        prior = [rec("La Película", "/mnt/elegida/La Película", kind="Película")]
+        roots = [sfd("/mnt/a", "Película", True), sfd("/mnt/b", "Película", True)]
+        proposal = propose_destination_with_confidence(
+            "Película", "La Película", roots, prior
+        )
+        self.assertEqual(proposal, DestinationProposal("/mnt/elegida/La Película", "alta"))
+
+    def test_unsafe_title_with_subfolder_has_no_destination_and_low_confidence(self):
+        proposal = propose_destination_with_confidence(
+            "Serie", "../fuera", [sfd("/mnt/series", "Serie", True)]
+        )
+        self.assertEqual(proposal, DestinationProposal("", "baja"))
+
+    def test_no_roots_has_no_destination_and_low_confidence(self):
+        proposal = propose_destination_with_confidence("Serie", "Nueva Serie", [])
+        self.assertEqual(proposal, DestinationProposal("", "baja"))
+
+    def test_contradictory_duplicate_roots_keep_no_destination_and_low_confidence(self):
+        roots = [sfd("/mnt/series", "Serie", True), sfd("/mnt/series", "Serie", False)]
+        proposal = propose_destination_with_confidence("Serie", "Nueva Serie", roots)
+        self.assertEqual(proposal, DestinationProposal("", "baja"))
+
+    def test_confidence_uses_only_the_requested_server(self):
+        roots = [sfd("/mnt/a", "Serie", True, server="http://a"),
+                 sfd("/mnt/b", "Serie", True, server="http://b")]
+        proposal = propose_destination_with_confidence(
+            "Serie", "Nueva Serie", roots, server="http://b"
+        )
+        self.assertEqual(proposal, DestinationProposal("/mnt/b/Nueva Serie", "alta"))
+
+    def test_explicit_subfolder_mode_keeps_working(self):
+        proposal = propose_destination_with_confidence(
+            "Serie", "Nueva Serie",
+            dirs(("/mnt/series/a", "Serie"), ("/mnt/series/b", "Serie")),
+            subfolder=True,
+        )
+        self.assertEqual(proposal, DestinationProposal("/mnt/series/a/Nueva Serie", "baja"))
+
+    def test_string_api_returns_the_same_destination(self):
+        roots = [sfd("/mnt/series/a", "Serie", False), sfd("/mnt/series/b", "Serie", False)]
+        self.assertEqual(propose_destination("Serie", "Nueva Serie", roots), "/mnt/series/a")
 
 
 if __name__ == "__main__":

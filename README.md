@@ -2,8 +2,8 @@
 
 ![Logo de qbt-elrocho](src/qbt/assets/qbt-elrocho.png)
 
-Aplicación de escritorio para Windows y Linux que organizará los archivos
-`.torrent` descargados a mano y los enviará a una instancia local o remota de
+Aplicación de escritorio para Windows y Linux que organiza los archivos
+`.torrent` descargados a mano y los envía a una instancia local o remota de
 qBittorrent, con revisión y aprobación previas.
 
 **Estado: prototipo en desarrollo.** La interfaz mantiene la revisión local de
@@ -16,12 +16,16 @@ siguen siendo temporales.
 
 **Subcarpeta por directorio:** «Configurar carpetas» incluye una casilla
 **Subcarpeta** en cada fila: la opción pertenece al directorio, así que dos
-rutas del mismo tipo y servidor pueden tener estados distintos. La revisión
-manual de esta versión en Windows está pendiente. La propuesta de
-destino reutiliza el mismo título y tipo, prefiere la serie por temporada y
-reconoce una carpeta ya existente con el mismo título en el primer nivel
-consultado; los casos ambiguos no proponen destino. El usuario revisa siempre el
-destino antes de enviar.
+rutas del mismo tipo y servidor pueden tener estados distintos. La propuesta de
+destino reutiliza el destino guardado del mismo título y tipo (en series,
+prefiere el de la misma temporada), reconoce una carpeta ya existente con el
+mismo título en el primer nivel consultado y, ante varias candidatas
+equivalentes, elige la primera en el orden configurado y la marca con confianza
+`baja`. Solo queda vacía cuando no hay ninguna candidata, cuando el título no
+permite una subcarpeta segura o cuando la raíz aplicable declara opciones
+contradictorias. La columna **Confianza** califica el destino y, cuando este es
+inequívoco, también la procedencia del título. El usuario revisa siempre el
+destino y la marca «Incluir» antes de enviar.
 
 **Migración del JSON:** este trabajo pasa el formato a la versión 6, con la
 casilla dentro de cada directorio y sin la lista antigua `subfolders`. Las
@@ -198,7 +202,12 @@ los destinos de las filas revisadas.
   claves o credenciales; sí rutas de origen, identidades y metadatos revisados.
 - **Correcciones:** Tipo es un selector; Título y Temporada se editan con doble
   clic o F2. La clasificación parte del nombre del archivo y es conservadora:
-  no decide que un nombre desconocido sea una película. Los cambios manuales
+  no decide que un nombre desconocido sea una película. Reconoce una serie por
+  `S01`, `S01E02` o `Season 1`; una película exige un año entre 1900 y 2099 y
+  una calidad explícita (`480p`, `720p`, `1080p` o `2160p`). Un año suelto
+  se conserva tal cual porque puede formar parte del título; un año separado
+  entre paréntesis o corchetes se conserva como `(año)`. Un archivo dentro de una carpeta
+  `Libros` o `Books` se clasifica como libro. Los cambios manuales
   quedan identificados como tales. Al cambiar el tipo, la temporada o el
   título, si el destino estaba vacío o coincide con la propuesta automática
   calculada en ese momento, se recalcula. No se registra la procedencia: una ruta
@@ -206,11 +215,37 @@ los destinos de las filas revisadas.
   Al reimportar un
   archivo cuya identidad ya está en el catálogo de ese servidor, si hay una
   sola coincidencia se copian sus datos revisados. Al buscar por título, compara
-  variantes de mayúsculas, acentos, separadores, puntuación y un año final; si
+  variantes de mayúsculas, acentos, separadores, puntuación y un año final entre
+  paréntesis o corchetes; años finales diferentes no se consideran equivalentes. Si
   hay varias opciones, selecciona la mejor coincidencia clara y prioriza el tipo
   ya detectado. La sugerencia queda marcada «título»: no acredita identidad ni
   impide al usuario corregirla. Si no existe una opción claramente mejor, no
-  selecciona un título automáticamente.
+  selecciona un título automáticamente. Las revisiones repetidas con el mismo
+  título y tipo exactos cuentan como una sola identidad al comparar por título:
+  la repetición de temporadas no convierte la coincidencia en ambigua.
+- **Confianza:** la columna califica el destino propuesto y, cuando este es
+  inequívoco, la procedencia del título. Valores y significado:
+  `alta` cuando hay una única evidencia de destino (un solo destino previo
+  distinto que no herede `baja`, una sola carpeta coincidente o una única raíz
+  del tipo);
+  `media` cuando la evidencia es indirecta (único directorio «Sin determinar»
+  de respaldo o único destino previo del tipo sin raíz concreta);
+  `baja` cuando hay varias candidatas equivalentes —se elige la primera—,
+  cuando no hay destino, cuando el título no forma una subcarpeta segura,
+  cuando la raíz aplicable tiene opciones contradictorias o cuando el destino
+  previo reutilizado ya era `baja`;
+  `catálogo` cuando la identidad exacta (infohash) copió tipo, título,
+  temporada y calidad de otra revisión;
+  `título` cuando se adoptó una coincidencia clara por título; y
+  `manual` cuando se elige un destino o se modifica la clasificación con un
+  destino automático inequívoco; si la ruta sigue siendo dudosa, se conserva
+  `baja` o `media`.
+  `catálogo` y `título` solo se muestran si el destino también es `alta`; si el
+  destino es dudoso, la columna muestra `baja` o `media`. La detección de un
+  libro por la carpeta `Libros`/`Books` no produce por sí misma el valor
+  `media`: la columna sigue la regla anterior. La confianza no garantiza que la
+  carpeta exista ni que qBittorrent pueda escribir en ella, y tampoco aprueba
+  el envío: el destino se revisa siempre.
 - **Destinos por usuario:** cada fila permite seleccionar o escribir su destino
   absoluto; también ofrece los directorios configurados de su tipo y los
   destinos ya guardados del mismo tipo. Doble clic sobre una fila abre el
@@ -218,30 +253,46 @@ los destinos de las filas revisadas.
   siguen editándose con doble clic). El usuario revisa siempre el destino antes
   de enviar: la aplicación solo propone y nunca impone una ruta.
 
-  **Propuesta automática:** se reutiliza el
-  destino guardado del mismo título y tipo; en series se prefiere primero el de
-  la misma temporada. Después se busca una carpeta ya listada cuyo nombre
-  coincida con el título, solo entre los directorios de ese tipo o «Sin
-  determinar»; el listado es temporal y de primer nivel, así que solo se
-  reconoce si ese nivel se consultó antes. Si solo hay una raíz del tipo (o un
-  único respaldo «Sin determinar»), se propone esa raíz; si esa raíz no tiene la
-  subcarpeta activada, también cuentan como raíces los destinos guardados del
-  mismo tipo. Con la casilla **Subcarpeta** activada en la raíz se añade el
-  nombre real de la carpeta encontrada o, si no la hay, el título como
-  subcarpeta segura; un título con separadores, `..`, caracteres inválidos o
-  demasiado largo no forma subcarpeta. Cada raíz aplica su propia casilla: dos
-  raíces del mismo tipo pueden producir propuestas distintas. Varias raíces o
-  carpetas coincidentes distintas no proponen destino: lo elige el usuario. La
-  casilla cambia las propuestas nuevas y no reescribe los destinos ya puestos en
-  las filas. Si el usuario elige expresamente una raíz en el desplegable o en el
-  explorador, se aplica la opción de esa raíz y, cuando ya existe una carpeta con
-  el título en el primer nivel consultado, se usa su nombre real; una ruta
-  escrita a mano en la celda se respeta tal cual. Películas y libros no crean
-  carpetas por título o autor salvo que la raíz tenga esa opción activada.
+  **Propuesta automática:** el orden de evidencia es: destino guardado del
+  mismo título y tipo (en series, primero el de la misma temporada); carpeta ya
+  listada cuyo nombre coincide con el título, solo entre los directorios de ese
+  tipo o «Sin determinar» (el listado es temporal y de primer nivel, así que
+  solo se reconoce si ese nivel se consultó antes); raíz del tipo concreto; y,
+  por último, un directorio «Sin determinar» de respaldo. Un destino previo del
+  mismo título y tipo se reutiliza tal cual, sin recalcular su subcarpeta.
+
+  Ante varias candidatas equivalentes —varios destinos previos distintos,
+  varias carpetas coincidentes con destinos distintos o varias raíces del mismo
+  tipo— se elige la primera en el orden configurado o de listado y la propuesta
+  queda con confianza `baja`; no se deja vacía por el empate. Una única
+  evidencia es `alta`; un único respaldo «Sin determinar» o un único destino
+  previo del tipo sin raíz concreta es `media`. El destino queda vacío, también con confianza
+  `baja`, solo cuando no hay ninguna candidata, cuando el título no permite una
+  subcarpeta segura y la raíz aplicable la tiene activada (separadores de ruta,
+  `..`, caracteres no válidos para la plataforma de la raíz o de control, nombre
+  reservado de Windows, punto final o más de 255 bytes) o cuando la ruta
+  aplicable declara opciones de subcarpeta contradictorias. Sin subcarpeta, un
+  título no seguro no impide proponer la raíz. En un empate de raíces no se
+  salta a la siguiente si la primera no puede producir una ruta segura: el
+  destino queda vacío.
+
+  Cada raíz aplica su propia casilla: dos raíces del mismo tipo pueden producir
+  propuestas distintas. Si ninguna raíz concreta tiene la subcarpeta activada,
+  los destinos ya guardados del mismo tipo también cuentan como raíces
+  adicionales, siempre después de las raíces configuradas. Con la casilla
+  **Subcarpeta** activada se añade el nombre real de la carpeta encontrada o, si
+  no la hay, el título como subcarpeta segura; la aplicación no crea la carpeta
+  ni mueve archivos. La casilla cambia las propuestas nuevas y no reescribe los
+  destinos ya puestos en las filas. Si el usuario elige expresamente una raíz
+  configurada en el desplegable o en el explorador, se aplica la opción de esa
+  raíz, incluida su subcarpeta; cualquier otra ruta escrita a mano se guarda tal
+  cual. Películas, series y libros usan el título como carpeta cuando la raíz lo
+  indica; no se usa el autor ni se crean subcarpetas de temporada.
 
   El tipo «Otros» agrupa lo que no es película, serie ni libro. Un directorio
   «Sin determinar» sirve de respaldo en la propuesta cuando no hay uno del tipo
-  concreto, pero su casilla de subcarpeta solo afecta a los envíos a esa ruta.
+  concreto, y su casilla de subcarpeta se aplica a cualquier tipo que use esa
+  ruta como respaldo.
   Borrar los directorios no elimina las propuestas procedentes del catálogo.
   **Aislamiento por servidor:** cada directorio configurado y cada destino
   guardado se asocia a la URL del servidor con la que se definió; al cambiar de

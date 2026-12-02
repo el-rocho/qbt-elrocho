@@ -276,6 +276,45 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(record.confidence, "título")
         self.assertEqual(record.destination, "/library/series/Miénteme-(2009)")
 
+    def test_three_seasons_reuse_one_catalog_identity_and_destination(self):
+        files = [self.root / f"Mienteme.S0{season}.1080p.torrent" for season in (1, 2, 3)]
+        for number, path in enumerate(files):
+            make_torrent(path, byte=bytes([97 + number]))
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series", "Serie", "", True),
+        ))
+        window.import_files([str(files[0])])
+        title_item = window.local_table.item(0, 2)
+        assert title_item is not None
+        title_item.setText("Miénteme-(2009)")
+        window.import_files([str(files[1]), str(files[2])])
+        records = window.local_group._records
+        self.assertEqual([r.title for r in records], ["Miénteme-(2009)"] * 3)
+        self.assertEqual([r.destination for r in records], ["/series/Miénteme-(2009)"] * 3)
+        self.assertEqual([r.season for r in records], [1, 2, 3])
+
+    def test_same_year_without_brackets_matches_catalog_identity(self):
+        from qbt.local_review import _catalog_title_score
+        self.assertGreaterEqual(_catalog_title_score("Miénteme-(2009)", "Mienteme 2009"), 0.9)
+        self.assertGreaterEqual(_catalog_title_score("Blade Runner 2049", "Blade Runner 2049 (2017)"), 0.9)
+        self.assertEqual(_catalog_title_score("Dune (1984)", "Dune (2021)"), 0.0)
+        self.assertEqual(_catalog_title_score("Dune", "Dune (2021)"), 0.0)
+
+    def test_distinct_explicit_movie_years_do_not_inherit_catalog_title(self):
+        first = self.root / "Dune.(2021).1080p.torrent"
+        second = self.root / "Dune.(1984).1080p.torrent"
+        make_torrent(first)
+        make_torrent(second, byte=b"b")
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/pelis", "Película", "", True),
+        ))
+        window.import_files([str(first), str(second)])
+        records = window.local_group._records
+        self.assertEqual(records[1].title, "Dune (1984)")
+        self.assertEqual(records[1].destination, "/pelis/Dune (1984)")
+
     def test_duplicate_does_not_replace_a_known_type_with_undetermined(self):
         first = self.root / "original.torrent"
         duplicate = self.root / "Serie.S01E01.torrent"
@@ -314,7 +353,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertIsNone(window.local_group._remote_torrents)
         self.assertFalse(window.local_group._records[0].included)
 
-    def test_multiple_series_roots_require_choice_without_appending_title_or_season(self):
+    def test_multiple_series_roots_pick_first_with_low_confidence_and_keep_choices(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
         other = self.root / "Otra.Serie.S01E01.torrent"
         make_torrent(source)
@@ -326,10 +365,13 @@ class LocalReviewTests(unittest.TestCase):
         combo.lineEdit().editingFinished.emit()
         window.import_files([str(other)])
         combo = window.local_table.cellWidget(1, 5)
-        self.assertEqual(combo.currentText(), "")
+        # La raíz configurada ocupa el primer lugar; el destino previo del
+        # mismo tipo sigue disponible como alternativa manual.
+        self.assertEqual(combo.currentText(), DEFAULT_PATHS[1])
         self.assertEqual({combo.itemText(i) for i in range(combo.count())},
                          {DEFAULT_PATHS[1], "/archivo/series"})
-        self.assertIn("Elegir destino", window.local_table.item(1, 7).text())
+        self.assertEqual(window.local_table.item(1, 4).text(), "baja")
+        self.assertNotIn("Elegir destino", window.local_table.item(1, 7).text())
         window.local_table.cellWidget(1, 1).setCurrentText("Película")
         self.assertEqual(window.local_table.cellWidget(1, 5).currentText(), DEFAULT_PATHS[0])
 
@@ -392,12 +434,13 @@ class LocalReviewTests(unittest.TestCase):
         self.assertTrue(combo.view().isVisible())
 
     def test_opening_popup_with_empty_destination_does_not_close_it(self):
-        source = self.root / "Demo.S01E01.torrent"
-        make_torrent(source)
+        source = self.root / "CON.S01E01.torrent"
+        make_torrent(source, name="CON S01E01")
         window = self.window()
+        # El título no puede formar una subcarpeta segura: hay una raíz para
+        # elegir, pero la propuesta automática queda vacía.
         window._app_config = replace(window._app_config, directories=(
-            DirectoryConfig("/series/a", "Serie", "", True),
-            DirectoryConfig("/series/b", "Serie", "", False),
+            DirectoryConfig("/series", "Serie", "", True),
         ))
         window.import_files([str(source)])
         window.show()
@@ -406,7 +449,6 @@ class LocalReviewTests(unittest.TestCase):
         combo = window.local_table.cellWidget(0, 5)
         self.assertIsInstance(combo, QComboBox)
         assert isinstance(combo, QComboBox)
-        # Varias raíces dejan el destino vacío (elección pendiente).
         self.assertEqual(combo.currentText(), "")
         combo.showPopup()
         QApplication.processEvents()
@@ -975,6 +1017,245 @@ class LocalReviewTests(unittest.TestCase):
         window.url_edit.setText("http://servidor-a")
         self.assertEqual(window.local_table.rowCount(), 1)
         self.assertEqual(window.local_table.item(0, 0).text(), Path(first).name)
+
+
+    def test_confidence_reflects_a_single_root_even_when_type_is_unknown(self):
+        source = self.root / "misterio.torrent"
+        make_torrent(source, name="misterio")
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/general", "Sin determinar", "", False),
+        ))
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        self.assertEqual(record.kind, "Sin determinar")
+        self.assertEqual(record.destination, "/mnt/general")
+        self.assertEqual(record.confidence, "alta")
+        self.assertEqual(window.local_table.item(0, 4).text(), "alta")
+
+    def test_multiple_roots_pick_the_first_with_low_confidence_and_manual_choice_wins(self):
+        source = self.root / "Demo.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", False),
+            DirectoryConfig("/series/b", "Serie", "", False),
+        ))
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, "/series/a")
+        self.assertEqual(record.confidence, "baja")
+
+        combo = window.local_table.cellWidget(0, 5)
+        combo.setEditText("/series/b")
+        combo.lineEdit().editingFinished.emit()
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, "/series/b")
+        self.assertEqual(record.confidence, "manual")
+
+        title_item = window.local_table.item(0, 2)
+        assert title_item is not None
+        title_item.setText("Otro título")
+        record = window.local_group._records[0]
+        self.assertEqual(record.title, "Otro título")
+        self.assertEqual(record.confidence, "manual")
+        self.assertEqual(record.destination, "/series/b")
+
+    def test_unsafe_title_has_no_destination_and_low_confidence(self):
+        source = self.root / "CON.S01E01.torrent"
+        make_torrent(source, name="CON S01E01")
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series", "Serie", "", True),
+        ))
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        self.assertEqual(record.title, "CON")
+        self.assertEqual(record.destination, "")
+        self.assertEqual(record.confidence, "baja")
+        self.assertIn("Elegir destino", window.local_table.item(0, 7).text())
+
+    def test_movie_year_and_quality_produce_a_coherent_title_and_destination(self):
+        # El año entre paréntesis es la señal explícita que separa el metadato
+        # del título; un año suelto puede formar parte del nombre.
+        source = self.root / "Oppenheimer.(2023).1080p.BluRay.torrent"
+        make_torrent(source, name="Oppenheimer 2023 1080p BluRay")
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/pelis", "Película", "", True),
+        ))
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        self.assertEqual(record.kind, "Película")
+        self.assertEqual(record.title, "Oppenheimer (2023)")
+        self.assertEqual(record.quality, "1080p")
+        self.assertEqual(record.destination, "/pelis/Oppenheimer (2023)")
+        self.assertEqual(record.confidence, "alta")
+        self.assertEqual(window.local_table.item(0, 2).text(), "Oppenheimer (2023)")
+
+    def test_single_fallback_root_has_medium_confidence(self):
+        source = self.root / "Peli.2023.1080p.torrent"
+        make_torrent(source, name="Peli 2023 1080p")
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/general", "Sin determinar", "", False),
+        ))
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        self.assertEqual(record.kind, "Película")
+        self.assertEqual(record.destination, "/mnt/general")
+        self.assertEqual(record.confidence, "media")
+
+
+    def test_catalog_title_does_not_hide_an_ambiguous_destination_confidence(self):
+        first = self.root / "Mi.Serie.S01E01.torrent"
+        second = self.root / "MI.SERIE.S01E01.torrent"
+        make_torrent(first)
+        make_torrent(second, byte=b"b")
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=())
+        window.import_files([str(first)])
+        self.assertEqual(window.local_group._records[0].destination, "")
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", False),
+            DirectoryConfig("/series/b", "Serie", "", False),
+        ))
+        window.import_files([str(second)])
+        record = window.local_group._records[1]
+        self.assertEqual(record.title, "Mi Serie")
+        self.assertEqual(record.destination, "/series/a")
+        self.assertEqual(record.confidence, "baja")
+
+    def test_editing_season_keeps_low_confidence_for_an_ambiguous_destination(self):
+        source = self.root / "Demo.Serie.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", False),
+            DirectoryConfig("/series/b", "Serie", "", False),
+        ))
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].confidence, "baja")
+        season_item = window.local_table.item(0, 3)
+        assert season_item is not None
+        season_item.setText("2")
+        record = window.local_group._records[0]
+        self.assertEqual(record.season, 2)
+        self.assertEqual(record.destination, "/series/a")
+        self.assertEqual(record.confidence, "baja")
+        confidence_item = window.local_table.item(0, 4)
+        assert confidence_item is not None
+        self.assertEqual(confidence_item.text(), "baja")
+
+    def test_editing_title_keeps_low_confidence_and_the_next_season_inherits_it(self):
+        first = self.root / "Demo.Serie.S01E01.torrent"
+        second = self.root / "Demo.Serie.Corregida.S02E01.torrent"
+        make_torrent(first)
+        make_torrent(second, byte=b"b")
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", False),
+            DirectoryConfig("/series/b", "Serie", "", False),
+        ))
+        window.import_files([str(first)])
+        title_item = window.local_table.item(0, 2)
+        assert title_item is not None
+        title_item.setText("Demo Serie Corregida")
+        corrected = window.local_group._records[0]
+        self.assertEqual(corrected.title, "Demo Serie Corregida")
+        self.assertEqual(corrected.destination, "/series/a")
+        self.assertEqual(corrected.confidence, "baja")
+        window.import_files([str(second)])
+        inherited = next(record for record in window.local_group._records
+                         if record.source == str(second))
+        self.assertEqual(inherited.title, "Demo Serie Corregida")
+        self.assertEqual(inherited.destination, "/series/a")
+        self.assertEqual(inherited.confidence, "baja")
+        inherited_confidence = window.local_table.item(1, 4)
+        assert inherited_confidence is not None
+        self.assertEqual(inherited_confidence.text(), "baja")
+
+    def test_editing_kind_keeps_low_confidence_when_the_new_kind_is_ambiguous(self):
+        source = self.root / "Demo.Serie.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", False),
+            DirectoryConfig("/series/b", "Serie", "", False),
+            DirectoryConfig("/films/a", "Película", "", False),
+            DirectoryConfig("/films/b", "Película", "", False),
+        ))
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].confidence, "baja")
+        kind_selector = window.local_table.cellWidget(0, 1)
+        assert isinstance(kind_selector, QComboBox)
+        kind_selector.setCurrentText("Película")
+        record = window.local_group._records[0]
+        self.assertEqual(record.kind, "Película")
+        self.assertEqual(record.destination, "/films/a")
+        self.assertEqual(record.confidence, "baja")
+        confidence_item = window.local_table.item(0, 4)
+        assert confidence_item is not None
+        self.assertEqual(confidence_item.text(), "baja")
+
+    def test_editing_title_marks_manual_when_the_destination_is_unambiguous(self):
+        source = self.root / "Demo.Serie.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].confidence, "alta")
+        title_item = window.local_table.item(0, 2)
+        assert title_item is not None
+        title_item.setText("Título corregido")
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, DEFAULT_PATHS[1])
+        self.assertEqual(record.confidence, "manual")
+
+    def test_manual_destination_choice_survives_a_season_edit(self):
+        source = self.root / "Demo.Serie.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", False),
+            DirectoryConfig("/series/b", "Serie", "", False),
+        ))
+        window.import_files([str(source)])
+        combo = window.local_table.cellWidget(0, 5)
+        assert isinstance(combo, QComboBox)
+        combo.setEditText("/series/b")
+        editor = combo.lineEdit()
+        assert editor is not None
+        editor.editingFinished.emit()
+        self.assertEqual(window.local_group._records[0].confidence, "manual")
+        season_item = window.local_table.item(0, 3)
+        assert season_item is not None
+        season_item.setText("2")
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, "/series/b")
+        self.assertEqual(record.confidence, "manual")
+
+    def test_cleared_destination_is_not_reproposed_on_a_title_edit(self):
+        source = self.root / "Demo.Serie.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.import_files([str(source)])
+        combo = window.local_table.cellWidget(0, 5)
+        assert isinstance(combo, QComboBox)
+        combo.setEditText("")
+        editor = combo.lineEdit()
+        assert editor is not None
+        editor.editingFinished.emit()
+        self.assertEqual(window.local_group._records[0].destination, "")
+        self.assertEqual(window.local_group._records[0].confidence, "manual")
+        title_item = window.local_table.item(0, 2)
+        assert title_item is not None
+        title_item.setText("Título corregido")
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, "")
+        self.assertEqual(record.confidence, "manual")
+        warnings_item = window.local_table.item(0, 7)
+        assert warnings_item is not None
+        self.assertIn("Elegir destino", warnings_item.text())
 
 
 if __name__ == "__main__":

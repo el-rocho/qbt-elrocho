@@ -5,8 +5,12 @@ y la comprobación de compatibilidad de la Web API. Conexión y consulta de
 directorios validadas manualmente en Windows el 26-11-2026, con la corrección
 de login `042ec7a`. La aplicación no cambia preferencias del servidor; el envío
 de torrents se hace solo con aprobación explícita por lote. La **subcarpeta
-opcional por directorio** está pendiente de revisión manual en Windows; la
-propuesta de destino por título tampoco tiene una validación exhaustiva.
+opcional por directorio** se guarda en cada ruta y la propuesta aplica la
+casilla de la raíz aplicable. Ante un empate entre varias rutas, carpetas o
+destinos previos, la aplicación elige la primera en el orden configurado o de
+listado y la marca con confianza `baja`; el destino solo queda vacío cuando no
+hay candidata, el título no permite una subcarpeta segura o la raíz aplicable
+declara opciones contradictorias. El destino se revisa siempre antes de enviar.
 
 ## Instalar y abrir
 
@@ -88,7 +92,7 @@ la confirmación inicial mediante **Guardar** ni cambia el modo sin conexión.
 | Puerto | Debe coincidir con el de la WebUI o con el publicado por el proxy/contenedor; no es el puerto de conexiones entre pares. |
 | Consulta al iniciar | Se aplica en la próxima apertura, solo con configuración completada y fuera del modo sin conexión. |
 | Directorios | Opcionales. Use rutas absolutas tal como las ve el proceso qBittorrent. |
-| Tipo de directorio | Película, Serie, Libro, Otros o Sin determinar. En la propuesta, «Sin determinar» sirve de respaldo cuando no hay un directorio del tipo; su casilla de subcarpeta solo afecta a esa ruta. |
+| Tipo de directorio | Película, Serie, Libro, Otros o Sin determinar. En la propuesta, «Sin determinar» sirve de respaldo cuando no hay un directorio del tipo; su casilla de subcarpeta se aplica a cualquier tipo que use esa ruta como respaldo. |
 
 En qBittorrent debe estar habilitada la WebUI y su dirección debe ser accesible
 para la aplicación. Compruebe sus ajustes y pruebe la dirección en su navegador.
@@ -148,13 +152,15 @@ elija su tipo y pulse **Aceptar**. Las nuevas instalaciones empiezan con una lis
 vacía; las existentes conservan sus rutas guardadas. No es obligatorio dividir
 el almacenamiento por categorías.
 
-**Subcarpeta por directorio.** La tabla de **Configurar carpetas** tiene tres columnas —Ruta, Tipo y
-**Subcarpeta**— y cada fila lleva su propia casilla, guardada para esa ruta y ese
-servidor. Dos rutas del mismo tipo pueden tener estados distintos; las filas
-nuevas empiezan desmarcadas y las existentes conservan su valor. Marcar la
-casilla hace que la propuesta de destino añada una carpeta de título dentro de
-esa raíz, salvo que ya exista un destino guardado para ese título o una carpeta
-con ese nombre. No crea la carpeta ni mueve archivos; solo cambia la ruta que se
+**Subcarpeta por directorio.** La tabla de **Configurar carpetas** tiene tres
+columnas —Ruta, Tipo y **Subcarpeta**— y cada fila lleva su propia casilla,
+guardada para esa ruta y ese servidor. Dos rutas del mismo tipo pueden tener
+estados distintos; las filas nuevas empiezan desmarcadas y las existentes
+conservan su valor. Marcar la casilla hace que la propuesta añada una carpeta
+dentro de esa raíz: el nombre real de una carpeta ya existente con ese título en
+el primer nivel consultado o, si no existe, el título como subcarpeta segura. Un
+destino ya guardado para el mismo título y tipo se reutiliza tal cual y no se
+recalcula. No crea la carpeta ni mueve archivos; solo cambia la ruta que se
 propone enviar a qBittorrent. Desmarcarla deja la raíz tal cual. La casilla
 cambia las propuestas nuevas y no reescribe los destinos ya puestos en las
 filas: revísalos o vuelve a elegirlos.
@@ -169,9 +175,9 @@ Los archivos de las versiones 1 a 4 se leen con la casilla desactivada. Al
 guardar cualquier ajuste se escribe la versión 6,
 con la casilla dentro de cada directorio y sin la lista antigua `subfolders`.
 
-**Estado:** este cambio está pendiente de revisión manual en
-Windows. La lectura y la migración del JSON están cubiertas por pruebas
-automáticas en Linux; no sustituyen una comprobación en Windows.
+**Validación:** la lectura de la casilla y la migración del JSON están cubiertas
+por pruebas automáticas en Linux; no se ha repetido una comprobación manual en
+Windows de este cambio.
 
 Ejemplos orientativos, no valores preinstalados:
 
@@ -210,10 +216,15 @@ consultado, no reconoce carpetas existentes con el mismo título.
 Al añadir una temporada nueva, la aplicación compara el título con todo el
 catálogo del servidor sin distinguir mayúsculas, acentos, guiones, puntos u otros
 separadores, y tampoco penaliza un año final entre paréntesis, como `Miénteme` y
-`Miénteme-(2009)`. Si el tipo ya se ha detectado, prioriza las coincidencias de
-ese mismo tipo y elige la mejor opción solo cuando su ventaja es clara. Si las
-opciones son demasiado similares, deja el título y el destino para revisión
-manual.
+`Miénteme-(2009)`. Si la identidad exacta (infohash) coincide con una sola
+revisión, copia su tipo, título, temporada y calidad y marca `catálogo`. Si no,
+busca por título: con el tipo ya detectado prioriza ese mismo tipo y adopta la
+mejor coincidencia solo si alcanza 0,90 y supera a la siguiente en al menos
+0,04; la marca `título`. Las revisiones con el mismo título y tipo exactos
+cuentan como una sola identidad: las temporadas repetidas no se anulan entre sí.
+Si las opciones son demasiado similares, no adopta un título automáticamente; el
+destino se decide aparte y, si hay empate de rutas, se elige la primera con
+confianza `baja`.
 
 Sin directorios configurados puede consultar torrents y revisar archivos. Los
 destinos del catálogo anterior siguen siendo candidatos; eliminar una raíz no
@@ -222,6 +233,73 @@ URL con la que se definieron: al cambiar de servidor solo se ofrecen y consultan
 los del servidor activo. Las revisiones y destinos guardados con una versión
 anterior quedaban «sin servidor»; al abrir esta versión se eliminan del catálogo
 local (los archivos `.torrent` del disco no se tocan).
+
+## Clasificación por nombre
+
+La aplicación interpreta el nombre sin modificar ni enviar el archivo. Reconoce
+una serie por `S01`, `S01E02` o `Season 1`, con prioridad sobre las demás
+formas. Una película solo se reconoce cuando hay un año entre 1900 y 2099 y una
+calidad explícita (`480p`, `720p`, `1080p` o `2160p`): sin calidad no se
+arriesga esa clasificación. Un año suelto se mantiene tal cual porque puede
+formar parte del título, como en `Blade Runner 2049`. Un año entre paréntesis o
+corchetes se conserva como `(año)`; con varios años, el último puede tratarse
+como año de estreno. Un archivo `.torrent` situado en una carpeta llamada
+`Libros` o `Books` se clasifica como libro. Si no hay señales suficientes, el
+tipo queda «Sin determinar».
+
+## Destino propuesto y confianza
+
+La propuesta automática nunca impone una ruta. El orden es: destino guardado de
+la misma serie y temporada; destino guardado del mismo título y tipo; carpeta ya
+listada cuyo nombre coincide con el título; raíz del tipo concreto; y, por
+último, un directorio «Sin determinar» de respaldo. La carpeta existente solo se
+reconoce si ese nivel se consultó antes: el listado es temporal y no recursivo.
+Un destino previo del mismo título y tipo se reutiliza tal cual, sin recalcular
+su subcarpeta.
+
+Ante varias candidatas equivalentes —varios destinos previos distintos, varias
+carpetas coincidentes con destinos distintos o varias raíces del mismo tipo— se
+elige la primera en el orden configurado o de listado y la confianza es `baja`;
+no se deja el destino vacío por el empate. Una única evidencia de destino es
+`alta`, salvo que el destino previo reutilizado ya estuviera marcado `baja`: en
+ese caso se conserva `baja`. Un único directorio «Sin determinar» de respaldo o
+un único destino previo del tipo sin raíz concreta es `media`. El destino queda
+vacío, también con confianza `baja`, solo cuando no hay ninguna candidata,
+cuando el título no permite una subcarpeta segura y la raíz aplicable la tiene
+activada (separadores de ruta, `..`, caracteres no válidos para la plataforma
+de la raíz o de control, nombre reservado de Windows, punto final o más de 255
+bytes) o cuando la ruta aplicable declara opciones de subcarpeta contradictorias.
+Sin subcarpeta, un título no seguro no impide proponer la raíz. En un empate de
+raíces no se salta a la siguiente si la primera no puede producir una ruta
+segura: el destino queda vacío.
+
+Cada raíz aplica su propia casilla de subcarpeta. Si ninguna raíz concreta tiene
+la subcarpeta activada, los destinos ya guardados del mismo tipo también cuentan
+como raíces adicionales, siempre después de las raíces configuradas. Con la
+casilla activada se añade el nombre real de la carpeta encontrada o, si no la
+hay, el título como subcarpeta segura; la aplicación no crea la carpeta ni mueve
+archivos. La política de la raíz se aplica también cuando se elige una raíz
+configurada en el desplegable o en el explorador; cualquier otra ruta escrita a
+mano se guarda tal cual. Películas, series y libros usan el título como carpeta
+cuando la raíz lo indica; no se usa el autor ni se crean subcarpetas de
+temporada.
+
+La columna **Confianza** de **Archivos locales** califica el destino y, cuando
+este es inequívoco, la procedencia del título:
+`alta` = una sola evidencia de destino; `media` = único respaldo «Sin
+determinar» o único destino previo del tipo sin raíz concreta; `baja` = empate
+resuelto por orden, ausencia de destino, título no apto para subcarpeta o
+destino previo heredado `baja`;
+`catálogo` = la identidad exacta copió tipo, título, temporada y calidad de otra
+revisión; `título` = se adoptó una coincidencia clara por título; `manual` = el
+usuario eligió el destino o corrigió la clasificación con un destino automático
+inequívoco; si la ruta sigue siendo dudosa, conserva `baja` o `media`. `catálogo` y `título` solo
+se muestran si el destino también es `alta`; si el destino es dudoso, la columna
+muestra `baja` o `media`. La detección de un libro por `Libros`/`Books` no
+produce por sí misma el valor `media`: la columna sigue la regla anterior. Una
+confianza alta no garantiza que la carpeta exista ni que qBittorrent pueda
+escribir en ella, y ninguna confianza aprueba el envío: revise siempre el
+destino.
 
 ## Examinar carpetas del servidor
 
@@ -240,11 +318,12 @@ vacía: la API no informa de permisos, así que no se distingue de una carpeta
 realmente vacía, y el diálogo lo avisa. En Windows, para una unidad distinta de
 `C:` escriba su raíz (por ejemplo `D:\`) en el campo y pulse «Ir».
 
-Si en la revisión local se elige expresamente una raíz configurada, desde el
-desplegable o desde el explorador, se aplica la opción de subcarpeta de esa ruta
-y, si en el primer nivel consultado ya existe una carpeta con el título, se usa
-su nombre real. Escribir una ruta a mano no aplica esa opción: se guarda tal
-como se escribió, y el usuario puede corregirla cuando quiera.
+Si en la revisión local se elige una raíz configurada, desde el desplegable, el
+explorador o escribiendo exactamente su ruta, se aplica la política de esa raíz
+(incluida su subcarpeta) y, si en el primer nivel consultado ya existe una
+carpeta con el título, se usa su nombre real. Cualquier otra ruta escrita a mano
+se guarda tal cual. Si la política de la raíz no puede producir una subcarpeta
+segura, se rechaza y se pide elegir el destino manualmente.
 
 ## Ordenar las tablas
 
@@ -349,13 +428,12 @@ versión a mano. No comparta su catálogo sin revisar rutas y metadatos personal
   aplicación no mueve los datos ya descargados; desmarque la casilla si no la
   necesita y elija el destino antes de enviar.
 
-En esta fase los lotes aún usan progreso modal y un aviso agregado al terminar.
-El progreso no modal y el almacén seguro opcional de credenciales son fases
-posteriores, no funciones ya entregadas. El aislamiento de destinos por
-servidor, la importación de la carpeta del servidor y el envío de torrents con
-aprobación por lote están publicados. La subcarpeta por tipo se publicó en
-`b8d003c` con una comprobación parcial («parece correcto»), sin batería
-detallada. La sustitución por una casilla en cada directorio, con JSON versión
-6 y migración desde la versión 5, está pendiente de revisión manual en Windows.
+En esta fase los lotes usan progreso modal y un aviso agregado al terminar. El
+progreso no modal y el almacén seguro opcional de credenciales son fases
+posteriores. El aislamiento de destinos por servidor, la importación de la
+carpeta del servidor, el envío con aprobación por lote y la casilla de
+subcarpeta por directorio (JSON versión 6 y migración desde la versión 5) están
+implementados y cubiertos por pruebas automáticas; no se ha repetido una
+comprobación manual completa en Windows.
 
 [Volver al README](../README.md)
