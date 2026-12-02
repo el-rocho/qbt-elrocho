@@ -130,6 +130,31 @@ class LocalReviewTests(unittest.TestCase):
         combo.activated.emit(index)
         self.assertEqual(window.local_group._records[0].destination, "/series/b")
 
+    def test_editing_title_refreshes_subfolder_from_selected_root(self):
+        source = self.root / "Demo.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", True),
+        ))
+        window.import_files([str(source)])
+
+        destination = window.local_table.cellWidget(0, 5)
+        assert isinstance(destination, QComboBox)
+        destination_editor = destination.lineEdit()
+        assert destination_editor is not None
+        destination.setEditText("/series/a")
+        destination_editor.editingFinished.emit()
+        self.assertEqual(window.local_group._records[0].destination, "/series/a/Demo")
+
+        title_item = window.local_table.item(0, 2)
+        assert title_item is not None
+        title_item.setText("Título corregido")
+        self.assertEqual(
+            window.local_group._records[0].destination,
+            "/series/a/Título corregido",
+        )
+
     def test_selecting_root_reuses_existing_folder_spelling(self):
         source = self.root / "Demo.Serie.S01E01.torrent"
         make_torrent(source)

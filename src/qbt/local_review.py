@@ -181,21 +181,25 @@ class LocalReviewPanel(QGroupBox):
         if chosen:
             self._choose_destination(record.source, chosen)
 
-    def _choose_destination(self, source: str, chosen: str) -> None:
-        """Aplica la opción de la raíz configurada solo al elegirla expresamente."""
-        record = next(record for record in self._records if record.source == source)
+    def _selected_root_destination(self, record: LocalRecord, chosen: str) -> str | None:
+        """Aplica la política de subcarpeta si ``chosen`` es una raíz configurada.
+
+        El desplegable es editable: elegir una ruta de su lista y confirmar el
+        texto emiten señales distintas. Ambas rutas deben conservar la misma
+        política de la raíz, para que una corrección posterior del título pueda
+        reconocer el destino automático y actualizar su subcarpeta.
+        """
         root = next((directory for directory in self._directories()
                      if directory.path == chosen and directory.server == self._server()), None)
-        if root is not None:
-            destination = propose_destination(
-                root.kind, record.title, [root], (), self._dir_cache(),
-                record.season, self._server(),
-            )
-            if not destination:
-                self._reject("No se puede proponer una subcarpeta segura; elija el destino manualmente.")
-                self._render()
-                return
-            chosen = destination
+        if root is None:
+            return chosen
+        return propose_destination(
+            root.kind, record.title, [root], (), self._dir_cache(), record.season,
+            self._server(),
+        )
+
+    def _choose_destination(self, source: str, chosen: str) -> None:
+        """Guarda una ruta elegida en el navegador o el desplegable."""
         self._change(source, destination=chosen)
 
     def import_files(self, files: list[str]) -> None:
@@ -358,7 +362,12 @@ class LocalReviewPanel(QGroupBox):
             return
         record = next(record for record in self._records if record.source == source)
         if "destination" in changes:
-            destination = changes["destination"]
+            destination = self._selected_root_destination(record, changes["destination"])
+            if not destination:
+                self._reject("No se puede proponer una subcarpeta segura; elija el destino manualmente.")
+                self._render()
+                return
+            changes["destination"] = destination
             if not _valid_destination(destination):
                 self._reject("Destino no válido: indique una ruta absoluta sin caracteres de control.")
                 self._render()
