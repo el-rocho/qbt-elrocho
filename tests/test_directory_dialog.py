@@ -18,8 +18,11 @@ def make_dialog(directories, **kwargs):
 
 def row_check(dialog, row):
     widget = dialog.table.cellWidget(row, 2)
-    assert isinstance(widget, QCheckBox), f"la fila {row} no tiene casilla"
-    return widget
+    if isinstance(widget, QCheckBox):
+        return widget
+    check = widget.findChild(QCheckBox) if widget is not None else None
+    assert isinstance(check, QCheckBox), f"la fila {row} no tiene casilla"
+    return check
 
 
 class DirectoryDialogTests(unittest.TestCase):
@@ -27,10 +30,33 @@ class DirectoryDialogTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_hint_explains_fallback_policy_applies_to_all_types(self):
+    def test_hint_contains_the_configured_directory_instructions(self):
         from PySide6.QtWidgets import QLabel
+
         dialog = make_dialog([])
-        self.assertTrue(any("todos los tipos" in label.text() for label in dialog.findChildren(QLabel)))
+        expected = (
+            '- El botón "Añadir" y ejecutar doble clic sobre una ruta abre el navegador.\n'
+            '- Utilizar rutas absolutas: "/mnt/descargas/series" o "C:\\Users\\Javier\\Downloads"\n'
+            '- Definir para cada ruta el tipo de archivo que almacenará.\n'
+            '- Definir para cada ruta la opción "Subcarpeta" para organizar archivos relacionados (Series).'
+        )
+
+        self.assertIn(expected, [label.text() for label in dialog.findChildren(QLabel)])
+
+    def test_subfolder_checkbox_is_centered_in_its_cell(self):
+        dialog = make_dialog([DirectoryConfig("/mnt/series", "Serie", SERVER, True)], server=SERVER)
+        dialog.show()
+        self.app.processEvents()
+
+        cell = dialog.table.cellWidget(0, 2)
+        self.assertIsNotNone(cell)
+        self.assertNotIsInstance(cell, QCheckBox)
+        check = row_check(dialog, 0)
+        self.assertAlmostEqual(
+            check.geometry().center().x(),
+            cell.rect().center().x(),
+            delta=1,
+        )
 
     def test_rows_show_path_kind_and_subfolder_checkbox(self):
         dialog = make_dialog(

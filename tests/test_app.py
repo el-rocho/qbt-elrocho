@@ -389,6 +389,18 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(self.window.local_group.styleSheet(), "")
         self.assertEqual(self.window.local_table.font().pointSizeF(), self.window.font().pointSizeF())
 
+    def test_all_tables_enable_sorting_from_their_headers(self):
+        tables = (
+            self.window.local_table,
+            self.window.torrents_table,
+            next(iter(self.window.directory_tables.values())),
+        )
+
+        for table in tables:
+            with self.subTest(table=table):
+                self.assertTrue(table.isSortingEnabled())
+                self.assertTrue(table.horizontalHeader().sectionsClickable())
+
     def test_all_tables_allow_manual_column_widths(self):
         for tab, table in ((0, self.window.local_table),
                            (0, self.window.torrents_table),

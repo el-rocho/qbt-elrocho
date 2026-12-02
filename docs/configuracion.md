@@ -238,6 +238,18 @@ y, si en el primer nivel consultado ya existe una carpeta con el título, se usa
 su nombre real. Escribir una ruta a mano no aplica esa opción: se guarda tal
 como se escribió, y el usuario puede corregirla cuando quiera.
 
+## Ordenar las tablas
+
+En **Archivos locales**, **Archivos .torrent** y **Archivos descargados**, pulse
+la cabecera de la columna principal por la que quiera ordenar. Una segunda
+pulsación sobre la misma cabecera invierte el orden. Hasta que elija una columna,
+la aplicación conserva el orden en que recibió o cargó los datos.
+
+La ordenación solo cambia la vista: no altera los archivos `.torrent`, el
+catálogo local, los destinos ni los datos guardados en qBittorrent. Puede seguir
+editando una fila de **Archivos locales** o quitarla tras ordenarla; la acción se
+aplica al archivo seleccionado.
+
 ## Enviar torrents
 
 Marque «Incluir» en las filas que quiera enviar, revise el destino de cada una y

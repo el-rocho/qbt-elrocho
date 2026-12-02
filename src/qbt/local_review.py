@@ -76,6 +76,8 @@ class LocalReviewPanel(QGroupBox):
         self.table.itemChanged.connect(self._item_changed)
         self.table.cellDoubleClicked.connect(self._on_row_double_clicked)
         self.table.setStyleSheet(TABLE_SELECTION_QSS)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         layout.addWidget(self.table)
         if catalog_path is None:
             catalog_path = (Path(settings.fileName()).with_suffix(".sqlite3")
@@ -310,6 +312,8 @@ class LocalReviewPanel(QGroupBox):
 
     def _render(self) -> None:
         self._rendering = True
+        sorting_enabled = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
         self.table.blockSignals(True)
         try:
             records = self._visible_records()
@@ -323,6 +327,7 @@ class LocalReviewPanel(QGroupBox):
                     # el item: lo dibuja el propio desplegable. Evita el texto
                     # fantasma por superposición.
                     item = QTableWidgetItem("" if column in (1, 5) else value)
+                    item.setData(Qt.ItemDataRole.UserRole, record.source)
                     if column not in (2, 3):
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     if column == 6:
@@ -355,6 +360,7 @@ class LocalReviewPanel(QGroupBox):
             self.table.resizeRowsToContents()
         finally:
             self.table.blockSignals(False)
+            self.table.setSortingEnabled(sorting_enabled)
             self._rendering = False
 
     def _change(self, source: str, **changes) -> None:
@@ -401,7 +407,10 @@ class LocalReviewPanel(QGroupBox):
     def _item_changed(self, item: QTableWidgetItem) -> None:
         if self._rendering:
             return
-        record = self._visible_records()[item.row()]
+        source = item.data(Qt.ItemDataRole.UserRole)
+        record = next((record for record in self._records if record.source == source), None)
+        if record is None:
+            return
         column, text = item.column(), item.text().strip()
         changes = {}
         if column == 2:
@@ -435,9 +444,11 @@ class LocalReviewPanel(QGroupBox):
 
     def _selected_sources(self) -> list[str]:
         rows = sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True)
-        records = self._visible_records()
         return [
-            records[row].source for row in rows if 0 <= row < len(records)
+            item.data(Qt.ItemDataRole.UserRole)
+            for row in rows
+            if (item := self.table.item(row, 0)) is not None
+            and isinstance(item.data(Qt.ItemDataRole.UserRole), str)
         ]
 
     def remove_selected(self) -> None:

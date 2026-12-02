@@ -69,12 +69,10 @@ class DirectoryConfigDialog(QDialog):
         layout.addWidget(context)
 
         hint = QLabel(
-            "Rutas absolutas tal como las ve qBittorrent (p. ej. C:\\Descargas o /home/usuario/Descargas). "
-            "Doble clic sobre una ruta o «Añadir» abre el navegador de carpetas; "
-            "solo se consulta el nivel inmediato. La casilla «Subcarpeta» se aplica "
-            "a esa ruta concreta; las filas nuevas empiezan desmarcadas. "
-            "En una ruta «Sin determinar», la casilla se aplica a todos los tipos "
-            "que la usen como respaldo. Revise las casillas al actualizar."
+            '- El botón "Añadir" y ejecutar doble clic sobre una ruta abre el navegador.\n'
+            '- Utilizar rutas absolutas: "/mnt/descargas/series" o "C:\\Users\\Javier\\Downloads"\n'
+            '- Definir para cada ruta el tipo de archivo que almacenará.\n'
+            '- Definir para cada ruta la opción "Subcarpeta" para organizar archivos relacionados (Series).'
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -142,7 +140,11 @@ class DirectoryConfigDialog(QDialog):
             "Añadir una subcarpeta con el nombre del título al enviar a esta ruta"
         )
         check.setAccessibleName(f"Subcarpeta para {path or 'la nueva ruta'}")
-        self.table.setCellWidget(row, SUBFOLDER_COLUMN, check)
+        check_container = QWidget()
+        check_layout = QHBoxLayout(check_container)
+        check_layout.setContentsMargins(0, 0, 0, 0)
+        check_layout.addWidget(check, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.table.setCellWidget(row, SUBFOLDER_COLUMN, check_container)
 
     def _on_cell_double_clicked(self, row: int, column: int) -> None:
         if column != 0 or self._browser_opener is None:
@@ -178,7 +180,12 @@ class DirectoryConfigDialog(QDialog):
         for row in range(self.table.rowCount()):
             path_item = self.table.item(row, 0)
             combo = self.table.cellWidget(row, 1)
-            check = self.table.cellWidget(row, SUBFOLDER_COLUMN)
+            check_widget = self.table.cellWidget(row, SUBFOLDER_COLUMN)
+            check = (
+                check_widget
+                if isinstance(check_widget, QCheckBox)
+                else check_widget.findChild(QCheckBox) if check_widget is not None else None
+            )
             path = path_item.text() if path_item is not None else ""
             kind = combo.currentText() if isinstance(combo, QComboBox) else DIRECTORY_KINDS[0]
             subfolder = check.isChecked() if isinstance(check, QCheckBox) else False

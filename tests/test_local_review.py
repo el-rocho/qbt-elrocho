@@ -73,6 +73,25 @@ class LocalReviewTests(unittest.TestCase):
         self.assertTrue(first.exists())
         self.assertTrue(duplicate.exists())
 
+    def test_editing_a_sorted_row_updates_its_own_record(self):
+        zeta = self.root / "zeta.torrent"
+        alfa = self.root / "alfa.torrent"
+        make_torrent(zeta, "Zeta")
+        make_torrent(alfa, "Alfa", byte=b"b")
+        window = self.window()
+        window.import_files([str(zeta), str(alfa)])
+        table = window.local_table
+        table.sortItems(0, Qt.AscendingOrder)
+        QApplication.processEvents()
+
+        sorted_source = table.item(0, 0).toolTip()
+        table.item(0, 2).setText("Título ordenado")
+
+        records = {record.source: record for record in window.local_group._records}
+        self.assertEqual(records[sorted_source].title, "Título ordenado")
+        other_source = str(zeta) if sorted_source == str(alfa) else str(alfa)
+        self.assertNotEqual(records[other_source].title, "Título ordenado")
+
     def test_version5_preferences_reach_dialog_per_directory(self):
         import json
         from qbt.directory_dialog import DirectoryConfigDialog

@@ -168,14 +168,19 @@ automáticos. No hay almacén de credenciales: tras reabrir, vuelva a iniciar se
 si el servidor la exige. HTTP no cifra las credenciales; use HTTPS fuera de un
 entorno de confianza. Se rechazan redirecciones: indique directamente la URL final.
 
-### Ancho de columnas
+### Ancho y ordenación de columnas
 
 Las tres tablas permiten ajustar todas sus columnas arrastrando los separadores
-de la cabecera. Los anchos elegidos se conservan al consultar de nuevo y al
-cambiar el tamaño de la ventana, y también se guardan al cerrar la aplicación
-para restaurarlos la próxima vez que se abra. Si el fichero de preferencias
-estuviera corrupto se usan los anchos de fábrica, y si no se puede escribir al
-cerrar se avisa con un diálogo sin impedir la salida.
+de la cabecera. Para ordenar los datos, pulse la cabecera de la columna
+principal que quiera usar; una segunda pulsación invierte el sentido. El orden
+inicial se conserva hasta que se elige una columna. La ordenación es solo visual:
+no modifica el catálogo local ni los datos de qBittorrent.
+
+Los anchos elegidos se conservan al consultar de nuevo y al cambiar el tamaño de
+la ventana, y también se guardan al cerrar la aplicación para restaurarlos la
+próxima vez que se abra. Si el fichero de preferencias estuviera corrupto se usan
+los anchos de fábrica, y si no se puede escribir al cerrar se avisa con un diálogo
+sin impedir la salida.
 
 En las preferencias INI solo se persisten los anchos, por tabla. En Linux el
 fichero es `~/.config/el-rocho/qbt-elrocho.ini`; en Windows, la ubicación INI de

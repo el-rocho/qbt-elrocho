@@ -358,6 +358,8 @@ class MainWindow(QMainWindow):
         self.local_table = local_group.table
         self.local_table.horizontalHeader().setStretchLastSection(False)
         self.local_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.local_table.setSortingEnabled(True)
+        self.local_table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         for column, width in enumerate(DEFAULT_COLUMN_WIDTHS["local"]):
             self.local_table.setColumnWidth(column, width)
         root.addWidget(local_group)
@@ -438,6 +440,8 @@ class MainWindow(QMainWindow):
         self.torrents_table.setHorizontalHeaderLabels(["Nombre", "Estado", "Progreso", "Destino"])
         self.torrents_table.horizontalHeader().setStretchLastSection(False)
         self.torrents_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.torrents_table.setSortingEnabled(True)
+        self.torrents_table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         for column, width in enumerate(DEFAULT_COLUMN_WIDTHS["torrents"]):
             self.torrents_table.setColumnWidth(column, width)
         self.torrents_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -561,6 +565,8 @@ class MainWindow(QMainWindow):
         table.setHorizontalHeaderLabels(["Nombre", "Tipo", "Tamaño"])
         table.horizontalHeader().setStretchLastSection(False)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        table.setSortingEnabled(True)
+        table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         for column, width in enumerate(DEFAULT_COLUMN_WIDTHS["directory"]):
             table.setColumnWidth(column, width)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -1298,6 +1304,8 @@ class MainWindow(QMainWindow):
 
     def _fill_torrents(self, torrents: list[dict]) -> None:
         self.local_group.set_remote_torrents(torrents)
+        sorting_enabled = self.torrents_table.isSortingEnabled()
+        self.torrents_table.setSortingEnabled(False)
         self.torrents_table.setRowCount(0)
         for torrent in torrents:
             row = self.torrents_table.rowCount()
@@ -1311,11 +1319,14 @@ class MainWindow(QMainWindow):
             ]
             for column, value in enumerate(values):
                 self.torrents_table.setItem(row, column, QTableWidgetItem(str(value)))
+        self.torrents_table.setSortingEnabled(sorting_enabled)
 
     def _fill_directory(self, path: str, entries: list[dict]) -> None:
         table = self.directory_tables.get(path)
         if table is None:
             return
+        sorting_enabled = table.isSortingEnabled()
+        table.setSortingEnabled(False)
         table.setRowCount(0)
         for entry in entries:
             row = table.rowCount()
@@ -1328,6 +1339,7 @@ class MainWindow(QMainWindow):
             ]
             for column, value in enumerate(values):
                 table.setItem(row, column, QTableWidgetItem(str(value)))
+        table.setSortingEnabled(sorting_enabled)
 
     def closeEvent(self, event) -> None:
         # Ceder foco consolida la celda/combobox activa antes del cierre del catálogo.
