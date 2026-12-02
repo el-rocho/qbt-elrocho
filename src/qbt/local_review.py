@@ -235,15 +235,21 @@ class LocalReviewPanel(QGroupBox):
         texto emiten señales distintas. Ambas rutas deben conservar la misma
         política de la raíz, para que una corrección posterior del título pueda
         reconocer el destino automático y actualizar su subcarpeta.
+
+        Devuelve ``None`` solo cuando ``chosen`` es una raíz y su política de
+        subcarpeta no puede proponer una ruta segura; en el resto de casos
+        devuelve la ruta elegida tal cual (una ruta vacía se conserva como
+        «elegir destino»).
         """
         root = next((directory for directory in self._directories()
                      if directory.path == chosen and directory.server == self._server()), None)
         if root is None:
             return chosen
-        return propose_destination(
+        proposed = propose_destination(
             root.kind, record.title, [root], (), self._dir_cache(), record.season,
             self._server(),
         )
+        return proposed or None
 
     def _choose_destination(self, source: str, chosen: str) -> None:
         """Guarda una ruta elegida en el navegador o el desplegable."""
@@ -409,21 +415,22 @@ class LocalReviewPanel(QGroupBox):
             return
         record = next(record for record in self._records if record.source == source)
         if "destination" in changes:
-            destination = self._selected_root_destination(record, changes["destination"])
-            if not destination:
+            raw = changes["destination"]
+            if raw == record.destination:
+                # Al abrir el popup el lineEdit pierde el foco y emite
+                # editingFinished con el mismo texto (también vacío); reconstruir
+                # aquí el desplegable lo cerraría sin que hubiera cambio real.
+                return
+            if not _valid_destination(raw):
+                self._reject("Destino no válido: indique una ruta absoluta sin caracteres de control.")
+                self._render()
+                return
+            destination = self._selected_root_destination(record, raw)
+            if destination is None:
                 self._reject("No se puede proponer una subcarpeta segura; elija el destino manualmente.")
                 self._render()
                 return
             changes["destination"] = destination
-            if not _valid_destination(destination):
-                self._reject("Destino no válido: indique una ruta absoluta sin caracteres de control.")
-                self._render()
-                return
-            if destination == record.destination:
-                # Al abrir el popup el lineEdit pierde el foco y emite
-                # editingFinished con el mismo texto; reconstruir aquí el
-                # desplegable lo cerraría sin que hubiera cambio real.
-                return
         if "kind" in changes or "season" in changes or "title" in changes:
             changes["confidence"] = "manual"
             prior = [record for record in self._records if record.source != source]

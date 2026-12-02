@@ -126,6 +126,20 @@ class LocalReviewTests(unittest.TestCase):
         self.assertIn(DirectoryConfig("/series/a", "Serie", "http://servidor-a", True), configured)
         self.assertIn(DirectoryConfig("/series/b", "Serie", "http://servidor-a", False), configured)
 
+    def test_destination_popup_stays_open_when_combo_loses_editor_focus(self):
+        source = self.root / "Demo.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.import_files([str(source)])
+        combo = window.local_table.cellWidget(0, 5)
+        self.assertIsInstance(combo, QComboBox)
+        assert isinstance(combo, QComboBox)
+
+        combo.showPopup()
+        QApplication.processEvents()
+
+        self.assertTrue(combo.view().isVisible())
+
     def test_selecting_configured_root_applies_its_individual_policy(self):
         source = self.root / "Demo.S01E01.torrent"
         make_torrent(source)
@@ -376,6 +390,35 @@ class LocalReviewTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertIs(window.local_table.cellWidget(0, 5), combo)
         self.assertTrue(combo.view().isVisible())
+
+    def test_opening_popup_with_empty_destination_does_not_close_it(self):
+        source = self.root / "Demo.S01E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series/a", "Serie", "", True),
+            DirectoryConfig("/series/b", "Serie", "", False),
+        ))
+        window.import_files([str(source)])
+        window.show()
+        window.activateWindow()
+        QApplication.processEvents()
+        combo = window.local_table.cellWidget(0, 5)
+        self.assertIsInstance(combo, QComboBox)
+        assert isinstance(combo, QComboBox)
+        # Varias raíces dejan el destino vacío (elección pendiente).
+        self.assertEqual(combo.currentText(), "")
+        combo.showPopup()
+        QApplication.processEvents()
+        # editingFinished con el texto vacío sin cambios tampoco debe
+        # reconstruir el desplegable ni cerrar el popup.
+        editor = combo.lineEdit()
+        assert editor is not None
+        editor.editingFinished.emit()
+        QApplication.processEvents()
+        self.assertIs(window.local_table.cellWidget(0, 5), combo)
+        self.assertTrue(combo.view().isVisible())
+        self.assertEqual(window.local_group._records[0].destination, "")
 
     def test_missing_or_changed_sources_are_excluded_on_reopen_and_can_be_reimported(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
