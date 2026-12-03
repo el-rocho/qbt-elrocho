@@ -607,10 +607,11 @@ class MainWindowTests(unittest.TestCase):
     def test_recursive_index_is_an_explicit_read_only_action(self):
         self.assertNotEqual(self.window.directory_index_button.text(),
                             self.window.directory_button.text())
-        self.assertIn("1000", self.window.directory_index_button.toolTip())
+        self.assertIn("20 000", self.window.directory_index_button.toolTip())
+        self.assertIn("rutas configuradas, con profundidad", self.window.directory_index_button.toolTip())
         self.assertIn("profundidad 3",
                       self.window.directory_index_button.toolTip().lower())
-        self.assertIn("30 s", self.window.directory_index_button.toolTip())
+        self.assertNotIn("30 s", self.window.directory_index_button.toolTip())
         self.assertIn("no interrumpe",
                       self.window.index_cancel_button.toolTip().lower())
         self._set_index_root("/library")
@@ -637,10 +638,12 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.window.busy))
         index = self.window._recursive_index
         self.assertIsNotNone(index)
+        assert index is not None
         self.assertTrue(index.complete)
         label = self.window.directory_index_label.text()
         self.assertIn("completo", label.lower())
         self.assertIn("3 carpeta(s)", label)
+        self.assertIn(f"Duración de la última pasada: {index.elapsed_seconds:.1f} s", label)
         # Mensaje resumido: una sola línea y sin notas largas de la etapa previa.
         self.assertNotIn("\n", label)
         self.assertNotIn("Las propuestas", label)

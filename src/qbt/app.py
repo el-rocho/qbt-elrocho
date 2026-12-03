@@ -633,9 +633,9 @@ class MainWindow(QMainWindow):
         )
         self.directory_index_button.setToolTip(
             "Lee en segundo plano las carpetas y archivos del servidor desde las "
-            f"rutas configuradas, hasta {self._index_limits.max_directories} "
-            f"carpetas, profundidad {self._index_limits.max_depth} y "
-            f"{self._index_limits.max_seconds:g} s. "
+            f"rutas configuradas, con profundidad {self._index_limits.max_depth} "
+            f"y hasta {format(self._index_limits.max_entries, ',').replace(',', ' ')} entradas. "
+            "Sin límite global de carpetas ni de tiempo. "
             "No crea, mueve ni borra nada. La cancelación se aplica entre "
             "peticiones y no interrumpe la petición HTTP ya iniciada."
         )
@@ -912,6 +912,7 @@ class MainWindow(QMainWindow):
         )
         if not index.complete:
             text += " " + "; ".join(index.incomplete_reasons) + "."
+        text += f" Duración de la última pasada: {index.elapsed_seconds:.1f} s."
         return text
 
     def _show_issue_dialog(self, title: str, summary: str, details: str) -> None:
@@ -1232,8 +1233,8 @@ class MainWindow(QMainWindow):
         self._set_busy(True)
         self._set_index_label(
             f"Creando índice recursivo de {len(roots)} ruta(s)… "
-            f"Máximo {limits.max_directories} carpetas, profundidad "
-            f"{limits.max_depth} y {limits.max_seconds:g} s. "
+            f"Profundidad {limits.max_depth}, máximo {format(limits.max_entries, ',').replace(',', ' ')} "
+            "entradas. "
             "La cancelación se aplica entre peticiones: no interrumpe la "
             "petición en curso."
         )

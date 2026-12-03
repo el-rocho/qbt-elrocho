@@ -130,15 +130,20 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   recursiva**: solo se lista el nivel inmediato de cada ruta y su resultado
   alimenta la propuesta de primer nivel. El botón «Consultar/Actualizar
   (recursiva tres niveles)» recorre en segundo plano las rutas configuradas con
-  un máximo de **1000 carpetas** —raíces incluidas— y **profundidad 3** (tres
-  niveles de subcarpetas bajo cada raíz), además de 20 000 entradas y un
-  presupuesto de 30 segundos, comprobado entre peticiones; estos dos últimos
-  límites no cambian. Solo realiza lecturas y puede cancelarse con «Cancelar
+  **profundidad 3** (tres niveles de subcarpetas bajo cada raíz) y un máximo
+  de **20 000 entradas**. Por ahora no tiene límite global de carpetas ni de
+  tiempo; muestra la duración de la última pasada para poder evaluarla.
+  Solo realiza lecturas y puede cancelarse con «Cancelar
   consulta»; una petición HTTP en curso no se interrumpe. El estado indica si el
   recorrido terminó o quedó parcial y sus motivos; si alguna carpeta no se pudo
   leer, se abre además un modal con la ruta y el error real. Alcanzar un límite
   o cancelar no se trata como error y no abre ese modal. Una carpeta sin permiso
   puede parecer vacía, por lo que terminar no garantiza un inventario completo.
+  En el resumen, «carpetas» son los directorios cuyos listados contiene el
+  índice; «subcarpetas» y «archivos» son las entradas encontradas en esos
+  listados. Una subcarpeta detectada no tiene por qué haberse recorrido. Si el
+  resultado es parcial, puede conservar listados anteriores en memoria; los
+  contadores no son necesariamente todos de la última pasada.
   El índice es temporal y se descarta al cambiar de URL o de carpetas. Las
   pestañas de carpeta pueden recolocarse arrastrándolas con el ratón.
 - **Mensajes por pestaña:** cada consulta escribe su estado (ocupado, éxito,
@@ -402,10 +407,10 @@ comparte con el navegador.
   API oficial (`src/webui/api/appcontroller.cpp`); no se inventan campos ni
   recursividad.
 - **Índice recursivo:** recorre la API nivel a nivel, con **profundidad 3**
-  (tres niveles de subcarpetas bajo cada raíz) y un máximo de **1000 carpetas**
-  leídas, raíces incluidas. Se mantienen el resto de topes del recorrido:
-  **20 000 entradas** y **30 s** comprobados entre peticiones. No se interrumpe
-  una petición HTTP ya iniciada.
+  (tres niveles de subcarpetas bajo cada raíz) y un máximo de **20 000 entradas**
+  en cada pasada. Por ahora no hay límite global de carpetas ni de duración;
+  se muestra el tiempo empleado. Permanecen los límites por respuesta de
+  2 000 entradas y 2 MB. No se interrumpe una petición HTTP ya iniciada.
 - **Examinar carpetas:** el navegador recorre un nivel por consulta con
   `mode=dirs` (solo carpetas) y depende de los permisos del proceso que ejecuta
   qBittorrent, no de la sesión de la WebUI. Una carpeta que ese proceso no

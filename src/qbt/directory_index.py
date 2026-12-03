@@ -7,14 +7,16 @@ de ``app/getDirectoryContent``; no se crea, mueve ni borra nada en el servidor.
 
 Garantías de seguridad:
 
-* Límites duros de profundidad, carpetas leídas, entradas retenidas y tiempo.
+* Límite de profundidad y de entradas retenidas; opcionalmente se pueden fijar
+  límites de carpetas leídas y de tiempo.
   Al alcanzarlos el índice se marca ``complete=False`` con el motivo, para no
   presentar un catálogo truncado como completo.
 * Cada raíz se lee siempre del servidor: nunca se reutiliza un caché previo que
   podría estar obsoleto y hacer pasar por completo un índice viejo.
-* Un resultado parcial no borra la evidencia anterior: ``merge_indexes`` y
-  ``merge_cached_entries`` conservan las rutas no releídas, siempre con
-  ``complete=False`` y un motivo visible.
+* ``merge_indexes`` y ``merge_cached_entries`` conservan las rutas no releídas
+  cuando el resultado es parcial, siempre con ``complete=False`` y un motivo
+  visible. Si se trunca un listado al llegar al límite de entradas, esa ruta
+  cuenta como releída y puede sustituir un listado anterior más completo.
 * Cancelación y presupuesto de tiempo cooperativos: se comprueban entre
   consultas; una petición HTTP ya iniciada no se interrumpe ni se destruye.
   El resultado parcial se devuelve marcado.
@@ -47,23 +49,25 @@ class IndexLimits:
     """Topes de una pasada recursiva; valores deliberadamente conservadores."""
 
     max_depth: int = 3
-    max_directories: int = 1000
+    max_directories: int | None = None
     max_entries: int = 20_000
     # Presupuesto de tiempo comprobado *entre* consultas. Una petición HTTP ya
     # iniciada no se interrumpe; el recorrido termina al volver de ella.
-    max_seconds: float = 30.0
+    max_seconds: float | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
             ("max_depth", self.max_depth),
-            ("max_directories", self.max_directories),
             ("max_entries", self.max_entries),
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} debe ser un entero no negativo")
-        if self.max_directories < 1:
-            raise ValueError("max_directories debe ser al menos 1")
-        if (
+        if self.max_directories is not None and (
+            isinstance(self.max_directories, bool)
+            or not isinstance(self.max_directories, int) or self.max_directories < 1
+        ):
+            raise ValueError("max_directories debe ser None o un entero positivo")
+        if self.max_seconds is not None and (
             isinstance(self.max_seconds, bool)
             or not isinstance(self.max_seconds, (int, float))
             or self.max_seconds <= 0
@@ -177,6 +181,8 @@ class DirectoryIndex:
     # conservan para que la interfaz pueda mostrar el detalle accionable sin
     # perder la ruta concreta que falló.
     failures: tuple[tuple[str, str], ...] = ()
+    # Tiempo de la pasada más reciente, no de los listados conservados.
+    elapsed_seconds: float = 0.0
 
     def valid_for(self, server: str, roots) -> bool:
         """El índice corresponde al servidor y a las raíces actuales."""
@@ -238,14 +244,14 @@ def build_directory_index(
             was_cancelled = True
             reasons.append("cancelado por el usuario")
             break
-        if clock() - started >= limits.max_seconds:
+        if limits.max_seconds is not None and clock() - started >= limits.max_seconds:
             time_truncated = True
             break
         path, depth = queue.popleft()
         key = _path_key(path)
         if key in visited:
             continue
-        if directories_read >= limits.max_directories:
+        if limits.max_directories is not None and directories_read >= limits.max_directories:
             reasons.append(f"límite de {limits.max_directories} carpetas")
             break
         visited.add(key)
@@ -304,7 +310,7 @@ def build_directory_index(
 
     if depth_truncated:
         reasons.append(f"límite de profundidad ({limits.max_depth})")
-    if time_truncated:
+    if time_truncated and limits.max_seconds is not None:
         reasons.append(f"límite de tiempo ({limits.max_seconds:g} s)")
     if failed_paths:
         reasons.append(f"{len(failed_paths)} carpeta(s) no se pudieron leer")
@@ -329,11 +335,12 @@ def build_directory_index(
         invalid_entries=invalid_entries,
         limits=limits,
         failures=tuple(failures),
+        elapsed_seconds=max(0.0, clock() - started),
     )
 
 
 def merge_indexes(previous: DirectoryIndex, latest: DirectoryIndex) -> DirectoryIndex:
-    """Combina un índice nuevo parcial con el anterior sin perder evidencia.
+    """Combina un índice nuevo parcial con las rutas anteriores no releídas.
 
     Las rutas que ``latest`` sí releyó mandan, porque son más recientes. Las que
     solo estaban en ``previous`` (no visitadas por el límite, el tiempo o un
@@ -384,6 +391,7 @@ def merge_indexes(previous: DirectoryIndex, latest: DirectoryIndex) -> Directory
         invalid_entries=latest.invalid_entries,
         limits=latest.limits,
         failures=tuple(failures.items()),
+        elapsed_seconds=latest.elapsed_seconds,
     )
 
 
@@ -442,4 +450,5 @@ def merge_cached_entries(
         invalid_entries=invalid_entries,
         limits=index.limits,
         failures=index.failures,
+        elapsed_seconds=index.elapsed_seconds,
     )

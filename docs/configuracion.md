@@ -12,7 +12,8 @@ listado y la marca con confianza `baja`; el destino solo queda vacío cuando no
 hay candidata, el título no permite una subcarpeta segura o la raíz aplicable
 declara opciones contradictorias. El destino se revisa siempre antes de enviar.
 La consulta normal de carpetas sigue siendo de un nivel; el índice recursivo de
-tres niveles y 1000 carpetas es una acción expresa para mejorar las propuestas.
+tres niveles es una acción expresa para mejorar las propuestas. Véase «Límites
+del índice recursivo».
 
 ## Instalar y abrir
 
@@ -263,19 +264,29 @@ Límites del índice recursivo:
 | Límite | Valor |
 |---|---|
 | Profundidad | 3 niveles de subcarpetas bajo cada raíz configurada |
-| Carpetas | 1000 carpetas leídas como máximo, raíces incluidas |
-| Entradas | 20 000 (sin cambios) |
-| Tiempo | 30 s comprobados entre peticiones (sin cambios) |
+| Carpetas | Sin tope propio por pasada |
+| Entradas | 20 000 en total |
+| Tiempo | Sin presupuesto global por pasada, provisionalmente |
 
-El resto de límites no cambia: cada respuesta de la Web API sigue limitada a
-2 000 entradas y el tiempo de espera de socket a 6 s de inactividad. Al alcanzar
-un tope, el índice se marca **parcial** y muestra el motivo; no se presenta como
+Los topes anteriores de 1000 carpetas y 30 s quedan retirados provisionalmente.
+Se mantienen la profundidad de
+tres niveles y el máximo global de 20 000 entradas. El índice muestra la duración
+de la última pasada para ayudar a decidir un futuro presupuesto. La cancelación
+se comprueba entre peticiones: una petición HTTP ya iniciada no se interrumpe.
+
+Por respuesta se mantiene el tope de 2 000 entradas y 2 MB, y la aplicación
+mantiene la espera de socket de 6 s de inactividad por operación. Al alcanzar un tope,
+el índice se marca **parcial** y muestra el motivo; no se presenta como
 completo. Una carpeta sin permiso de lectura puede aparecer vacía, porque la API
 no informa de permisos, así que terminar el recorrido no garantiza un inventario
 completo. El índice se descarta al cambiar de URL o de carpetas. Su resultado se
 resume en la etiqueta de estado; si alguna carpeta no se pudo leer, se abre un
 modal con la ruta y el mensaje real. Alcanzar un límite o cancelar solo se marca
 como parcial o cancelado y no abre ese modal.
+
+Este cambio de límites está pendiente de validación manual en Windows. Las
+instalaciones sin actualizar pueden seguir aplicando los topes de 1000 carpetas
+y 30 s de presupuesto global.
 
 **Resultados y errores.** Si alguna consulta de carpetas por lotes —la normal o
 la inicial— falla, se abre un modal de errores con un resumen y el detalle por
@@ -307,10 +318,10 @@ compatible. Si no encuentra una, considera la corrección manual aplicable del
 catálogo local, las carpetas o archivos descargados ya consultados o indexados,
 y después el resto del catálogo local y las raíces. El índice recursivo se crea
 expresamente con **Consultar/Actualizar (recursiva tres niveles)** en «Archivos
-descargados»; es temporal, se limita a tres niveles y 1000 carpetas y se
-descarta al cambiar de URL o de carpetas. Una búsqueda parcial no demuestra que
-no exista una coincidencia. Las consultas no reescriben los destinos ya
-guardados.
+descargados»; es temporal, se limita a tres niveles y 20 000 entradas, y se
+descarta al cambiar de URL o de carpetas. Una
+búsqueda parcial no demuestra que no exista una coincidencia. Las consultas no
+reescriben los destinos ya guardados.
 
 Ante varias candidatas equivalentes —varios destinos previos distintos, varias
 carpetas coincidentes con destinos distintos o varias raíces del mismo tipo— se
@@ -494,5 +505,8 @@ carpeta del servidor, el envío con aprobación por lote y la casilla de
 subcarpeta por directorio (JSON versión 6 y migración desde la versión 5) están
 implementados y cubiertos por pruebas automáticas; no se ha repetido una
 comprobación manual completa en Windows.
+
+La retirada provisional de los topes globales de 1000 carpetas y 30 s del
+índice recursivo está pendiente de validación manual en Windows.
 
 [Volver al README](../README.md)
