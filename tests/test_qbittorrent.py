@@ -28,9 +28,15 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        self.server.requests.append({"method": self.command, "path": self.path, "authorization": None})
-        self.send_response(405)
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.requests.append({"method": self.command, "path": self.path,
+                                     "authorization": self.headers.get("Authorization"), "body": body,
+                                     "content_type": self.headers.get("Content-Type")})
+        route = self.server.post_routes.get((self.path, body))
+        self.send_response(405 if route is None else 200)
         self.end_headers()
+        if route is not None:
+            self.wfile.write(route)
 
     def log_message(self, *_args):
         pass
@@ -40,6 +46,7 @@ class QBittorrentClientTests(unittest.TestCase):
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), _Handler)
         self.server.routes = {}
+        self.server.post_routes = {}
         self.server.requests = []
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -98,6 +105,23 @@ class QBittorrentClientTests(unittest.TestCase):
         query = parse_qs(urlsplit(self.server.requests[-1]["path"]).query)
         self.assertEqual(query["dirPath"], ["/mnt/descargas/series"])
         self.assertEqual(query["withMetadata"], ["true"])
+
+    def test_reads_directory_with_literal_plus_without_changing_path(self):
+        path = "/series/Anatomía M+ DD+5.1 & 100%"
+        body = b"dirPath=%2Fseries%2FAnatom%C3%ADa+M%2B+DD%2B5.1+%26+100%25&withMetadata=true"
+        self.server.post_routes[("/api/v2/app/getDirectoryContent", body)] = b'[{"name":"episodio.mkv","type":"file"}]'
+        entries = QBittorrentClient(self.base_url).directory_content(path)
+        self.assertEqual(entries[0]["name"], "episodio.mkv")
+        self.assertEqual(self.server.requests[-1]["method"], "POST")
+        self.assertEqual(self.server.requests[-1]["content_type"], "application/x-www-form-urlencoded")
+        self.assertEqual(parse_qs(self.server.requests[-1]["body"].decode())["dirPath"], [path])
+
+    def test_plus_directory_preserves_mode_and_metadata_options(self):
+        body = b"dirPath=%2Fseries%2FM%2B&withMetadata=false&mode=dirs"
+        self.server.post_routes[("/api/v2/app/getDirectoryContent", body)] = b'["/series/M+/carpeta"]'
+        client = QBittorrentClient(self.base_url, api_key="test_key")
+        self.assertEqual(client.directory_content("/series/M+", with_metadata=False, mode="dirs"), ["/series/M+/carpeta"])
+        self.assertEqual(self.server.requests[-1]["authorization"], "Bearer test_key")
 
     def test_403_is_reported_as_unauthorized_without_secret(self):
         self.route("/api/v2/app/version", b"", status=403)

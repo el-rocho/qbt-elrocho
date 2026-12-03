@@ -310,8 +310,11 @@ class QBittorrentClient:
         except UnicodeDecodeError:
             raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}") from None
 
-    def _json_list(self, endpoint: str, params: dict[str, str]) -> list[dict]:
-        content = self._get(endpoint, params)
+    def _json_list(self, endpoint: str, params: dict[str, str], *, post: bool = False) -> list[dict]:
+        if post:
+            _, content = self._request("POST", endpoint, data=urlencode(params).encode("utf-8"))
+        else:
+            content = self._get(endpoint, params)
         try:
             data = json.loads(content)
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -384,7 +387,9 @@ class QBittorrentClient:
         params = {"dirPath": path, "withMetadata": str(with_metadata).lower()}
         if mode != "all":
             params["mode"] = mode
-        entries = self._json_list(endpoint, params)
+        # qBittorrent 5.3.0 transforma incluso %2B en espacio al leer GET.
+        # Su parser de formulario POST preserva el + literal codificado.
+        entries = self._json_list(endpoint, params, post="+" in path)
         if with_metadata:
             for entry in entries:
                 if not isinstance(entry, dict):
