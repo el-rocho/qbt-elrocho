@@ -16,6 +16,11 @@ from .catalog import Catalog, CatalogError, LocalRecord
 from .classification import Proposal, classify
 from .destinations import (
     DestinationProposal,
+    _file_destinations,
+    _file_title_matches,
+    _has_parent_reference,
+    _kind_directories,
+    _path_within,
     candidate_destinations,
     propose_destination,
     propose_destination_with_confidence,
@@ -96,6 +101,127 @@ def _valid_destination(value: str) -> bool:
     return not value or (not any(ord(char) < 32 for char in value) and (
         value.startswith("/") or PureWindowsPath(value).is_absolute()
     ))
+
+
+# Extensiones habituales de un torrent de un solo archivo. qBittorrent da el
+# nombre del torrent, no una ruta; la extensión no forma parte del título.
+_MEDIA_SUFFIXES = frozenset(
+    {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".mpg", ".mpeg", ".ts", ".webm"}
+)
+
+
+def _remote_save_path(value: object, roots=()) -> str:
+    """``save_path`` remoto utilizable: absoluto, sin controles y dentro de una raíz.
+
+    Solo se confía en una ruta del servidor si pertenece a alguna de las raíces
+    compatibles configuradas para el tipo revisado. Sin raíces no hay forma de
+    demostrar esa pertenencia y la ruta se descarta. Un componente ``..`` se
+    rechaza siempre, aunque al normalizarlo quedara dentro de la raíz, para no
+    aceptar rutas ambiguas ni dependientes del directorio de trabajo del
+    servidor.
+    """
+    if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return ""
+    destination = value.strip()
+    if not destination or not _valid_destination(destination):
+        return ""
+    if _has_parent_reference(destination):
+        return ""
+    if not any(isinstance(root, str) and _path_within(root, destination) for root in roots):
+        return ""
+    return destination
+
+
+def _remote_metadata(torrent: dict) -> tuple[str, str, int | None] | None:
+    """Tipo, título y temporada que declara el nombre de un torrent remoto.
+
+    Se clasifica con las mismas reglas que un ``.torrent`` local. El sufijo
+    ``.torrent`` evita que ``Path.stem`` recorte un token del título
+    (``The.100``); las extensiones de vídeo conocidas se retiran antes.
+    Devuelve ``None`` si el nombre no permite extraer un título.
+    """
+    name = torrent.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    name = name.strip()
+    suffix = Path(name).suffix.casefold()
+    if suffix in _MEDIA_SUFFIXES:
+        name = name[: -len(suffix)]
+    proposal = classify(name + ".torrent")
+    if not proposal.title:
+        return None
+    return proposal.kind, proposal.title, proposal.season
+
+
+def _remote_destination(
+    torrents: list[dict] | None, kind: str, title: str, season: int | None,
+    roots=(),
+) -> DestinationProposal | None:
+    """Destino propuesto por los torrents remotos de la última consulta.
+
+    Información usada: ``save_path`` y ``name`` de cada torrent devuelto por el
+    servidor activo. El nombre se clasifica igual que un archivo local para
+    compararlo por tipo, título y temporada; el hash no interviene aquí, de modo
+    que una coincidencia de título es evidencia, nunca prueba de identidad. El
+    ``save_path`` debe ser absoluto, sin caracteres de control ni ``..`` y debe
+    estar dentro de una raíz compatible del servidor; se conserva tal cual
+    —sin añadir el título ni normalizar separadores— porque es la carpeta donde
+    el servidor ya guarda esos torrents. Sin raíces configuradas no se confía
+    en ninguna ruta remota.
+
+    En series se prefiere el torrent de la misma temporada; los de otra
+    temporada solo cuentan si no hay ninguno de la revisada y en ese caso la
+    confianza es siempre ``baja``. Si las coincidencias preferidas declaran
+    rutas distintas, se elige la primera en el orden recibido y la confianza es
+    ``baja``. Devuelve ``None`` cuando ningún torrent remoto aporta a la vez una
+    ruta válida y un título compatible.
+
+    Límites: solo se lee la lista ya consultada (sin red y sin modificar el
+    servidor); esa lista pertenece al servidor activo y se descarta al cambiar
+    de servidor. El título remoto puede no declarar tipo o temporada: entonces
+    no se descarta por tipo y no compite por la preferencia de temporada.
+    """
+    if not torrents or not title or not roots:
+        return None
+    if kind == "Sin determinar":
+        compatible = [directory.path for directory in roots
+                      if getattr(directory, "path", "")]
+    else:
+        compatible = [directory.path for directory in _kind_directories(kind, roots)
+                      if getattr(directory, "path", "")]
+    if not compatible:
+        return None
+    same_season: list[str] = []
+    fallback: list[str] = []
+    other_season = False
+    for torrent in torrents:
+        if not isinstance(torrent, dict):
+            continue
+        metadata = _remote_metadata(torrent)
+        destination = _remote_save_path(torrent.get("save_path"), compatible)
+        if metadata is None or not destination:
+            continue
+        remote_kind, remote_title, remote_season = metadata
+        if kind != "Sin determinar" and remote_kind != "Sin determinar" and remote_kind != kind:
+            continue
+        if not _file_title_matches(title, remote_title):
+            continue
+        if kind == "Serie" and season is not None:
+            if remote_season == season:
+                same_season.append(destination)
+            else:
+                fallback.append(destination)
+                other_season = other_season or remote_season is not None
+        else:
+            fallback.append(destination)
+    preferred = same_season or fallback
+    if not preferred:
+        return None
+    distinct = list(dict.fromkeys(preferred))
+    if not same_season and other_season:
+        # Una temporada distinta solo ubica el título de forma aproximada.
+        return DestinationProposal(distinct[0], "baja")
+    return DestinationProposal(distinct[0], "alta" if len(distinct) == 1 else "baja")
 
 
 class LocalReviewPanel(QGroupBox):
@@ -236,11 +362,43 @@ class LocalReviewPanel(QGroupBox):
         return [option for option in options if _valid_destination(option)]
 
     def _proposed_destination(self, kind: str, title: str,
-                              season: int | None = None) -> DestinationProposal:
-        return propose_destination_with_confidence(
-            kind, title, self._directories(), self._records, self._dir_cache(), season,
+                              season: int | None = None,
+                              exclude_source: str | None = None) -> DestinationProposal:
+        """Destino de una propuesta; torrents remotos, índice y catálogo.
+
+        Si la última consulta al servidor activo trae un torrent del mismo
+        título (y, en series, de la misma temporada), su ``save_path`` es la
+        evidencia más fuerte y se usa tal cual, siempre que esté dentro de una
+        raíz compatible. Sin coincidencia remota se consultan el índice de
+        archivos descargados y el catálogo local, en ese orden.
+
+        ``exclude_source`` omite el propio registro al recalcular una edición:
+        su destino anterior no debe actuar como evidencia de sí mismo.
+        """
+        roots = self._directories()
+        remote = _remote_destination(self._remote_torrents, kind, title, season, roots)
+        if remote is not None:
+            if remote.confidence == "baja" and kind == "Serie" and season is not None:
+                current_season = [torrent for torrent in self._remote_torrents or []
+                                  if isinstance(torrent, dict)
+                                  and (metadata := _remote_metadata(torrent)) is not None
+                                  and metadata[2] == season]
+                if _remote_destination(current_season, kind, title, season, roots) is None:
+                    indexed = _file_destinations(kind, title, roots, self._dir_cache(), season)
+                    if indexed:
+                        return DestinationProposal(indexed[0], "alta" if len(indexed) == 1 else "baja")
+            return remote
+        prior_records = [record for record in self._records
+                         if exclude_source is None or record.source != exclude_source]
+        destination = propose_destination(
+            kind, title, roots, prior_records, self._dir_cache(), season,
             self._server(),
         )
+        confidence = propose_destination_with_confidence(
+            kind, title, roots, prior_records, self._dir_cache(), season,
+            self._server(),
+        ).confidence
+        return DestinationProposal(destination, confidence)
 
     def _on_row_double_clicked(self, row: int, column: int) -> None:
         """Doble clic sobre una fila: Título/Temporada editan; el resto examina el destino."""
@@ -328,7 +486,7 @@ class LocalReviewPanel(QGroupBox):
                         proposal = replace(proposal, title=identity.title, kind=identity.kind,
                                            confidence="título")
             destination_proposal = self._proposed_destination(
-                proposal.kind, proposal.title, proposal.season
+                proposal.kind, proposal.title, proposal.season, exclude_source=source
             )
             # La columna Confianza describe el destino. La procedencia del
             # título solo se muestra cuando el destino también es inequívoco;
@@ -474,34 +632,32 @@ class LocalReviewPanel(QGroupBox):
                 return
             changes["destination"] = destination
         if "kind" in changes or "season" in changes or "title" in changes:
-            prior = [record for record in self._records if record.source != source]
             new_kind = changes.get("kind", record.kind)
             new_title = changes.get("title", record.title)
             new_season = changes.get("season", record.season)
-            old_proposal = propose_destination(
-                record.kind, record.title, self._directories(), prior, self._dir_cache(),
-                record.season, self._server(),
+            old_proposal = self._proposed_destination(
+                record.kind, record.title, record.season, exclude_source=source
             )
-            # Un destino vacío solo se recalcula si no lo vació el usuario:
-            # una elección manual (incluida «sin destino») se conserva.
-            if record.destination == old_proposal or (
-                not record.destination and record.confidence != "manual"
-            ):
-                changes["destination"] = propose_destination(
-                    new_kind, new_title, self._directories(), prior, self._dir_cache(),
-                    new_season, self._server(),
+            # Un destino automático se recalcula aunque la evidencia haya
+            # cambiado (por ejemplo, al llegar torrents remotos o un índice
+            # nuevo). Una corrección manual solo se recalcula si el destino
+            # sigue siendo el que produce la política de una raíz elegida;
+            # una ruta escrita a mano se conserva.
+            automatic = (record.confidence != "manual"
+                         or record.destination == old_proposal.destination)
+            if automatic and (record.destination or record.confidence != "manual"):
+                new_proposal = self._proposed_destination(
+                    new_kind, new_title, new_season, exclude_source=source
                 )
+                changes["destination"] = new_proposal.destination
                 # La confianza califica la certeza del destino recalculado. Una
                 # corrección de título, tipo o temporada mantiene «manual» solo
                 # si el destino es inequívoco; si sigue siendo ambiguo conserva
                 # «baja» (o «media»), para que otra temporada no lo herede como
                 # «alta».
-                destination_confidence = propose_destination_with_confidence(
-                    new_kind, new_title, self._directories(), prior, self._dir_cache(),
-                    new_season, self._server(),
-                ).confidence
                 changes["confidence"] = (
-                    "manual" if destination_confidence == "alta" else destination_confidence
+                    "manual" if new_proposal.confidence == "alta"
+                    else new_proposal.confidence
                 )
         if "destination" in changes:
             # Una ruta elegida o escrita por el usuario deja de ser una
@@ -613,6 +769,14 @@ class LocalReviewPanel(QGroupBox):
         self._render()
 
     def set_remote_torrents(self, torrents: list[dict] | None) -> None:
+        """Registra la última consulta remota del servidor activo.
+
+        La lista se usa como evidencia para las revisiones nuevas (destino por
+        ``save_path``, avisos de duplicado y título parecido) y se descarta al
+        cambiar de servidor. Consultar no reescribe destinos ya guardados: solo
+        se desmarca «Incluir» en las filas cuya identidad exacta (hash) ya está
+        en el servidor, para no reenviarlas.
+        """
         self.commit_edits()
         rejected = self._last_save_error
         self._remote_torrents = torrents

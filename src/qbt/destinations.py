@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ntpath
 import posixpath
 import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
+
+from .classification import classify
 
 _PREFIX = re.compile(r"^(?:\[[^]]+\])+\s*")
 _WHITESPACE = re.compile(r"\s+")
@@ -46,6 +49,14 @@ def _title_parts(title: str) -> tuple[str, str | None]:
     return base, match.group("year")
 
 
+def _comparison_key(value: str) -> str:
+    """Clave insensible a acentos, mayúsculas y separadores."""
+    text = unicodedata.normalize("NFKD", value.casefold())
+    return " ".join(re.findall(r"[^\W_]+", "".join(
+        char for char in text if not unicodedata.combining(char)
+    )))
+
+
 def _titles_match(title: str, candidate: str) -> bool:
     """El título propuesto y un nombre existente designan la misma obra.
 
@@ -57,7 +68,7 @@ def _titles_match(title: str, candidate: str) -> bool:
     """
     title_base, title_year = _title_parts(title)
     candidate_base, candidate_year = _title_parts(candidate)
-    if not title_base or title_base != candidate_base:
+    if not title_base or _comparison_key(title_base) != _comparison_key(candidate_base):
         return False
     if candidate_year is not None:
         return title_year == candidate_year
@@ -92,6 +103,37 @@ def _safe_component(name: str, windows: bool = True) -> str:
 def _is_windows_path(path: str) -> bool:
     """Ruta con unidad o UNC de Windows (``D:\\...`` o ``\\\\servidor\\...``)."""
     return not path.startswith("/") and bool(PureWindowsPath(path).drive)
+
+
+def _has_parent_reference(path: str) -> bool:
+    """La ruta contiene un componente ``..`` literal (POSIX o Windows)."""
+    return any(part == ".." for part in re.split(r"[\\/]+", path))
+
+
+def _path_within(root: str, path: str) -> bool:
+    """``path`` es la raíz o está debajo de ella, sin confundir prefijos.
+
+    Se compara la ruta normalizada y solo dentro del mismo sabor (POSIX o
+    Windows). Una ruta hermana como ``/series-otra`` no cuenta como parte de
+    ``/series``.
+    """
+    if not isinstance(root, str) or not isinstance(path, str) or not root or not path:
+        return False
+    windows = _is_windows_path(root)
+    if windows != _is_windows_path(path):
+        return False
+    if windows:
+        normalized_root = ntpath.normpath(root).casefold()
+        normalized_path = ntpath.normpath(path).casefold()
+        separator = "\\"
+    else:
+        normalized_root = posixpath.normpath(root)
+        normalized_path = posixpath.normpath(path)
+        separator = "/"
+    if normalized_path == normalized_root:
+        return True
+    prefix = normalized_root if normalized_root.endswith(separator) else normalized_root + separator
+    return normalized_path.startswith(prefix)
 
 
 def _join_path(root: str, name: str) -> str:
@@ -146,11 +188,30 @@ def _kind_directories(kind: str, directories) -> list:
             if directory.kind == kind or directory.kind == "Sin determinar"]
 
 
-def _folder_matches(title: str, directories, dir_cache) -> list[tuple[str, str]]:
+def _listed_entries(dir_cache, root: str):
+    """Pares ``(carpeta_contenedora, entrada)`` para una raíz.
+
+    El caché de la pestaña es un dict ruta -> nivel inmediato. El índice
+    recursivo expone ``entries_under`` y añade los niveles anidados, sin que la
+    propuesta tenga que saber cómo se construyó.
+    """
+    if not dir_cache:
+        return
+    entries_under = getattr(dir_cache, "entries_under", None)
+    if callable(entries_under):
+        yield from entries_under(root)
+        return
+    for entry in dir_cache.get(root, ()) or ():
+        yield root, entry
+
+
+def _folder_matches(title: str, directories, dir_cache) -> list[tuple[str, str, str]]:
     """Carpetas ya listadas cuyo nombre coincide con el título.
 
-    Devuelve pares ``(raíz, nombre real)`` sin duplicados. Solo se miran los
-    directorios del tipo (o el comodín) para no proponer una raíz ajena.
+    Devuelve ``(raíz, carpeta_contenedora, nombre_real)`` sin duplicados. Solo
+    se miran los directorios del tipo (o el comodín) para no proponer una raíz
+    ajena. Con un índice recursivo, una coincidencia puede estar anidada; el
+    consumidor conserva la ruta real completa.
     """
     normalized = normalize_title(title)
     if not normalized or not dir_cache:
@@ -158,17 +219,86 @@ def _folder_matches(title: str, directories, dir_cache) -> list[tuple[str, str]]
     matches = []
     seen = set()
     for directory in directories:
-        for entry in dir_cache.get(directory.path, ()) or ():
+        for parent, entry in _listed_entries(dir_cache, directory.path):
             if entry.get("type") != "dir":
                 continue
             name = entry.get("name", "")
             if not _titles_match(title, name):
                 continue
-            key = (directory.path, name)
+            key = (directory.path, parent, name)
             if key not in seen:
                 seen.add(key)
                 matches.append(key)
     return matches
+
+
+def _file_title_matches(title: str, candidate: str) -> bool:
+    """El nombre de un archivo real designa la misma obra que el título.
+
+    El título del archivo se compara tal cual cuando ya es una obra reconocible
+    (``Dune (2021)``). Además se acepta un año final suelto solo si el título
+    revisado declara ese mismo año entre paréntesis o corchetes: así
+    ``Dune.2021.1080p`` ubica ``Dune (2021)`` sin confundirla con
+    ``Dune.1984.1080p`` ni con títulos numéricos como ``Blade Runner 2049``.
+    """
+    if _titles_match(title, candidate):
+        return True
+    title_base, title_year = _title_parts(title)
+    if title_year is None:
+        return False
+    match = re.search(r"(?<!\w)((?:19|20)\d{2})\s*$", candidate)
+    if match is None or match.group(1) != title_year:
+        return False
+    candidate_base = candidate[:match.start()].strip(" -._")
+    return bool(candidate_base) and _comparison_key(title_base) == _comparison_key(candidate_base)
+
+
+def _file_matches(title: str, kind: str, name: str) -> bool:
+    """El archivo listado pertenece al tipo y obra revisados.
+
+    Se clasifica el nombre del archivo con las mismas reglas que un torrent.
+    Un tipo conocido y distinto descarta la evidencia; un tipo sin determinar
+    no compite y se deja decidir por el título.
+    """
+    candidate = classify(name)
+    if (kind != "Sin determinar" and candidate.kind != "Sin determinar"
+            and candidate.kind != kind):
+        return False
+    return _file_title_matches(title, candidate.title)
+
+
+def _file_destinations(kind: str, title: str, directories, dir_cache,
+                       season: int | None = None) -> list[str]:
+    """Carpetas reales que contienen archivos de la obra revisada.
+
+    Solo se usa cuando ninguna carpeta se llama como el título. El destino es
+    el contenedor real del archivo —nunca ``contenedor/título``—, de modo que
+    el índice recursivo aporta ubicaciones sin inventar un nivel que no existe.
+    """
+    if not dir_cache:
+        return []
+    proposed: list[str] = []
+    for directory in _kind_directories(kind, directories):
+        for parent, entry in _listed_entries(dir_cache, directory.path):
+            if entry.get("type") != "file":
+                continue
+            name = entry.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            # Una clave hostil del caché no puede proponer una ruta fuera de
+            # la raíz configurada.
+            if not _path_within(directory.path, parent):
+                continue
+            if not _file_matches(title, kind, name):
+                continue
+            if kind == "Serie" and season is not None:
+                file_season = classify(name).season
+                if file_season != season:
+                    continue
+            destination = parent
+            if destination and destination not in proposed:
+                proposed.append(destination)
+    return proposed
 
 
 def candidate_destinations(kind: str, directories, prior_records=(), server: str = "") -> list[str]:
@@ -206,7 +336,9 @@ def _folder_destinations(
     seguro se descarta; si ninguna queda, la propuesta continúa por las raíces.
     """
     proposed: list[str] = []
-    for root, real_name in _folder_matches(title, _kind_directories(kind, directories), dir_cache):
+    for root, parent, real_name in _folder_matches(
+        title, _kind_directories(kind, directories), dir_cache
+    ):
         option = _option_for(options, root, subfolder)
         if option is None:
             continue
@@ -214,7 +346,9 @@ def _folder_destinations(
             name = _safe_component(real_name, windows=_is_windows_path(root))
             if not name:
                 continue
-            destination = _join_path(root, name)
+            # ``parent`` procede del índice validado; conservar la ruta real
+            # permite proponer carpetas anidadas sin inventar un nivel.
+            destination = _join_path(parent, name)
         else:
             destination = root
         if destination and destination not in proposed:
@@ -251,6 +385,44 @@ def _proposal(destination: str, confidence: str) -> DestinationProposal:
                                confidence if destination else "baja")
 
 
+def _prior_proposal(
+    kind: str, title: str, season: int | None, prior_records,
+) -> tuple[DestinationProposal, bool] | None:
+    """Propuesta del catálogo local y si procede de una corrección manual.
+
+    Una ruta guardada explícitamente por el usuario (``confidence='manual'``)
+    elige el destino frente al resto de registros del mismo título. La
+    confianza sigue mirando todos los registros compatibles: una ruta manual
+    no convierte en inequívoca una evidencia que sigue siendo contradictoria.
+    """
+    same_title = [record for record in prior_records
+                  if record.destination and record.kind == kind
+                  and _titles_match(title, record.title)]
+    same_season = [record for record in same_title
+                   if kind == "Serie" and season is not None
+                   and getattr(record, "season", None) == season]
+    matching = same_season or same_title
+    if not matching:
+        return None
+    manual = [record for record in matching
+              if getattr(record, "confidence", "") == "manual"]
+    if same_season or not (kind == "Serie" and season is not None):
+        # La corrección manual manda cuando comparte la temporada revisada (o
+        # cuando la obra no tiene temporada). Sin coincidencia de temporada se
+        # conserva el primer destino del título, como antes: la elección de otra
+        # temporada no debe reescribir la ubicación de una temporada nueva.
+        chosen = manual or matching
+        manual_priority = bool(manual)
+    else:
+        chosen = matching
+        manual_priority = False
+    distinct = {record.destination for record in matching}
+    confidence = "alta" if len(distinct) == 1 else "baja"
+    if any(getattr(record, "confidence", "alta") == "baja" for record in matching):
+        confidence = "baja"
+    return _proposal(chosen[0].destination, confidence), manual_priority
+
+
 def propose_destination_with_confidence(
     kind: str,
     title: str,
@@ -263,8 +435,9 @@ def propose_destination_with_confidence(
 ) -> DestinationProposal:
     """Propone el destino más probable y la confianza de esa propuesta.
 
-    Orden de evidencia: destino previo del mismo título y tipo (en series,
-    primero el de la misma temporada), carpeta ya listada cuyo nombre coincide,
+    Orden de evidencia para propuestas nuevas: corrección manual explícita del
+    mismo título y tipo, índice o listado de archivos descargados (carpeta real
+    o contenedor real de un archivo), destino automático previo del catálogo,
     raíz única del tipo concreto y respaldo «Sin determinar». Con varias raíces
     equivalentes se elige la primera en el orden configurado, pero la confianza
     es ``baja``. Una única raíz del tipo es ``alta``; el respaldo único es
@@ -282,25 +455,22 @@ def propose_destination_with_confidence(
                      if getattr(record, "server", "") == server]
     options = _root_options(directories, subfolder)
 
-    # Recoger todas las rutas equivalentes evita presentar un empate como certeza.
-    same_title = [record for record in prior_records
-                  if record.destination and record.kind == kind
-                  and _titles_match(title, record.title)]
-    same_season = [record for record in same_title
-                   if kind == "Serie" and season is not None
-                   and getattr(record, "season", None) == season]
-    matching = same_season or same_title
-    if matching:
-        distinct = {record.destination for record in matching}
-        confidence = "alta" if len(distinct) == 1 else "baja"
-        if any(getattr(record, "confidence", "alta") == "baja" for record in matching):
-            confidence = "baja"
-        return _proposal(matching[0].destination, confidence)
+    prior = _prior_proposal(kind, title, season, prior_records)
+    if prior is not None and prior[1]:
+        # Una corrección manual explícita nunca la sustituye el índice.
+        return prior[0]
 
-    # 3. Carpeta ya existente en los listados, para cualquier tipo.
+    # Carpeta ya existente en los listados o, si no hay una carpeta con el
+    # título, contenedor real de un archivo de la obra. El índice precede al
+    # catálogo automático para las propuestas nuevas.
     matches = _folder_destinations(kind, title, directories, options, subfolder, dir_cache)
+    if not matches:
+        matches = _file_destinations(kind, title, directories, dir_cache, season)
     if matches:
         return _proposal(matches[0], "alta" if len(matches) == 1 else "baja")
+
+    if prior is not None:
+        return prior[0]
 
     # 4. Raíces del tipo concreto. Si ninguna usa subcarpeta, los destinos
     #    previos de otros títulos siguen contando como raíces (compatibilidad).

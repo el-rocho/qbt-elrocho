@@ -42,8 +42,15 @@ from .config import (
 from .connection_dialog import ConnectionDialog, URL_PLACEHOLDER
 from .directory_browser import DirectoryBrowserDialog
 from .directory_dialog import DirectoryConfigDialog
+from .directory_index import (
+    DEFAULT_INDEX_LIMITS,
+    DirectoryIndex,
+    build_directory_index,
+    merge_cached_entries,
+    merge_indexes,
+)
 from .local_review import LocalReviewPanel
-from .qbittorrent import QBittorrentClient, QBittorrentError
+from .qbittorrent import QBittorrentAuthError, QBittorrentClient, QBittorrentError
 from .style import TABLE_SELECTION_QSS
 from .torrent import MAX_TORRENT_BYTES
 
@@ -123,6 +130,18 @@ def validate_base_url(raw: str) -> str:
             "URL no válida: no se admite query ni fragmento; indique solo esquema, host y puerto."
         )
     return text.rstrip("/")
+
+
+def _is_auth_error(error: object) -> bool:
+    """Rechazo de autenticación/sesión, tenga o no ``status_code``.
+
+    Algunos errores de login se construyen sin código HTTP; tratarlos como un
+    fallo de rama ocultaría que la sesión ya no sirve. Por eso se comprueba el
+    tipo además del 401/403.
+    """
+    if isinstance(error, QBittorrentAuthError):
+        return True
+    return getattr(error, "status_code", None) in {401, 403}
 
 
 _STATE_LABELS = {
@@ -213,6 +232,55 @@ class _QueryTask(QRunnable):
         finally:
             # Una operación de login captura la contraseña; no conservarla en
             # un QRunnable ya terminado mientras se procesan señales Qt.
+            self._operation = None
+            self._signals.finished.emit(self.request_id)
+
+
+class _IndexSignals(QObject):
+    progress = Signal(int, int, int, str)
+    succeeded = Signal(int, object)
+    failed = Signal(int, object)
+    finished = Signal(int)
+
+
+class _DirectoryIndexTask(QRunnable):
+    """Índice recursivo en segundo plano con cancelación cooperativa.
+
+    La operación recibe ``is_cancelled`` y un callback de progreso; así el
+    recorrido comprueba la marca entre consultas sin interrumpir el hilo.
+    """
+
+    def __init__(self, request_id: int, operation, signals: _IndexSignals) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self.request_id = request_id
+        self._operation = operation
+        self._signals = signals
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
+    def _progress(self, path: str, directories_read: int, entry_count: int) -> None:
+        if not self._cancelled.is_set():
+            self._signals.progress.emit(
+                self.request_id, directories_read, entry_count, path
+            )
+
+    @Slot()
+    def run(self) -> None:
+        operation = self._operation
+        assert operation is not None
+        try:
+            result = operation(self._cancelled.is_set, self._progress)
+        except Exception as exc:  # QBittorrentError o inesperado
+            if not self._cancelled.is_set():
+                self._signals.failed.emit(self.request_id, exc)
+        else:
+            # Se emite también tras cancelar: la ventana decide conservar el
+            # índice anterior y muestra el resultado parcial como cancelado.
+            self._signals.succeeded.emit(self.request_id, result)
+        finally:
             self._operation = None
             self._signals.finished.emit(self.request_id)
 
@@ -336,6 +404,13 @@ class MainWindow(QMainWindow):
         self._batch_dialog: BatchProgressDialog | None = None
         self._batch_total = 0
         self._directory_cache: dict[str, list[dict]] = {}
+        # Índice recursivo de solo lectura para el servidor activo. No sustituye
+        # al caché del nivel inmediato: lo complementa como segunda evidencia.
+        self._recursive_index: DirectoryIndex | None = None
+        self._index_limits = DEFAULT_INDEX_LIMITS
+        self._index_task: _DirectoryIndexTask | None = None
+        self._index_request_id = 0
+        self._indexing = False
         # Registros del lote de envío activo (clave: ruta de origen), para
         # poder registrar el historial cuando llega el resultado de cada uno.
         self._send_records: dict[str, LocalRecord] = {}
@@ -459,6 +534,26 @@ class MainWindow(QMainWindow):
         self.directory_button = QPushButton("Consultar/Actualizar")
         self.directory_button.clicked.connect(self.query_directories)
         directory_row.addWidget(self.directory_button)
+        # Acción expresa: el listado normal sigue siendo de un solo nivel. Este
+        # botón lanza una lectura recursiva acotada, cancelable y de solo lectura.
+        self.directory_index_button = QPushButton("Crear índice recursivo")
+        self.directory_index_button.setToolTip(
+            "Lee en segundo plano las carpetas y archivos del servidor desde las "
+            f"rutas configuradas, hasta {self._index_limits.max_directories} "
+            f"carpetas, profundidad {self._index_limits.max_depth} y "
+            f"{self._index_limits.max_seconds:g} s. "
+            "No crea, mueve ni borra nada. La cancelación se aplica entre "
+            "peticiones y no interrumpe la petición HTTP ya iniciada."
+        )
+        self.directory_index_button.clicked.connect(self.query_directory_index)
+        directory_row.addWidget(self.directory_index_button)
+        self.index_cancel_button = QPushButton("Cancelar índice")
+        self.index_cancel_button.setToolTip(
+            "Solicita cancelar entre peticiones; no interrumpe la petición HTTP "
+            "en curso, que puede tardar hasta el timeout de la conexión."
+        )
+        self.index_cancel_button.clicked.connect(self.cancel_query)
+        directory_row.addWidget(self.index_cancel_button)
         directory_row.addStretch(1)
         directory_layout.addLayout(directory_row)
 
@@ -466,6 +561,14 @@ class MainWindow(QMainWindow):
         self.directory_status_label.setWordWrap(True)
         self.directory_status_label.setTextFormat(Qt.TextFormat.PlainText)
         directory_layout.addWidget(self.directory_status_label)
+
+        # Estado propio del índice: sobrevive a las consultas de un nivel y deja
+        # claro si es completo o parcial.
+        self.directory_index_label = QLabel()
+        self.directory_index_label.setWordWrap(True)
+        self.directory_index_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.directory_index_label.hide()
+        directory_layout.addWidget(self.directory_index_label)
 
         self.directory_tabs = QTabWidget()
         self.directory_tabs.setObjectName("directoryTabs")
@@ -557,7 +660,17 @@ class MainWindow(QMainWindow):
         return [directory for directory in self._app_config.directories
                 if directory.server == server]
 
-    def _dir_cache(self) -> dict[str, list[dict]]:
+    def _dir_cache(self) -> object:
+        """Caché de propuestas: índice recursivo vigente o nivel inmediato.
+
+        El índice solo se usa si pertenece al servidor activo y a las mismas
+        raíces configuradas; un cambio de URL o de carpetas lo invalida.
+        """
+        index = self._recursive_index
+        if index is not None:
+            roots = tuple(directory.path for directory in self._directories())
+            if index.valid_for(self._current_server(), roots):
+                return index
         return self._directory_cache
 
     def _make_directory_table(self) -> QTableWidget:
@@ -630,6 +743,8 @@ class MainWindow(QMainWindow):
         if not self._store_config(config):
             return
         self._directory_cache.clear()
+        self._recursive_index = None
+        self._set_index_label("")
         self._rebuild_directory_tabs()
         self._restore_column_widths()
         self.local_group._render()
@@ -688,19 +803,51 @@ class MainWindow(QMainWindow):
     def _show_neutral(self, message: str, context: str = "version") -> None:
         self._show(self._label_for_context(context), "", message)
 
+    def _set_index_label(self, message: str, style: str = "") -> None:
+        """Estado del índice recursivo, separado de las consultas de un nivel."""
+        label = self.directory_index_label
+        label.setStyleSheet(style)
+        label.setText(message)
+        label.setVisible(bool(message))
+
+    def _index_message(self, index: DirectoryIndex) -> str:
+        """Resumen honesto: nunca llama completo a un índice truncado."""
+        state = "completo" if index.complete else "parcial"
+        text = (
+            f"Índice {state}: {index.directories_read} carpeta(s) en el índice, "
+            f"{index.folder_count} subcarpeta(s) y {index.file_count} archivo(s) "
+            "desde las rutas configuradas."
+        )
+        if not index.complete:
+            text += " Motivo: " + "; ".join(index.incomplete_reasons) + "."
+            text += " Las propuestas solo pueden usar lo que sí se indexó."
+        else:
+            text += (
+                " Una carpeta sin permiso de lectura puede aparecer vacía: la API "
+                "no distingue ese caso."
+            )
+        return text
+
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         offline = self._app_config.connection_mode == "offline"
-        for button in (self.version_button, self.torrents_button, self.directory_button):
+        for button in (self.version_button, self.torrents_button, self.directory_button,
+                       self.directory_index_button):
             button.setEnabled(not busy and not offline)
         if self._capabilities is not None:
             self.torrents_button.setEnabled(not busy and not offline and self._capabilities.torrents)
             self.directory_button.setEnabled(not busy and not offline and self._capabilities.directories)
+            self.directory_index_button.setEnabled(
+                not busy and not offline and self._capabilities.directories
+            )
         self.directory_config_button.setEnabled(not busy and not self._config_load_error)
         self.connection_config_button.setEnabled(not busy)
         # Tras pedir la cancelación el botón se apaga, pero la ventana sigue
         # ocupada hasta que el hilo termina: nunca hay dos trabajos a la vez.
         self.cancel_button.setEnabled(busy and not self._cancel_requested)
+        self.index_cancel_button.setEnabled(
+            self._indexing and not self._cancel_requested
+        )
         self.url_edit.setEnabled(not busy and not offline)
         # El envío necesita el catálogo (para leer revisiones y auditar) además
         # de una conexión; sin catálogo el panel ya dejó el botón deshabilitado.
@@ -726,6 +873,8 @@ class MainWindow(QMainWindow):
             self._client.clear_session()
         self._client = None
         self._capabilities = None
+        self._recursive_index = None
+        self._set_index_label("")
         self.local_group.set_remote_torrents(None)
         self.torrents_table.setRowCount(0)
         self._directory_cache.clear()
@@ -741,6 +890,7 @@ class MainWindow(QMainWindow):
         had_rows = bool(self.torrents_table.rowCount() or any(
             table.rowCount() for table in self.directory_tables.values()
         ))
+        had_index = self._recursive_index is not None
         self._persist_url(text)
         self._reset_connection()
         self._rebuild_directory_tabs()
@@ -749,11 +899,13 @@ class MainWindow(QMainWindow):
         if self.busy:
             self.cancel_query()
             return
-        if had_rows:
-            self._show_neutral(
-                "URL cambiada: se han descartado los resultados del servidor anterior. "
-                "Consulte de nuevo en la pestaña correspondiente."
+        if had_rows or had_index:
+            message = (
+                "URL cambiada: se han descartado los resultados del servidor anterior."
             )
+            if had_index:
+                message += " También se descartó su índice recursivo."
+            self._show_neutral(message + " Consulte de nuevo en la pestaña correspondiente.")
         else:
             self._show_neutral(_connection_mode_text(self._app_config.connection_mode))
 
@@ -876,6 +1028,154 @@ class MainWindow(QMainWindow):
             for path in paths
         ]
         self._run_batch(items, "Consultar directorios")
+
+    def query_directory_index(self) -> None:
+        """Construye el índice recursivo acotado del servidor activo.
+
+        Es una acción expresa distinta de «Consultar/Actualizar», que sigue
+        listando un solo nivel. El recorrido ocurre en el hilo de consultas, así
+        que la interfaz sigue respondiendo y el botón de cancelar queda activo.
+        """
+        if self._capabilities is not None and not self._capabilities.directories:
+            self._show_error(
+                "La Web API no es compatible con el listado de directorios con metadatos.",
+                DIRECTORY_CONTEXT,
+            )
+            return
+        if self.busy or self._closing or self._indexing:
+            return
+        if self._app_config.connection_mode == "offline":
+            return
+        try:
+            validate_base_url(self.url_edit.text())
+        except ValueError as exc:
+            self._show_error(str(exc), DIRECTORY_CONTEXT)
+            return
+        server = self._current_server()
+        roots = tuple(directory.path for directory in self._directories())
+        if not roots:
+            self._show_error(
+                "No hay directorios configurados para este servidor. "
+                "Abra «Configurar carpetas».",
+                DIRECTORY_CONTEXT,
+            )
+            return
+        client = self._client_for_url(server)
+        self._index_request_id += 1
+        request_id = self._index_request_id
+        signals = _IndexSignals()
+        signals.progress.connect(self._on_index_progress)
+        signals.succeeded.connect(self._on_index_success)
+        signals.failed.connect(self._on_index_failure)
+        signals.finished.connect(self._on_index_finished)
+        limits = self._index_limits
+
+        def operation(is_cancelled, progress):
+            # Sin caché: el índice debe reflejar el estado actual del servidor.
+            return build_directory_index(
+                client, roots, server=server, limits=limits,
+                is_cancelled=is_cancelled, on_progress=progress,
+            )
+
+        task = _DirectoryIndexTask(request_id, operation, signals)
+        self._index_task = task
+        self._indexing = True
+        self._cancel_requested = False
+        self._set_busy(True)
+        self._set_index_label(
+            f"Creando índice recursivo de {len(roots)} ruta(s)… "
+            f"Máximo {limits.max_directories} carpetas, profundidad "
+            f"{limits.max_depth} y {limits.max_seconds:g} s. "
+            "La cancelación se aplica entre peticiones: no interrumpe la "
+            "petición en curso."
+        )
+        self._pool.start(task)
+
+    def _on_index_progress(self, request_id: int, directories_read: int,
+                           entry_count: int, path: str) -> None:
+        if request_id != self._index_request_id or not self._indexing:
+            return
+        self._set_index_label(
+            f"Indexando… {directories_read} carpeta(s), {entry_count} entrada(s). "
+            f"Última: {path}"
+        )
+
+    def _on_index_success(self, request_id: int, index: DirectoryIndex) -> None:
+        if request_id != self._index_request_id:
+            return
+        if self._cancel_requested or index.cancelled:
+            self._set_index_label(
+                f"Índice cancelado tras leer {index.directories_read} carpeta(s). "
+                "La cancelación se aplicó entre peticiones; la petición activa "
+                "terminó sin interrumpirse. No se actualizó el índice anterior: "
+                "los destinos siguen usando la evidencia previa.",
+                "color: #9a6700;",
+            )
+            return
+        roots = tuple(directory.path for directory in self._directories())
+        if index.server != self._current_server() or index.roots != roots:
+            self._set_index_label(
+                "Índice descartado: el servidor o las rutas configuradas cambiaron "
+                "durante la lectura.",
+                "color: #9a6700;",
+            )
+            return
+        if not index.complete:
+            # Un resultado parcial no debe borrar la evidencia anterior: se
+            # combina, conservando las rutas que esta pasada no releyó.
+            previous = self._recursive_index
+            if previous is not None and previous.valid_for(
+                self._current_server(), roots
+            ):
+                index = merge_indexes(previous, index)
+            index = merge_cached_entries(index, self._directory_cache)
+        self._recursive_index = index
+        style = "" if index.complete else "color: #9a6700;"
+        self._set_index_label(self._index_message(index), style)
+
+    def _on_index_failure(self, request_id: int, error) -> None:
+        if request_id != self._index_request_id:
+            return
+        message = str(error)
+        if _is_auth_error(error):
+            if self._client is not None:
+                self._client.clear_session()
+            self._capabilities = None
+            message += (
+                " Abra Configuración para comprobar el acceso o iniciar sesión "
+                "de nuevo. No se reintenta automáticamente."
+            )
+        if self._recursive_index is not None:
+            message += " Se conserva el índice anterior."
+        self._set_index_label(
+            f"Error al crear el índice recursivo: {message}",
+            "color: #b00020;",
+        )
+
+    def _on_index_finished(self, request_id: int) -> None:
+        if request_id != self._index_request_id:
+            return
+        self._index_task = None
+        self._indexing = False
+        cancelled = self._cancel_requested
+        self._cancel_requested = False
+        self._set_busy(False)
+        if cancelled and not self.directory_index_label.text().startswith(
+            ("Índice cancelado", "Error al crear")
+        ):
+            self._set_index_label(
+                "Índice cancelado entre peticiones; no se actualizó el índice "
+                "anterior.",
+                "color: #9a6700;",
+            )
+        if self._closing:
+            if self._batch_dialog is not None:
+                self._batch_dialog.hide()
+                self._batch_dialog.deleteLater()
+                self._batch_dialog = None
+            self._show_neutral("Índice finalizado; cerrando la ventana.")
+            if not self._tasks:
+                self.close()
 
     def _send_torrents(self) -> None:
         """Aprueba y envía los torrents marcados «Incluir» en un lote."""
@@ -1172,6 +1472,18 @@ class MainWindow(QMainWindow):
         """Descarta el resultado sin liberar la ventana hasta que el hilo termine."""
         if not self.busy or self._cancel_requested:
             return
+        if self._index_task is not None:
+            self._index_task.cancel()
+            self._cancel_requested = True
+            self.cancel_button.setEnabled(False)
+            self.index_cancel_button.setEnabled(False)
+            self._set_index_label(
+                "Cancelación solicitada: se descarta el índice en curso y se "
+                "conserva el anterior. La petición HTTP ya iniciada no se "
+                "interrumpe; la ventana sigue ocupada hasta que termine.",
+                "color: #9a6700;",
+            )
+            return
         task = self._tasks.get(self._active_id) if self._active_id is not None else None
         if task is not None:
             task.cancel()
@@ -1233,7 +1545,7 @@ class MainWindow(QMainWindow):
         message = str(error)
         if context == "setup_access":
             self._discard_setup_session()
-        elif context != "setup" and getattr(error, "status_code", None) in {401, 403}:
+        elif context != "setup" and _is_auth_error(error):
             if self._client is not None:
                 self._client.clear_session()
             self._capabilities = None
@@ -1284,7 +1596,7 @@ class MainWindow(QMainWindow):
                 self._batch_dialog.deleteLater()
                 self._batch_dialog = None
             self._show_neutral("Consulta finalizada; cerrando la ventana.")
-            if not self._tasks:
+            if not self._tasks and self._index_task is None:
                 self.close()
             return
         if self._batch:
@@ -1347,7 +1659,7 @@ class MainWindow(QMainWindow):
             event.ignore()  # No ocultar un fallo de guardado al cerrar el editor activo.
             return
         self._closing = True
-        if self._tasks:
+        if self._tasks or self._index_task is not None:
             # Sin waitForDone: se ignora el cierre, se cancela (marca
             # cooperativa, nunca terminate) y se cierra al llegar «finished».
             if self._batch_dialog is not None:
@@ -1356,6 +1668,8 @@ class MainWindow(QMainWindow):
                 self._batch_dialog = None
             for task in self._tasks.values():
                 task.cancel()
+            if self._index_task is not None:
+                self._index_task.cancel()
             self._cancel_requested = True
             self._set_busy(True)
             self.setEnabled(False)

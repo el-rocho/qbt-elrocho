@@ -11,9 +11,9 @@ from qbt.destinations import (
 )
 
 
-def rec(title, destination="", kind="Serie", season=None, server=""):
+def rec(title, destination="", kind="Serie", season=None, server="", confidence="alta"):
     return SimpleNamespace(title=title, destination=destination, kind=kind, season=season,
-                           server=server)
+                           server=server, confidence=confidence)
 
 
 def dirs(*pairs):
@@ -33,6 +33,15 @@ class NormalizeTitleTests(unittest.TestCase):
 
 
 class ProposeDestinationTests(unittest.TestCase):
+    def test_existing_series_folder_with_hyphenated_name_is_preferred(self):
+        configured = [DirectoryConfig("/mnt/descargas/series", "Serie", "", True),
+                      DirectoryConfig("/mnt/archivo/series", "Serie", "", True)]
+        cache = {"/mnt/archivo/series": [{"name": "Tierra-de-mafiosos", "type": "dir"}]}
+        result = propose_destination_with_confidence(
+            "Serie", "Tierra de Mafiosos", configured, dir_cache=cache, season=2,
+        )
+        self.assertEqual(result.destination, "/mnt/archivo/series/Tierra-de-mafiosos")
+
     def test_conflicting_prior_destinations_do_not_claim_high_confidence(self):
         prior = [rec("Demo", "/series/a", season=1), rec("Demo", "/series/b", season=1)]
         proposal = propose_destination_with_confidence("Serie", "Demo", (), prior, season=1)
@@ -346,6 +355,177 @@ class SubfolderDestinationTests(unittest.TestCase):
             subfolder=True,
         )
         self.assertEqual(result, "")
+
+
+class _IndexStub:
+    """Vista mínima del índice recursivo: pares ruta/entrada bajo una raíz."""
+
+    def __init__(self, entries):
+        self.entries = entries
+
+    def entries_under(self, root):
+        for path, values in self.entries.items():
+            if path != root and not path.startswith(root.rstrip("/") + "/"):
+                continue
+            for entry in values:
+                yield path, entry
+
+
+class RecursiveIndexDestinationTests(unittest.TestCase):
+    """El índice anidado es evidencia adicional, sin saltarse las reglas."""
+
+    def test_nested_folder_match_uses_the_real_full_path(self):
+        cache = _IndexStub({
+            "/mnt/series": [{"name": "Show", "type": "dir"}],
+            "/mnt/series/Show": [{"name": "Season 1", "type": "dir"}],
+        })
+        proposal = propose_destination_with_confidence(
+            "Serie", "Season 1", [sfd("/mnt/series", "Serie", True)], dir_cache=cache,
+        )
+        self.assertEqual(proposal.destination, "/mnt/series/Show/Season 1")
+        self.assertEqual(proposal.confidence, "alta")
+
+    def test_nested_match_without_subfolder_still_proposes_the_root(self):
+        cache = _IndexStub({
+            "/mnt/series/Show": [{"name": "Season 1", "type": "dir"}],
+        })
+        self.assertEqual(
+            propose_destination(
+                "Serie", "Season 1", [sfd("/mnt/series", "Serie", False)],
+                dir_cache=cache,
+            ),
+            "/mnt/series",
+        )
+
+    def test_index_file_infers_the_real_parent_without_inventing_a_subfolder(self):
+        cache = _IndexStub({
+            "/mnt/series/Archivo": [
+                {"name": "Show.S01E01.1080p.mkv", "type": "file"},
+            ],
+        })
+        proposal = propose_destination_with_confidence(
+            "Serie", "Show", [sfd("/mnt/series", "Serie", True)], dir_cache=cache,
+            season=1,
+        )
+        # La carpeta real que contiene el archivo es la evidencia; no se
+        # inventa «Archivo/Show» ni se añade una subcarpeta con el título.
+        self.assertEqual(proposal.destination, "/mnt/series/Archivo")
+        self.assertEqual(proposal.confidence, "alta")
+
+    def test_index_file_from_other_season_does_not_override_same_season(self):
+        cache = _IndexStub({
+            "/mnt/series/T1": [{"name": "Show.S01E01.1080p.mkv", "type": "file"}],
+            "/mnt/series/T2": [{"name": "Show.S02E01.1080p.mkv", "type": "file"}],
+        })
+        proposal = propose_destination_with_confidence(
+            "Serie", "Show", [sfd("/mnt/series", "Serie", True)], dir_cache=cache, season=2,
+        )
+        self.assertEqual(proposal.destination, "/mnt/series/T2")
+
+    def test_index_file_of_another_kind_is_not_used(self):
+        cache = _IndexStub({
+            "/mnt/pelis/Show": [
+                {"name": "Show.S01E01.1080p.mkv", "type": "file"},
+            ],
+        })
+        self.assertEqual(
+            propose_destination(
+                "Película", "Show", [sfd("/mnt/pelis", "Película", False)],
+                dir_cache=cache,
+            ),
+            "/mnt/pelis",
+        )
+
+    def test_index_file_with_another_year_is_not_used(self):
+        cache = _IndexStub({
+            "/mnt/pelis/Dune-1984": [
+                {"name": "Dune.1984.1080p.mkv", "type": "file"},
+            ],
+        })
+        self.assertEqual(
+            propose_destination(
+                "Película", "Dune (2021)", [sfd("/mnt/pelis", "Película", False)],
+                dir_cache=cache,
+            ),
+            "/mnt/pelis",
+        )
+
+    def test_index_file_with_the_same_year_is_used(self):
+        cache = _IndexStub({
+            "/mnt/pelis/Dune-2021": [
+                {"name": "Dune.2021.1080p.mkv", "type": "file"},
+            ],
+        })
+        self.assertEqual(
+            propose_destination(
+                "Película", "Dune (2021)", [sfd("/mnt/pelis", "Película", False)],
+                dir_cache=cache,
+            ),
+            "/mnt/pelis/Dune-2021",
+        )
+
+    def test_index_file_is_limited_to_kind_roots(self):
+        cache = _IndexStub({
+            "/mnt/libros/La-Pelicula": [
+                {"name": "La Pelicula.2020.1080p.mkv", "type": "file"},
+            ],
+        })
+        roots = [sfd("/mnt/pelis", "Película", False), sfd("/mnt/libros", "Libro", False)]
+        self.assertEqual(
+            propose_destination("Película", "La Pelicula (2020)", roots, dir_cache=cache),
+            "/mnt/pelis",
+        )
+
+    def test_index_takes_precedence_over_an_automatic_catalog_destination(self):
+        cache = _IndexStub({
+            "/mnt/series/Show": [
+                {"name": "Show.S01E01.1080p.mkv", "type": "file"},
+            ],
+        })
+        prior = [rec("Show", "/old/catalog/Show", kind="Serie")]
+        proposal = propose_destination_with_confidence(
+            "Serie", "Show", [sfd("/mnt/series", "Serie", True)], prior,
+            dir_cache=cache, season=1,
+        )
+        self.assertEqual(proposal.destination, "/mnt/series/Show")
+        self.assertEqual(proposal.confidence, "alta")
+
+    def test_index_precedes_a_manual_record_of_another_season(self):
+        cache = _IndexStub({
+            "/mnt/series/Show": [
+                {"name": "Show.S02E01.1080p.mkv", "type": "file"},
+            ],
+        })
+        prior = [rec("Show", "/manual/Show", season=1, confidence="manual")]
+        proposal = propose_destination_with_confidence(
+            "Serie", "Show", [sfd("/mnt/series", "Serie", True)], prior,
+            dir_cache=cache, season=2,
+        )
+        # La corrección manual pertenece a otra temporada; el índice describe
+        # la temporada revisada y por eso la propuesta nueva lo prefiere.
+        self.assertEqual(proposal.destination, "/mnt/series/Show")
+
+    def test_manual_catalog_destination_wins_over_the_index(self):
+        cache = _IndexStub({
+            "/mnt/series/Other": [{"name": "Show", "type": "dir"}],
+        })
+        prior = [rec("Show", "/manual/Show", server="", confidence="manual")]
+        proposal = propose_destination_with_confidence(
+            "Serie", "Show", [sfd("/mnt/series", "Serie", True)], prior, dir_cache=cache,
+        )
+        self.assertEqual(proposal.destination, "/manual/Show")
+        self.assertEqual(proposal.confidence, "alta")
+
+    def test_sibling_root_prefix_is_not_used_as_evidence(self):
+        cache = _IndexStub({
+            "/mnt/series-otra/Show": [{"name": "Show", "type": "dir"}],
+        })
+        self.assertEqual(
+            propose_destination(
+                "Serie", "Show", [sfd("/mnt/series", "Serie", True)], dir_cache=cache,
+            ),
+            "/mnt/series/Show",
+        )
 
 
 def sfd(path, kind, subfolder, server=""):

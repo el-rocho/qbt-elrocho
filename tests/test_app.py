@@ -30,6 +30,8 @@ from qbt.app import (
     _load_app_icon,
 )
 from qbt.config import AppConfig, DirectoryConfig, save as save_config
+from qbt.directory_index import IndexLimits
+from qbt.qbittorrent import QBittorrentAuthError
 
 # Fixtures explícitos: la aplicación ya no siembra rutas ni servidores.
 DEFAULT_URL = "http://localhost:8080"
@@ -557,6 +559,221 @@ class MainWindowTests(unittest.TestCase):
         self.window.query_directories()
         self.assertIn("No hay directorios", self.window.directory_status_label.text())
         self.assertEqual(self.requests(), [])
+
+    def _set_index_root(self, path, kind="Serie", subfolder=True):
+        from dataclasses import replace
+        server = self.window._app_config.base_url
+        self.window._app_config = replace(
+            self.window._app_config,
+            directories=(DirectoryConfig(path, kind, server, subfolder),),
+        )
+        self.window._rebuild_directory_tabs()
+        self.window._restore_column_widths()
+
+    def test_recursive_index_is_an_explicit_read_only_action(self):
+        self.assertEqual(self.window.directory_index_button.text(),
+                         "Crear índice recursivo")
+        self.assertNotEqual(self.window.directory_index_button.text(),
+                            self.window.directory_button.text())
+        self.assertIn("30 s", self.window.directory_index_button.toolTip())
+        self.assertIn("no interrumpe",
+                      self.window.index_cancel_button.toolTip().lower())
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"), json.dumps([]))
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        requests = self.requests()
+        self.assertTrue(requests)
+        self.assertEqual({request["method"] for request in requests}, {"GET"})
+        self.assertTrue(all(
+            request["path"].startswith("/api/v2/app/getDirectoryContent?")
+            for request in requests
+        ))
+
+    def test_recursive_index_finds_a_nested_folder_for_the_proposal(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"),
+                   json.dumps([{"name": "Show", "type": "dir"}]))
+        self.route(self.dir_route("/library/Show"),
+                   json.dumps([{"name": "Season 1", "type": "dir"}]))
+        self.route(self.dir_route("/library/Show/Season 1"),
+                   json.dumps([{"name": "S01E01.mkv", "type": "file", "size": 10}]))
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        index = self.window._recursive_index
+        self.assertIsNotNone(index)
+        self.assertTrue(index.complete)
+        self.assertIn("completo", self.window.directory_index_label.text().lower())
+        self.assertIn("3 carpeta(s)", self.window.directory_index_label.text())
+        self.assertEqual(self.window._dir_cache(), index)
+        proposal = self.window.local_group._proposed_destination("Serie", "Season 1", 1)
+        self.assertEqual(proposal.destination, "/library/Show/Season 1")
+        self.assertEqual(proposal.confidence, "alta")
+
+    def test_recursive_index_ignores_a_stale_root_cache(self):
+        self._set_index_root("/library")
+        self.window._directory_cache["/library"] = [
+            {"name": "Viejo", "type": "dir"}
+        ]
+        self.window._directory_cache["/library/Viejo"] = [
+            {"name": "obsoleto.mkv", "type": "file", "size": 1}
+        ]
+        self.route(self.dir_route("/library"),
+                   json.dumps([{"name": "Nuevo", "type": "dir"}]))
+        self.route(self.dir_route("/library/Nuevo"), json.dumps([]))
+
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        index = self.window._recursive_index
+        self.assertIsNotNone(index)
+        assert index is not None
+        self.assertTrue(index.complete)
+        # La raíz se pidió al servidor aunque hubiera un caché previo.
+        self.assertIn(self.dir_route("/library"),
+                      [request["path"] for request in self.requests()])
+        self.assertNotIn("/library/Viejo", index.entries)
+        self.assertNotIn(self.dir_route("/library/Viejo"),
+                         [request["path"] for request in self.requests()])
+        self.assertEqual(
+            [entry["name"] for _path, entry in index.entries_under("/library")],
+            ["Nuevo"],
+        )
+
+    def test_partial_index_preserves_previous_evidence_and_warns(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"),
+                   json.dumps([{"name": "Show", "type": "dir"}]))
+        self.route(self.dir_route("/library/Show"),
+                   json.dumps([{"name": "S01E01.mkv", "type": "file", "size": 1}]))
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        first = self.window._recursive_index
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.assertTrue(first.complete)
+        self.assertIn("/library/Show", first.entries)
+
+        # La segunda pasada no puede releer Show: el resultado es parcial y no
+        # debe borrar la evidencia anterior.
+        self.route(self.dir_route("/library/Show"), b"", status=500)
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        index = self.window._recursive_index
+        self.assertIsNotNone(index)
+        assert index is not None
+        self.assertFalse(index.complete)
+        self.assertIn("/library/Show", index.entries)
+        self.assertEqual(index.entries["/library/Show"][0]["name"], "S01E01.mkv")
+        label = self.window.directory_index_label.text().lower()
+        self.assertIn("parcial", label)
+        self.assertIn("conserv", label)
+        self.assertIn("no se pudieron leer", label)
+
+    def test_partial_index_preserves_unread_root_from_previous_cache(self):
+        self.set_directories([
+            DirectoryConfig("/library", "Serie"),
+            DirectoryConfig("/library2", "Serie"),
+        ])
+        self.window._index_limits = IndexLimits(max_directories=1)
+        self.window._directory_cache["/library2"] = [
+            {"name": "Cache", "type": "dir"}
+        ]
+        self.route(self.dir_route("/library"), json.dumps([]))
+
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        index = self.window._recursive_index
+        self.assertIsNotNone(index)
+        assert index is not None
+        self.assertFalse(index.complete)
+        self.assertIn("/library2", index.entries)
+        self.assertEqual(index.entries["/library2"][0]["name"], "Cache")
+        label = self.window.directory_index_label.text().lower()
+        self.assertIn("parcial", label)
+        self.assertIn("caché anterior", label)
+
+    def test_index_auth_error_without_status_clears_the_session(self):
+        self._set_index_root("/library")
+        self.window._client_for_url(self.base_url)
+        self.window._capabilities = object()
+
+        self.window._on_index_failure(
+            self.window._index_request_id,
+            QBittorrentAuthError("credenciales rechazadas"),
+        )
+
+        self.assertIsNone(self.window._capabilities)
+        label = self.window.directory_index_label.text().lower()
+        self.assertIn("credenciales rechazadas", label)
+        self.assertIn("iniciar sesión", label)
+        self.assertIn("no se reintenta", label)
+
+    def test_recursive_index_partial_result_is_visible_and_not_called_complete(self):
+        self._set_index_root("/library")
+        self.window._index_limits = IndexLimits(max_depth=1)
+        self.route(self.dir_route("/library"),
+                   json.dumps([{"name": "Show", "type": "dir"}]))
+        self.route(self.dir_route("/library/Show"),
+                   json.dumps([{"name": "Season 1", "type": "dir"}]))
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        index = self.window._recursive_index
+        self.assertIsNotNone(index)
+        self.assertFalse(index.complete)
+        self.assertIn("parcial", self.window.directory_index_label.text().lower())
+        self.assertIn("profundidad", self.window.directory_index_label.text().lower())
+        self.assertNotIn("índice completo", self.window.directory_index_label.text().lower())
+        self.assertEqual([r["path"] for r in self.requests()],
+                         [self.dir_route("/library"), self.dir_route("/library/Show")])
+
+    def test_recursive_index_can_be_cancelled_without_installing_partial_data(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"),
+                   json.dumps([{"name": "Show", "type": "dir"}]), delay=0.5)
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: len(self.requests()) >= 1))
+        self.window.cancel_query()
+        self.assertIn("cancelación", self.window.directory_index_label.text().lower())
+        self.assertIn("no se interrumpe",
+                      self.window.directory_index_label.text().lower())
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertIsNone(self.window._recursive_index)
+        self.assertIn("cancelado", self.window.directory_index_label.text().lower())
+
+    def test_changing_url_invalidates_the_recursive_index(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"), json.dumps([]))
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertIsNotNone(self.window._recursive_index)
+        self.window.url_edit.setText("http://127.0.0.1:9")
+        self.assertIsNone(self.window._recursive_index)
+        self.assertIsInstance(self.window._dir_cache(), dict)
+        self.assertEqual(self.window.directory_index_label.text(), "")
+        self.assertFalse(self.window.directory_index_label.isVisible())
+
+    def test_close_while_index_is_active_is_deferred(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"), json.dumps([]), delay=0.5)
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: len(self.requests()) >= 1))
+        self.window.close()
+        self.assertTrue(self.window.isVisible())
+        self.assertTrue(self.window.busy)
+        self.assertTrue(wait_until(lambda: not self.window.isVisible()))
+
+    def test_index_auth_failure_is_visible_and_does_not_install_an_index(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"), b"", status=401)
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertIsNone(self.window._recursive_index)
+        self.assertIn("error al crear el índice",
+                      self.window.directory_index_label.text().lower())
+        self.assertIn("401", self.window.directory_index_label.text())
 
     def test_cancellation_messages_stay_in_origin_tab_after_switching_tab(self):
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY, delay=0.4)

@@ -124,8 +124,15 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   está vacía en instalaciones nuevas; no se crean carpetas automáticamente. Botón
   «Consultar/Actualizar», que consulta **todos** los directorios configurados
   de una vez; cada uno se muestra en su propia pestaña interna con la tabla de
-  archivos y carpetas del nivel inmediato. La lectura **no es recursiva**: solo
-  se lista el nivel inmediato de cada ruta. Las pestañas de carpeta pueden
+  archivos y carpetas del nivel inmediato. Esa lectura **no es recursiva**: solo
+  se lista el nivel inmediato de cada ruta. El botón «Crear índice recursivo»
+  recorre en segundo plano las rutas configuradas con un máximo de 500 carpetas,
+  profundidad 6, 20 000 entradas y un presupuesto de 30 segundos, comprobado
+  entre peticiones. Solo realiza lecturas y puede cancelarse; una petición HTTP
+  en curso no se interrumpe. El estado indica si el recorrido terminó o quedó
+  parcial y sus motivos; una carpeta sin permiso puede parecer vacía, por lo
+  que terminar no garantiza un inventario completo. El índice es temporal y se
+  descarta al cambiar de URL o de carpetas. Las pestañas de carpeta pueden
   recolocarse arrastrándolas con el ratón.
 - **Mensajes por pestaña:** cada consulta escribe su estado (ocupado, éxito,
   error, cancelación y validación de ruta) en la etiqueta de la pestaña donde
@@ -253,13 +260,15 @@ los destinos de las filas revisadas.
   siguen editándose con doble clic). El usuario revisa siempre el destino antes
   de enviar: la aplicación solo propone y nunca impone una ruta.
 
-  **Propuesta automática:** el orden de evidencia es: destino guardado del
-  mismo título y tipo (en series, primero el de la misma temporada); carpeta ya
-  listada cuyo nombre coincide con el título, solo entre los directorios de ese
-  tipo o «Sin determinar» (el listado es temporal y de primer nivel, así que
-  solo se reconoce si ese nivel se consultó antes); raíz del tipo concreto; y,
-  por último, un directorio «Sin determinar» de respaldo. Un destino previo del
-  mismo título y tipo se reutiliza tal cual, sin recalcular su subcarpeta.
+  **Propuesta automática:** primero se comparan los torrents de la última
+  consulta de qBittorrent y se reutiliza su ruta si pertenece a una raíz
+  compatible. Después se buscan coincidencias en las carpetas y archivos
+  indexados, salvo que haya una corrección manual aplicable en el catálogo local;
+  si no las hay, se utiliza el resto del catálogo de revisiones locales y,
+  por último, las raíces configuradas. Si no se ha consultado una fuente o el
+  índice es parcial, la aplicación no conoce necesariamente todas las rutas.
+  Las consultas posteriores no cambian automáticamente las filas ya guardadas:
+  revise o vuelva a añadir el archivo si necesita una nueva propuesta.
 
   Ante varias candidatas equivalentes —varios destinos previos distintos,
   varias carpetas coincidentes con destinos distintos o varias raíces del mismo

@@ -301,6 +301,306 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(_catalog_title_score("Dune (1984)", "Dune (2021)"), 0.0)
         self.assertEqual(_catalog_title_score("Dune", "Dune (2021)"), 0.0)
 
+    def test_remote_destination_rejects_leading_or_trailing_control_characters(self):
+        from qbt.local_review import _remote_save_path
+        self.assertEqual(_remote_save_path("/mnt/archivo/series\n"), "")
+        self.assertEqual(_remote_save_path("\t/mnt/archivo/series"), "")
+
+    def test_remote_save_path_requires_a_compatible_root(self):
+        from qbt.local_review import _remote_save_path
+        roots = ["/mnt/archivo/series"]
+        self.assertEqual(_remote_save_path("/mnt/archivo/series/Show", roots),
+                         "/mnt/archivo/series/Show")
+        # Sin raíces no hay forma de saber si la ruta pertenece al servidor.
+        self.assertEqual(_remote_save_path("/mnt/archivo/series/Show", []), "")
+        # Una ruta absoluta cualquiera no es una raíz configurada.
+        self.assertEqual(_remote_save_path("/etc", roots), "")
+        # El prefijo de una raíz hermana no cuenta como pertenencia.
+        self.assertEqual(_remote_save_path("/mnt/archivo/series-otra/Show", roots), "")
+
+    def test_remote_save_path_rejects_parent_traversal(self):
+        from qbt.local_review import _remote_save_path
+        roots = ["/mnt/archivo/series"]
+        for path in ("/mnt/archivo/series/../etc",
+                     "/mnt/archivo/series/Show/../../fuera",
+                     "/mnt/archivo/series\\..\\fuera"):
+            with self.subTest(path=path):
+                self.assertEqual(_remote_save_path(path, roots), "")
+
+    def test_remote_movie_year_without_parentheses_matches(self):
+        from qbt.local_review import _remote_destination
+        roots = [DirectoryConfig("/mnt/peliculas", "Película", "", True)]
+        result = _remote_destination([{"name": "Dune.2021.1080p.BluRay", "save_path": "/mnt/peliculas/Dune"}],
+                                     "Película", "Dune (2021)", None, roots)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.destination, "/mnt/peliculas/Dune")
+
+    def test_same_season_index_beats_remote_other_season(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/series", "Serie", "", True),
+        ))
+        class Index:
+            def entries_under(self, root):
+                yield "/mnt/series/T2", {"name": "Tierra.de.Mafiosos.S02E08.1080p.mkv", "type": "file"}
+        window.local_group._dir_cache = lambda: Index()
+        window._fill_torrents([{"name": "Tierra.de.Mafiosos.S01E08.1080p.mkv",
+                                "save_path": "/mnt/series/T1"}])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination, "/mnt/series/T2")
+
+    def test_import_prefers_remote_torrent_destination_over_local_directory(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/descargas/series", "Serie", "", True),
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+            "save_path": "/mnt/archivo/series/Tierra-de-mafiosos",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/mnt/archivo/series/Tierra-de-mafiosos")
+
+    def test_remote_destination_requires_a_compatible_kind(self):
+        # Mismo título, pero el remoto se clasifica como película: no prueba
+        # que la serie revisada viva en esa carpeta.
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series", "Serie", "", True),
+            DirectoryConfig("/pelis", "Película", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.2024.1080p.WEB-DL",
+            "save_path": "/pelis/Tierra de Mafiosos",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/series/Tierra de Mafiosos")
+
+    def test_remote_destination_does_not_use_a_similar_title(self):
+        # Un título que solo se parece no demuestra que sea la misma serie.
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.Extendida.S02E08.1080p.WEB-DL",
+            "save_path": "/mnt/archivo/series/Tierra-de-mafiosos",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/mnt/archivo/series/Tierra de Mafiosos")
+
+    def test_remote_conflicting_save_paths_pick_the_first_with_low_confidence(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", True),
+            DirectoryConfig("/mnt/otro/series", "Serie", "", True),
+        ))
+        window._fill_torrents([
+            {"name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+             "save_path": "/mnt/archivo/series/tierra"},
+            {"name": "Tierra.de.Mafiosos.S02E07.1080p.WEB-DL",
+             "save_path": "/mnt/otro/series/tierra"},
+        ])
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, "/mnt/archivo/series/tierra")
+        self.assertEqual(record.confidence, "baja")
+
+    def test_remote_destination_prefers_the_torrent_of_the_same_season(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", True),
+        ))
+        window._fill_torrents([
+            {"name": "Tierra.de.Mafiosos.S01E08.1080p.WEB-DL",
+             "save_path": "/mnt/archivo/series/tierra/t1"},
+            {"name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+             "save_path": "/mnt/archivo/series/tierra/t2"},
+        ])
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, "/mnt/archivo/series/tierra/t2")
+        self.assertEqual(record.confidence, "alta")
+
+    def test_remote_destination_ignores_relative_or_control_save_paths(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series", "Serie", "", True),
+        ))
+        window._fill_torrents([
+            {"name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+             "save_path": "relative/series/tierra"},
+            {"name": "Tierra.de.Mafiosos.S02E07.1080p.WEB-DL",
+             "save_path": "/mnt/archivo/series\ninyectado"},
+        ])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/series/Tierra de Mafiosos")
+
+    def test_remote_destination_ignores_a_path_outside_the_compatible_roots(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series", "Serie", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+            "save_path": "/otro/series/tierra",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/series/Tierra de Mafiosos")
+
+    def test_remote_destination_ignores_a_sibling_root_prefix(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/series", "Serie", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+            "save_path": "/series-otra/tierra",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/series/Tierra de Mafiosos")
+
+    def test_remote_destination_rejects_parent_traversal_inside_a_root(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+            "save_path": "/mnt/archivo/series/../fuera",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/mnt/archivo/series/Tierra de Mafiosos")
+
+    def test_remote_destination_is_not_trusted_without_configured_roots(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=())
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+            "save_path": "/mnt/archivo/series/tierra",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination, "")
+
+    def test_remote_destination_accepts_a_compatible_wildcard_root(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/general", "Sin determinar", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+            "save_path": "/mnt/general/Tierra-de-mafiosos",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/mnt/general/Tierra-de-mafiosos")
+
+    def test_remote_destination_of_another_season_has_low_confidence(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.S01E08.1080p.WEB-DL",
+            "save_path": "/mnt/archivo/series/tierra/t1",
+        }])
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, "/mnt/archivo/series/tierra/t1")
+        self.assertEqual(record.confidence, "baja")
+
+    def test_editing_the_title_recalculates_the_remote_destination(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Otra.Serie.Nueva.S02E01.1080p.WEB-DL",
+            "save_path": "/mnt/archivo/series/otra",
+        }])
+        window.import_files([str(source)])
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/mnt/archivo/series/Tierra de Mafiosos")
+        window.local_table.item(0, 2).setText("Otra Serie Nueva")
+        self.assertEqual(window.local_group._records[0].destination,
+                         "/mnt/archivo/series/otra")
+
+    def test_a_manual_destination_survives_a_title_edit_with_a_remote_match(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", True),
+        ))
+        window._fill_torrents([{
+            "name": "Otra.Serie.Nueva.S02E01.1080p.WEB-DL",
+            "save_path": "/mnt/archivo/series/otra",
+        }])
+        window.import_files([str(source)])
+        combo = window.local_table.cellWidget(0, 5)
+        combo.setEditText("/elegido/a/mano")
+        combo.lineEdit().editingFinished.emit()
+        window.local_table.item(0, 2).setText("Otra Serie Nueva")
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, "/elegido/a/mano")
+        self.assertEqual(record.confidence, "manual")
+
+    def test_querying_remote_torrents_does_not_rewrite_existing_destinations(self):
+        source = self.root / "Tierra.de.Mafiosos.S02E09.1080p.torrent"
+        make_torrent(source)
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/archivo/series", "Serie", "", False),
+        ))
+        window.import_files([str(source)])
+        before = window.local_group._records[0]
+        self.assertEqual(before.destination, "/mnt/archivo/series")
+        window._fill_torrents([{
+            "name": "Tierra.de.Mafiosos.S02E08.1080p.WEB-DL",
+            "save_path": "/mnt/archivo/series/Tierra-de-mafiosos",
+        }])
+        record = window.local_group._records[0]
+        self.assertEqual(record.destination, before.destination)
+        self.assertEqual(record.confidence, before.confidence)
+        self.assertTrue(record.included)
+
     def test_distinct_explicit_movie_years_do_not_inherit_catalog_title(self):
         first = self.root / "Dune.(2021).1080p.torrent"
         second = self.root / "Dune.(1984).1080p.torrent"

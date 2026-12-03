@@ -249,13 +249,14 @@ tipo queda «Sin determinar».
 
 ## Destino propuesto y confianza
 
-La propuesta automática nunca impone una ruta. El orden es: destino guardado de
-la misma serie y temporada; destino guardado del mismo título y tipo; carpeta ya
-listada cuyo nombre coincide con el título; raíz del tipo concreto; y, por
-último, un directorio «Sin determinar» de respaldo. La carpeta existente solo se
-reconoce si ese nivel se consultó antes: el listado es temporal y no recursivo.
-Un destino previo del mismo título y tipo se reutiliza tal cual, sin recalcular
-su subcarpeta.
+La propuesta automática nunca impone una ruta. Primero utiliza las rutas de los
+`torrents` consultados en qBittorrent que coinciden y están dentro de una raíz
+compatible. Si no encuentra una, considera la corrección manual aplicable del
+catálogo local, las carpetas o archivos descargados ya consultados o indexados,
+y después el resto del catálogo local y las raíces. El índice recursivo se crea
+expresamente en «Archivos descargados»; es temporal, tiene límites y se descarta
+al cambiar de URL o de carpetas. Una búsqueda parcial no demuestra que no exista
+una coincidencia. Las consultas no reescriben los destinos ya guardados.
 
 Ante varias candidatas equivalentes —varios destinos previos distintos, varias
 carpetas coincidentes con destinos distintos o varias raíces del mismo tipo— se
