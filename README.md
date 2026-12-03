@@ -8,8 +8,9 @@ qBittorrent, con revisión y aprobación previas.
 
 **Estado: prototipo en desarrollo.** La interfaz mantiene la revisión local de
 `.torrent`, las consultas de solo lectura a la Web API (versión, lista de
-torrents y contenido del nivel inmediato de los directorios configurados) y el
-envío de torrents aprobados por lote. Conserva en SQLite la revisión local, sus
+torrents, contenido del nivel inmediato de los directorios configurados y un
+índice recursivo temporal de hasta tres niveles) y el envío de torrents
+aprobados por lote. Conserva en SQLite la revisión local, sus
 correcciones, destinos elegidos y el historial de envíos, y en un JSON aparte la
 URL y los directorios de descarga. No hay vigilancia; las consultas del servidor
 siguen siendo temporales.
@@ -94,12 +95,13 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
 - **Envío por lote:** el botón «Enviar torrents» recoge únicamente las filas
   marcadas «Incluir» y sin error, exige que todas tengan destino elegido y pide
   una confirmación explícita con la lista de títulos y destinos antes de enviar
-  nada. Los torrents se envían en secuencia con un diálogo de progreso y un
-  aviso agregado al terminar (los errores idénticos se deducen). Un 401/403
-  invalida la sesión y detiene el lote sin reintentos. Cada envío queda anotado
-  en el historial SQLite (qué se envió, cuándo, a qué servidor y con qué
-  resultado); tras un envío exitoso la fila se desmarca automáticamente para no
-  reenviarla, mientras que un fallo la deja marcada para revisarla.
+  nada. Los torrents se envían en secuencia con un diálogo de progreso; si
+  algún envío falla, un modal de errores muestra el detalle y permite copiarlo
+  con «Copiar». Un 401/403 invalida la sesión y detiene el lote sin
+  reintentos. Cada envío queda anotado en el historial SQLite (qué se envió,
+  cuándo, a qué servidor y con qué resultado); tras un envío exitoso la fila se
+  desmarca automáticamente para no reenviarla, mientras que un fallo la deja
+  marcada para revisarla.
 - **Cabecera común de qBittorrent:** URL editable cuando no hay trabajo y no se
   está en modo sin conexión (vacía en instalaciones nuevas), botón «Configuración», «Test conexión» y botón
   «Cancelar Test». Los mensajes de «Test conexión» aparecen en la
@@ -121,19 +123,24 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   Doble clic sobre una fila abre un navegador de carpetas del servidor para
   elegir la ruta sin teclearla, y «Añadir» lo abre directamente para una ruta
   nueva. La lista
-  está vacía en instalaciones nuevas; no se crean carpetas automáticamente. Botón
-  «Consultar/Actualizar», que consulta **todos** los directorios configurados
-  de una vez; cada uno se muestra en su propia pestaña interna con la tabla de
-  archivos y carpetas del nivel inmediato. Esa lectura **no es recursiva**: solo
-  se lista el nivel inmediato de cada ruta. El botón «Crear índice recursivo»
-  recorre en segundo plano las rutas configuradas con un máximo de 500 carpetas,
-  profundidad 6, 20 000 entradas y un presupuesto de 30 segundos, comprobado
-  entre peticiones. Solo realiza lecturas y puede cancelarse; una petición HTTP
-  en curso no se interrumpe. El estado indica si el recorrido terminó o quedó
-  parcial y sus motivos; una carpeta sin permiso puede parecer vacía, por lo
-  que terminar no garantiza un inventario completo. El índice es temporal y se
-  descarta al cambiar de URL o de carpetas. Las pestañas de carpeta pueden
-  recolocarse arrastrándolas con el ratón.
+  está vacía en instalaciones nuevas; no se crean carpetas automáticamente.
+  Botón «Consultar/Actualizar carpetas», que consulta **todos** los directorios
+  configurados de una vez; cada uno se muestra en su propia pestaña interna con
+  la tabla de archivos y carpetas del nivel inmediato. Esa lectura **no es
+  recursiva**: solo se lista el nivel inmediato de cada ruta y su resultado
+  alimenta la propuesta de primer nivel. El botón «Consultar/Actualizar
+  (recursiva tres niveles)» recorre en segundo plano las rutas configuradas con
+  un máximo de **1000 carpetas** —raíces incluidas— y **profundidad 3** (tres
+  niveles de subcarpetas bajo cada raíz), además de 20 000 entradas y un
+  presupuesto de 30 segundos, comprobado entre peticiones; estos dos últimos
+  límites no cambian. Solo realiza lecturas y puede cancelarse con «Cancelar
+  consulta»; una petición HTTP en curso no se interrumpe. El estado indica si el
+  recorrido terminó o quedó parcial y sus motivos; si alguna carpeta no se pudo
+  leer, se abre además un modal con la ruta y el error real. Alcanzar un límite
+  o cancelar no se trata como error y no abre ese modal. Una carpeta sin permiso
+  puede parecer vacía, por lo que terminar no garantiza un inventario completo.
+  El índice es temporal y se descarta al cambiar de URL o de carpetas. Las
+  pestañas de carpeta pueden recolocarse arrastrándolas con el ratón.
 - **Mensajes por pestaña:** cada consulta escribe su estado (ocupado, éxito,
   error, cancelación y validación de ruta) en la etiqueta de la pestaña donde
   se lanzó. El contexto se captura al iniciar la consulta, no al recibir la
@@ -141,6 +148,13 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   usuario cambie de pestaña mientras la consulta está en curso. Las dos
   pestañas tienen tablas separadas: una consulta no vacía, rellena ni
   modifica la tabla de la otra.
+- **Resultados por lote:** si alguna consulta de «Consultar/Actualizar carpetas»
+  o de la consulta inicial falla, se abre un modal de errores con un resumen y
+  el detalle de cada ruta afectada y su mensaje real, no solo un recuento.
+  «Copiar» copia el resumen y el detalle en texto plano al portapapeles y
+  «Entendido» cierra el modal. Cancelar una consulta no abre este modal; en el
+  índice, alcanzar un límite se informa como resultado parcial. El modal no
+  borra los datos válidos ya mostrados ni modifica el índice.
 - **Errores:** se muestran como texto plano (nunca se interpreta HTML, aunque
   la ruta remota contenga `<` o `&`). Un `403` se informa como acceso no
   autorizado. Si falla una consulta se conservan los últimos datos válidos de
@@ -155,8 +169,9 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   o se elija modo sin conexión, se consultan automáticamente los torrents y
   todos los directorios configurados, mostrando un diálogo modal de
   progreso mientras se ejecutan las llamadas secuenciales y, al terminar, un
-  único aviso agregado con el resultado (o los errores) de cada consulta. No se
-  guardan credenciales ni claves.
+  aviso agregado con el resultado de cada consulta; si hubo errores, en su lugar
+  se abre un modal con el detalle y la opción de copiarlo. No se guardan
+  credenciales ni claves.
 
 ### Acceso y funciones
 
@@ -386,6 +401,11 @@ comparte con el navegador.
   `withMetadata=true` y **solo lista el nivel inmediato**, tal como define la
   API oficial (`src/webui/api/appcontroller.cpp`); no se inventan campos ni
   recursividad.
+- **Índice recursivo:** recorre la API nivel a nivel, con **profundidad 3**
+  (tres niveles de subcarpetas bajo cada raíz) y un máximo de **1000 carpetas**
+  leídas, raíces incluidas. Se mantienen el resto de topes del recorrido:
+  **20 000 entradas** y **30 s** comprobados entre peticiones. No se interrumpe
+  una petición HTTP ya iniciada.
 - **Examinar carpetas:** el navegador recorre un nivel por consulta con
   `mode=dirs` (solo carpetas) y depende de los permisos del proceso que ejecuta
   qBittorrent, no de la sesión de la WebUI. Una carpeta que ese proceso no
@@ -399,8 +419,8 @@ comparte con el navegador.
   directorio vacío). El `progress` de cada torrent debe ser un número finito
   entre 0 y 1, y el `type` de cada entrada de directorio debe ser el texto
   `dir` o `file`; en caso contrario la respuesta se rechaza como error.
-- Cancelar marca la consulta para descartar su resultado con una señal
-  cooperativa; no se usa `QThread::terminate()` ni se destruye el hilo. El
+- «Cancelar consulta» marca la consulta para descartar su resultado con una
+  señal cooperativa; no se usa `QThread::terminate()` ni se destruye el hilo. El
   trabajo real no se interrumpe: la ventana **sigue ocupada** hasta que el hilo
   termina y no se permite lanzar otra consulta entretanto, de modo que no se
   acumulan trabajos en el grupo de hilos. La interfaz sigue respondiendo.
@@ -413,8 +433,8 @@ comparte con el navegador.
 - Cada ventana usa su propio `QThreadPool` con un solo hilo; la interfaz no se
   bloquea y se ignora una segunda consulta mientras hay una activa. Las
   consultas de directorio y la consulta inicial se ejecutan en secuencia, una a
-  una, con un diálogo modal de progreso y un único aviso agregado al terminar
-  (los errores idénticos se deduplican).
+  una, con un diálogo modal de progreso y, si hay errores, un modal de detalle
+  con copia al terminar.
 - Los mensajes de error no incluyen la clave ni la URL completa.
 
 ## Base tecnológica prevista

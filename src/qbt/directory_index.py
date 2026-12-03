@@ -36,7 +36,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
-from typing import Callable, Mapping
+from typing import Callable, Mapping, NoReturn
 
 from .destinations import _is_windows_path, _join_path, _safe_component
 from .qbittorrent import QBittorrentAuthError, QBittorrentError
@@ -46,8 +46,8 @@ from .qbittorrent import QBittorrentAuthError, QBittorrentError
 class IndexLimits:
     """Topes de una pasada recursiva; valores deliberadamente conservadores."""
 
-    max_depth: int = 6
-    max_directories: int = 500
+    max_depth: int = 3
+    max_directories: int = 1000
     max_entries: int = 20_000
     # Presupuesto de tiempo comprobado *entre* consultas. Una petición HTTP ya
     # iniciada no se interrumpe; el recorrido termina al volver de ella.
@@ -109,6 +109,20 @@ def _reason_list(reasons: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(reasons))
 
 
+def _raise_with_path(error: QBittorrentError, path: str) -> NoReturn:
+    """Relanza el mismo tipo de error añadiendo la ruta que falló.
+
+    El mensaje de la API no incluye el ``dirPath`` consultado, así que un
+    rechazo de autenticación no diría qué carpeta lo provocó. Se conservan el
+    tipo concreto (``QBittorrentAuthError`` o ``QBittorrentError``) y su
+    ``status_code`` para que la interfaz siga tratándolo como error de sesión.
+    """
+    message = str(error).strip() or error.__class__.__name__
+    if path not in message:
+        message = f"{path}: {message}"
+    raise type(error)(message, getattr(error, "status_code", None)) from error
+
+
 def _sanitize_entries(raw, windows: bool) -> tuple[list[dict], int, list[str]]:
     """Entradas utilizables de un listado, más conteos de descartes.
 
@@ -159,6 +173,10 @@ class DirectoryIndex:
     unsafe_names: tuple[str, ...] = ()
     invalid_entries: int = 0
     limits: IndexLimits = DEFAULT_INDEX_LIMITS
+    # Pares (ruta, error real) de las carpetas que no se pudieron leer. Se
+    # conservan para que la interfaz pueda mostrar el detalle accionable sin
+    # perder la ruta concreta que falló.
+    failures: tuple[tuple[str, str], ...] = ()
 
     def valid_for(self, server: str, roots) -> bool:
         """El índice corresponde al servidor y a las raíces actuales."""
@@ -203,6 +221,7 @@ def build_directory_index(
     entries: dict[str, tuple[dict, ...]] = {}
     reasons: list[str] = []
     failed_paths: list[str] = []
+    failures: list[tuple[str, str]] = []
     unsafe_names: list[str] = []
     invalid_entries = 0
     directories_read = 0
@@ -233,14 +252,15 @@ def build_directory_index(
 
         try:
             raw = client.directory_content(path, with_metadata=True)
-        except QBittorrentAuthError:
+        except QBittorrentAuthError as exc:
             # Un fallo de autenticación, aunque no traiga status_code, invalida
             # toda la sesión: no tiene sentido seguir leyendo ramas.
-            raise
+            _raise_with_path(exc, path)
         except QBittorrentError as exc:
             if getattr(exc, "status_code", None) in {401, 403}:
-                raise
+                _raise_with_path(exc, path)
             failed_paths.append(path)
+            failures.append((path, str(exc).strip() or exc.__class__.__name__))
             continue
         windows = _is_windows_path(path)
         kept, invalid, unsafe = _sanitize_entries(raw, windows)
@@ -308,6 +328,7 @@ def build_directory_index(
         unsafe_names=tuple(unsafe_names),
         invalid_entries=invalid_entries,
         limits=limits,
+        failures=tuple(failures),
     )
 
 
@@ -339,6 +360,12 @@ def merge_indexes(previous: DirectoryIndex, latest: DirectoryIndex) -> Directory
                 folder_count += 1
             else:
                 file_count += 1
+    # Un fallo anterior deja de serlo si esta pasada releyó esa ruta con éxito;
+    # los fallos nuevos mandan y se conservan los de ramas no revisitadas.
+    failures = dict(previous.failures)
+    for path in latest.entries:
+        failures.pop(path, None)
+    failures.update(dict(latest.failures))
     return DirectoryIndex(
         server=latest.server,
         roots=latest.roots,
@@ -346,9 +373,7 @@ def merge_indexes(previous: DirectoryIndex, latest: DirectoryIndex) -> Directory
         complete=False,
         cancelled=latest.cancelled,
         incomplete_reasons=_reason_list(reasons),
-        failed_paths=tuple(dict.fromkeys(
-            previous.failed_paths + latest.failed_paths
-        )),
+        failed_paths=tuple(failures),
         directories_read=len(entries),
         entry_count=sum(len(values) for values in entries.values()),
         folder_count=folder_count,
@@ -358,6 +383,7 @@ def merge_indexes(previous: DirectoryIndex, latest: DirectoryIndex) -> Directory
         )),
         invalid_entries=latest.invalid_entries,
         limits=latest.limits,
+        failures=tuple(failures.items()),
     )
 
 
@@ -415,4 +441,5 @@ def merge_cached_entries(
         unsafe_names=tuple(unsafe_names),
         invalid_entries=invalid_entries,
         limits=index.limits,
+        failures=index.failures,
     )

@@ -11,6 +11,8 @@ destinos previos, la aplicación elige la primera en el orden configurado o de
 listado y la marca con confianza `baja`; el destino solo queda vacío cuando no
 hay candidata, el título no permite una subcarpeta segura o la raíz aplicable
 declara opciones contradictorias. El destino se revisa siempre antes de enviar.
+La consulta normal de carpetas sigue siendo de un nivel; el índice recursivo de
+tres niveles y 1000 carpetas es una acción expresa para mejorar las propuestas.
 
 ## Instalar y abrir
 
@@ -208,10 +210,11 @@ contenedor, la ruta interna puede ser distinta de la del anfitrión aunque la
 WebUI se abra con `localhost`. No convierta automáticamente una ruta en otra.
 
 El diálogo valida el formato absoluto, no la existencia ni los permisos de
-escritura. **Consultar/Actualizar** solo lee el nivel inmediato; no comprueba
-si qBittorrent puede escribir. La aplicación no crea carpetas. La propuesta de
-destino usa ese listado temporal de primer nivel: si el nivel no se ha
-consultado, no reconoce carpetas existentes con el mismo título.
+escritura. **Consultar/Actualizar carpetas** solo lee el nivel inmediato; no
+comprueba si qBittorrent puede escribir. La aplicación no crea carpetas. La
+propuesta de destino usa ese listado temporal de primer nivel: si el nivel no se
+ha consultado, no reconoce carpetas existentes con el mismo título. Para buscar
+en niveles anidados use **Consultar/Actualizar (recursiva tres niveles)**.
 
 Al añadir una temporada nueva, la aplicación compara el título con todo el
 catálogo del servidor sin distinguir mayúsculas, acentos, guiones, puntos u otros
@@ -234,6 +237,55 @@ los del servidor activo. Las revisiones y destinos guardados con una versión
 anterior quedaban «sin servidor»; al abrir esta versión se eliminan del catálogo
 local (los archivos `.torrent` del disco no se tocan).
 
+### Consultar carpetas e índice recursivo
+
+La pestaña **Archivos descargados** ofrece tres acciones de consulta sobre las
+rutas del servidor activo:
+
+- **Consultar/Actualizar carpetas** consulta de una vez **todos** los directorios
+  configurados y muestra cada uno en su propia pestaña interna con el contenido
+  del **nivel inmediato**. No es recursiva: sirve para revisar y actualizar la
+  vista y para que la propuesta reconozca carpetas del primer nivel. Solo lee;
+  no crea, mueve ni borra nada.
+- **Consultar/Actualizar (recursiva tres niveles)** recorre las rutas
+  configuradas en segundo plano y construye un índice temporal con hasta tres
+  niveles de subcarpetas bajo cada raíz. Su propósito es encontrar carpetas
+  anidadas que la consulta de un nivel no ve y mejorar la propuesta de destino;
+  no sustituye la vista de la pestaña ni se ejecuta al abrir la aplicación.
+- **Cancelar consulta** solicita detener la consulta o el índice en curso. La
+  cancelación es cooperativa: se comprueba entre peticiones y no interrumpe una
+  petición HTTP ya iniciada. El resultado se descarta y se conserva la evidencia
+  anterior (los últimos datos válidos o el índice previo); la ventana sigue
+  ocupada hasta que el trabajo termina.
+
+Límites del índice recursivo:
+
+| Límite | Valor |
+|---|---|
+| Profundidad | 3 niveles de subcarpetas bajo cada raíz configurada |
+| Carpetas | 1000 carpetas leídas como máximo, raíces incluidas |
+| Entradas | 20 000 (sin cambios) |
+| Tiempo | 30 s comprobados entre peticiones (sin cambios) |
+
+El resto de límites no cambia: cada respuesta de la Web API sigue limitada a
+2 000 entradas y el tiempo de espera de socket a 6 s de inactividad. Al alcanzar
+un tope, el índice se marca **parcial** y muestra el motivo; no se presenta como
+completo. Una carpeta sin permiso de lectura puede aparecer vacía, porque la API
+no informa de permisos, así que terminar el recorrido no garantiza un inventario
+completo. El índice se descarta al cambiar de URL o de carpetas. Su resultado se
+resume en la etiqueta de estado; si alguna carpeta no se pudo leer, se abre un
+modal con la ruta y el mensaje real. Alcanzar un límite o cancelar solo se marca
+como parcial o cancelado y no abre ese modal.
+
+**Resultados y errores.** Si alguna consulta de carpetas por lotes —la normal o
+la inicial— falla, se abre un modal de errores con un resumen y el detalle por
+ruta del mensaje real. **Copiar** copia el resumen y el detalle en texto plano
+al portapapeles para pegarlo en una incidencia; **Entendido** cierra el modal.
+Alcanzar un límite en el índice o cancelar una consulta no abre este modal: se
+informa como resultado parcial o cancelado. El modal no borra los últimos datos
+válidos de las tablas ni cambia el índice, y no aprueba ni envía torrents. Los
+mismos avisos quedan en la etiqueta de la pestaña correspondiente.
+
 ## Clasificación por nombre
 
 La aplicación interpreta el nombre sin modificar ni enviar el archivo. Reconoce
@@ -254,9 +306,11 @@ La propuesta automática nunca impone una ruta. Primero utiliza las rutas de los
 compatible. Si no encuentra una, considera la corrección manual aplicable del
 catálogo local, las carpetas o archivos descargados ya consultados o indexados,
 y después el resto del catálogo local y las raíces. El índice recursivo se crea
-expresamente en «Archivos descargados»; es temporal, tiene límites y se descarta
-al cambiar de URL o de carpetas. Una búsqueda parcial no demuestra que no exista
-una coincidencia. Las consultas no reescriben los destinos ya guardados.
+expresamente con **Consultar/Actualizar (recursiva tres niveles)** en «Archivos
+descargados»; es temporal, se limita a tres niveles y 1000 carpetas y se
+descarta al cambiar de URL o de carpetas. Una búsqueda parcial no demuestra que
+no exista una coincidencia. Las consultas no reescriben los destinos ya
+guardados.
 
 Ante varias candidatas equivalentes —varios destinos previos distintos, varias
 carpetas coincidentes con destinos distintos o varias raíces del mismo tipo— se
@@ -355,15 +409,15 @@ anidadas con el mismo nombre o similar; la aplicación no mueve datos ya
 descargados ni corrige esa estructura. Revise el destino propuesto antes de
 confirmar: sigue siendo una propuesta y el usuario decide.
 
-Los envíos se ejecutan en secuencia con un diálogo de progreso y un aviso
-agregado al terminar; los errores idénticos se resumen juntos. Un 401/403
-invalida la sesión y detiene el lote sin reintentos. Si el servidor rechaza el
-archivo por no ser un torrent válido (HTTP 415) o devuelve «Fails.», se registra
-el error y se continúa con el resto del lote. Cada envío queda anotado en el
-historial SQLite (qué, cuándo, a qué servidor y con qué resultado), junto al
-catálogo; no se guarda el archivo torrent ni credenciales. Tras un envío
-exitoso, la fila se desmarca automáticamente; si el envío falla, sigue marcada
-para reintentarlo o revisarlo.
+Los envíos se ejecutan en secuencia con un diálogo de progreso; si algún envío
+falla, un modal de errores muestra el detalle por elemento y permite copiarlo
+con **Copiar**. Un 401/403 invalida la sesión y detiene el lote sin reintentos.
+Si el servidor rechaza el archivo por no ser un torrent válido (HTTP 415) o
+devuelve «Fails.», se registra el error y se continúa con el resto del lote.
+Cada envío queda anotado en el historial SQLite (qué, cuándo, a qué servidor y
+con qué resultado), junto al catálogo; no se guarda el archivo torrent ni
+credenciales. Tras un envío exitoso, la fila se desmarca automáticamente; si el
+envío falla, sigue marcada para reintentarlo o revisarlo.
 
 El envío necesita una conexión configurada y, si el servidor la exige, la sesión
 iniciada. Sin conexión o sin filas marcadas, el botón no envía nada y lo indica.
@@ -422,16 +476,20 @@ versión a mano. No comparta su catálogo sin revisar rutas y metadatos personal
   nuevo, aparte únicamente el JSON y reabra; no borre el catálogo ni el INI.
 - **Fallo al guardar:** el diálogo permanece abierto, el aviso indica que no se
   guardó y la configuración en memoria no se sustituye por el borrador.
-- **Consulta en curso:** cancelar descarta el resultado, pero espera a que termine
-  la petición. Cerrar la ventana también espera sin destruir el trabajador.
+- **Consulta en curso:** «Cancelar consulta» descarta el resultado, pero espera
+  a que termine la petición; no interrumpe la petición HTTP ya iniciada. Cerrar
+  la ventana también espera sin destruir el trabajador.
+- **Consulta con errores:** el modal muestra el resumen, la ruta y el mensaje
+  real de cada fallo; «Copiar» guarda el informe en el portapapeles y
+  «Entendido» lo cierra. Los últimos datos válidos de cada tabla se conservan.
 - **Carpeta doble al descargar:** si activó la subcarpeta en esa raíz y el torrent
   ya incluye su propia carpeta, qBittorrent puede crear dos niveles anidados. La
   aplicación no mueve los datos ya descargados; desmarque la casilla si no la
   necesita y elija el destino antes de enviar.
 
-En esta fase los lotes usan progreso modal y un aviso agregado al terminar. El
-progreso no modal y el almacén seguro opcional de credenciales son fases
-posteriores. El aislamiento de destinos por servidor, la importación de la
+En esta fase los lotes usan progreso modal y un modal de detalle de errores con
+copia. El progreso no modal y el almacén seguro opcional de credenciales son
+fases posteriores. El aislamiento de destinos por servidor, la importación de la
 carpeta del servidor, el envío con aprobación por lote y la casilla de
 subcarpeta por directorio (JSON versión 6 y migración desde la versión 5) están
 implementados y cubiertos por pruebas automáticas; no se ha repetido una

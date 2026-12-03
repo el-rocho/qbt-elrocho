@@ -26,12 +26,13 @@ from qbt.app import (
     IDLE_DIRECTORY_TEXT,
     IDLE_TORRENTS_TEXT,
     ORGANIZATION,
+    ErrorDetailsDialog,
     MainWindow,
     _load_app_icon,
 )
 from qbt.config import AppConfig, DirectoryConfig, save as save_config
-from qbt.directory_index import IndexLimits
-from qbt.qbittorrent import QBittorrentAuthError
+from qbt.directory_index import DirectoryIndex, IndexLimits
+from qbt.qbittorrent import QBittorrentAuthError, QBittorrentError
 
 # Fixtures explícitos: la aplicación ya no siembra rutas ni servidores.
 DEFAULT_URL = "http://localhost:8080"
@@ -283,10 +284,15 @@ class MainWindowTests(unittest.TestCase):
         # Los diálogos modales se simulan: evitan bloquear las pruebas offscreen.
         self._warning_patch = mock.patch("qbt.app.QMessageBox.warning")
         self._info_patch = mock.patch("qbt.app.QMessageBox.information")
+        # La ventana de detalle es modal; en pruebas se simula su exec para no
+        # bloquear el bucle de eventos, pero se conserva el contenido mostrado.
+        self._error_dialog_patch = mock.patch("qbt.app.ErrorDetailsDialog.exec")
         self.warning_mock = self._warning_patch.start()
         self.info_mock = self._info_patch.start()
+        self.error_dialog_mock = self._error_dialog_patch.start()
         self.addCleanup(self._warning_patch.stop)
         self.addCleanup(self._info_patch.stop)
+        self.addCleanup(self._error_dialog_patch.stop)
         # Preferencias aisladas: nunca se toca ~/.config/el-rocho real.
         self.prefs = tempfile.TemporaryDirectory()
         self.addCleanup(self.prefs.cleanup)
@@ -570,11 +576,40 @@ class MainWindowTests(unittest.TestCase):
         self.window._rebuild_directory_tabs()
         self.window._restore_column_widths()
 
-    def test_recursive_index_is_an_explicit_read_only_action(self):
+    def test_directory_action_buttons_have_required_labels_and_right_alignment(self):
+        self.assertEqual(self.window.directory_config_button.text(),
+                         "Configurar carpetas")
+        self.assertEqual(self.window.directory_button.text(),
+                         "Consultar/Actualizar carpetas")
         self.assertEqual(self.window.directory_index_button.text(),
-                         "Crear índice recursivo")
+                         "Consultar/Actualizar (recursiva tres niveles)")
+        self.assertEqual(self.window.index_cancel_button.text(),
+                         "Cancelar consulta")
+        row = self.window.directory_buttons_row
+        widgets = [
+            row.itemAt(index).widget() for index in range(row.count())
+            if row.itemAt(index).widget() is not None
+        ]
+        self.assertEqual(widgets[-2], self.window.directory_index_button)
+        self.assertEqual(widgets[-1], self.window.index_cancel_button)
+        spacer = next(
+            index for index in range(row.count())
+            if row.itemAt(index).spacerItem() is not None
+        )
+        self.assertGreater(row.indexOf(self.window.directory_index_button), spacer)
+        self.assertGreater(row.indexOf(self.window.index_cancel_button), spacer)
+        self.assertEqual(
+            {self.window.directory_config_button.text(),
+             self.window.directory_button.text()},
+            {"Configurar carpetas", "Consultar/Actualizar carpetas"},
+        )
+
+    def test_recursive_index_is_an_explicit_read_only_action(self):
         self.assertNotEqual(self.window.directory_index_button.text(),
                             self.window.directory_button.text())
+        self.assertIn("1000", self.window.directory_index_button.toolTip())
+        self.assertIn("profundidad 3",
+                      self.window.directory_index_button.toolTip().lower())
         self.assertIn("30 s", self.window.directory_index_button.toolTip())
         self.assertIn("no interrumpe",
                       self.window.index_cancel_button.toolTip().lower())
@@ -603,8 +638,12 @@ class MainWindowTests(unittest.TestCase):
         index = self.window._recursive_index
         self.assertIsNotNone(index)
         self.assertTrue(index.complete)
-        self.assertIn("completo", self.window.directory_index_label.text().lower())
-        self.assertIn("3 carpeta(s)", self.window.directory_index_label.text())
+        label = self.window.directory_index_label.text()
+        self.assertIn("completo", label.lower())
+        self.assertIn("3 carpeta(s)", label)
+        # Mensaje resumido: una sola línea y sin notas largas de la etapa previa.
+        self.assertNotIn("\n", label)
+        self.assertNotIn("Las propuestas", label)
         self.assertEqual(self.window._dir_cache(), index)
         proposal = self.window.local_group._proposed_destination("Serie", "Season 1", 1)
         self.assertEqual(proposal.destination, "/library/Show/Season 1")
@@ -726,8 +765,151 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn("parcial", self.window.directory_index_label.text().lower())
         self.assertIn("profundidad", self.window.directory_index_label.text().lower())
         self.assertNotIn("índice completo", self.window.directory_index_label.text().lower())
+        # Alcanzar el límite no es un error: se resume como parcial, sin modal.
+        self.error_dialog_mock.assert_not_called()
+        self.assertIsNone(self.window._last_issue)
         self.assertEqual([r["path"] for r in self.requests()],
                          [self.dir_route("/library"), self.dir_route("/library/Show")])
+
+    def test_limit_only_rerun_does_not_reopen_historical_failures(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"),
+                   json.dumps([{"name": "Show", "type": "dir"}]))
+        self.route(self.dir_route("/library/Show"), b"", status=500)
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        index = self.window._recursive_index
+        self.assertIsNotNone(index)
+        assert index is not None
+        self.assertIn("/library/Show", dict(index.failures))
+        self.error_dialog_mock.assert_called_once()
+
+        # Segunda pasada: solo alcanza el límite de carpetas, sin fallos nuevos.
+        self.error_dialog_mock.reset_mock()
+        self.window._last_issue = None
+        self.window._index_limits = IndexLimits(max_directories=1)
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        # El índice mezclado conserva el fallo histórico para las búsquedas,
+        # pero el modal no debe reabrirse si esta pasada no falló.
+        self.error_dialog_mock.assert_not_called()
+        self.assertIsNone(self.window._last_issue)
+        index = self.window._recursive_index
+        self.assertIsNotNone(index)
+        assert index is not None
+        self.assertIn("/library/Show", dict(index.failures))
+
+    def test_batch_error_reports_omitted_and_sanitizes_server_message(self):
+        self.window._batch_total = 2
+        self.window._batch_outcomes = [(False, "send:/tmp/ejemplo.torrent", "fallo\n\u202edetalle")]
+        self.window._finish_batch()
+        assert self.window._last_issue is not None
+        _title, summary, details = self.window._last_issue
+        self.assertIn("1 de 2", summary)
+        self.assertIn("1 sin intentar", summary)
+        self.assertNotIn("\u202e", details)
+        self.assertIn(r"\n", details)
+
+    def test_index_issue_preserves_detailed_error_and_sanitizes_roots(self):
+        path = "/library/Show"
+        error = "fallo " + "x" * 170 + " motivo final"
+        index = DirectoryIndex(server=self.base_url, roots=("/library/\u202eabc",), entries={},
+                               complete=False, cancelled=False, incomplete_reasons=("error",),
+                               failed_paths=(path,), directories_read=0, entry_count=0,
+                               folder_count=0, file_count=0, failures=((path, error),))
+        details = self.window._index_issue_details(index)
+        self.assertIn("motivo final", details)
+        self.assertNotIn("\u202e", details)
+
+    def test_index_issue_preserves_long_paths(self):
+        path = "/library/" + "a" * 170 + "/serie-final"
+        index = DirectoryIndex(server=self.base_url, roots=("/library",), entries={},
+                               complete=False, cancelled=False, incomplete_reasons=("error",),
+                               failed_paths=(path,), directories_read=0, entry_count=0,
+                               folder_count=0, file_count=0, failures=((path, "HTTP 500"),))
+        self.assertIn(path, self.window._index_issue_details(index))
+
+    def test_index_issue_details_neutralizes_control_and_bidi_names(self):
+        index = DirectoryIndex(
+            server=self.base_url,
+            roots=("/library",),
+            entries={},
+            complete=False,
+            cancelled=False,
+            incomplete_reasons=("3 entrada(s) omitidas por nombre no seguro",),
+            failed_paths=(),
+            directories_read=0,
+            entry_count=0,
+            folder_count=0,
+            file_count=0,
+            unsafe_names=("evil\x1b[31m\n\u202efile.mkv",),
+        )
+        details = self.window._index_issue_details(index)
+        self.assertNotIn("\x1b", details)
+        self.assertNotIn("\u202e", details)
+        self.assertIn("u001b", details.lower())
+        self.assertIn("u202e", details.lower())
+        self.assertNotIn("\nfile.mkv", details)
+
+    def test_index_failure_opens_own_modal_with_real_path_and_error(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"),
+                   json.dumps([{"name": "Show", "type": "dir"}]))
+        self.route(self.dir_route("/library/Show"), b"", status=500)
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertIsNotNone(self.window._last_issue)
+        title, summary, details = self.window._last_issue
+        self.assertIn("error", title.lower())
+        self.assertIn("1", summary)
+        self.assertIn("/library/Show", details)
+        self.assertIn("HTTP 500", details)
+        self.error_dialog_mock.assert_called_once()
+        self.assertIn("parcial", self.window.directory_index_label.text().lower())
+
+    def test_index_total_failure_opens_own_modal_with_the_real_error(self):
+        self._set_index_root("/library")
+        self.window._on_index_failure(
+            self.window._index_request_id,
+            QBittorrentError("HTTP 500: servidor no disponible", status_code=500),
+        )
+        self.assertIsNotNone(self.window._last_issue)
+        _title, _summary, details = self.window._last_issue
+        self.assertIn("/library", details)
+        self.assertIn("HTTP 500: servidor no disponible", details)
+        self.error_dialog_mock.assert_called_once()
+
+    def test_index_auth_error_modal_names_the_concrete_failing_path(self):
+        self._set_index_root("/library")
+        self.route(self.dir_route("/library"),
+                   json.dumps([{"name": "Show", "type": "dir"}]))
+        self.route(self.dir_route("/library/Show"), b"", status=401)
+        self.window.query_directory_index()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertIsNone(self.window._recursive_index)
+        issue = self.window._last_issue
+        self.assertIsNotNone(issue)
+        assert issue is not None
+        _title, _summary, details = issue
+        self.assertIn("/library/Show", details)
+        self.assertIn("401", details)
+
+    def test_error_dialog_copies_details_and_has_entendido(self):
+        dialog = ErrorDetailsDialog(
+            "Errores al crear el índice",
+            "Una carpeta no se pudo leer.",
+            "/library/Show\nHTTP 500: fallo interno",
+        )
+        self.assertEqual(dialog.ok_button.text(), "Entendido")
+        self.assertEqual(dialog.copy_button.text(), "Copiar")
+        dialog._copy()
+        copied = QApplication.clipboard().text()
+        self.assertIn("Una carpeta no se pudo leer.", copied)
+        self.assertIn("/library/Show", copied)
+        self.assertIn("HTTP 500: fallo interno", copied)
+        dialog.close()
+        dialog.deleteLater()
 
     def test_recursive_index_can_be_cancelled_without_installing_partial_data(self):
         self._set_index_root("/library")
@@ -742,6 +924,28 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertIsNone(self.window._recursive_index)
         self.assertIn("cancelado", self.window.directory_index_label.text().lower())
+
+    def test_queued_index_signals_are_ignored_after_cancel(self):
+        self._set_index_root("/library")
+        self.window._indexing = True
+        self.window._cancel_requested = True
+        capabilities = object()
+        self.window._capabilities = capabilities
+        before = self.window.directory_index_label.text()
+
+        # Señales emitidas antes de cancelar pueden entregarse después en Qt.
+        self.window._on_index_progress(
+            self.window._index_request_id, 2, 3, "/library/Show"
+        )
+        self.window._on_index_failure(
+            self.window._index_request_id,
+            QBittorrentAuthError("credenciales rechazadas", status_code=401),
+        )
+
+        self.assertEqual(self.window.directory_index_label.text(), before)
+        self.assertIsNone(self.window._last_issue)
+        self.assertIs(self.window._capabilities, capabilities)
+        self.error_dialog_mock.assert_not_called()
 
     def test_changing_url_invalidates_the_recursive_index(self):
         self._set_index_root("/library")
@@ -981,8 +1185,14 @@ class MainWindowTests(unittest.TestCase):
         self.route(self.dir_route(paths[1]), b"", status=500)
         self.window.query_directories()
         self.assertTrue(wait_until(lambda: not self.window.busy))
-        self.warning_mock.assert_called_once()
-        self.assertIn("2 consultas afectadas", self.warning_mock.call_args.args[2])
+        # Un solo diálogo propio, con ambas rutas y el error real de cada una.
+        self.error_dialog_mock.assert_called_once()
+        self.warning_mock.assert_not_called()
+        _title, summary, details = self.window._last_issue
+        self.assertIn("2", summary)
+        for path in paths:
+            self.assertIn(path, details)
+        self.assertEqual(details.count("HTTP 500"), 2)
 
     # --- envío de torrents ---------------------------------------------
 
@@ -1068,7 +1278,32 @@ class MainWindowTests(unittest.TestCase):
         sends = self.window.local_group._catalog.list_sends()
         self.assertEqual([s.result for s in sends], ["error", "error"])
         self.assertTrue(all("Fails." in s.message for s in sends))
-        self.warning_mock.assert_called_once()
+        self.warning_mock.assert_not_called()
+        self.error_dialog_mock.assert_called_once()
+        _title, summary, details = self.window._last_issue
+        self.assertIn("2 de 2", summary)
+        self.assertIn("Fails.", details)
+
+    def test_send_error_modal_keeps_the_full_source_path(self):
+        first = self._import_included()
+        second = self._import_included(
+            "DEMO.Serie.S02E02.torrent", byte=b"b"
+        )
+        self.route("/api/v2/torrents/add", "Fails.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        issue = self.window._last_issue
+        self.assertIsNotNone(issue)
+        assert issue is not None
+        _title, _summary, details = issue
+        self.assertIn(str(first), details)
+        self.assertIn(str(second), details)
+        self.assertIn("DEMO Serie", details)
+        # El detalle no vuelca el contexto interno del lote.
+        self.assertNotIn("send:", details)
 
     def test_version_query_uses_common_header_and_keeps_both_tables(self):
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)

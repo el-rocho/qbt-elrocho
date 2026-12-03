@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QTableWidget,
@@ -142,6 +143,47 @@ def _is_auth_error(error: object) -> bool:
     if isinstance(error, QBittorrentAuthError):
         return True
     return getattr(error, "status_code", None) in {401, 403}
+
+
+_BIDI_CONTROLS = frozenset({
+    "\u061c",
+    "\u200e", "\u200f",
+    "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+    "\u2066", "\u2067", "\u2068", "\u2069",
+})
+
+
+def _display_text(value: object, *, limit: int | None = 160) -> str:
+    """Representación en una sola línea, sin controles ni marcas bidi.
+
+    Los nombres y mensajes del servidor no son de fiar: un salto de línea o una
+    secuencia de control podría falsear el informe modal o inyectar secuencias
+    al copiarlo. Se escapan como texto visible en lugar de mostrarse crudos.
+    """
+    text = str(value)
+    safe = []
+    for char in text:
+        code = ord(char)
+        if char == "\n":
+            safe.append("\\n")
+        elif char == "\r":
+            safe.append("\\r")
+        elif char == "\t":
+            safe.append("\\t")
+        elif (
+            code < 32
+            or code == 127
+            or 0x80 <= code <= 0x9F
+            or char in _BIDI_CONTROLS
+            or char in {"\u2028", "\u2029"}
+        ):
+            safe.append(f"\\u{code:04x}")
+        else:
+            safe.append(char)
+    rendered = "".join(safe)
+    if limit is not None and len(rendered) > limit:
+        rendered = rendered[:limit] + "…"
+    return rendered or "(vacío)"
 
 
 _STATE_LABELS = {
@@ -322,6 +364,49 @@ class BatchProgressDialog(QDialog):
         self.cancelled.emit()
 
 
+class ErrorDetailsDialog(QDialog):
+    """Aviso modal propio con detalle copiable y un único botón «Entendido».
+
+    Se usa para errores que aportan información accionable (ruta concreta y
+    mensaje real). No se emplea para límites alcanzados ni cancelaciones: esos
+    casos son resultados parciales, no fallos.
+    """
+
+    def __init__(self, title: str, summary: str, details: str,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setModal(True)
+        self.setMinimumSize(640, 360)
+        self.resize(760, 420)
+        self._copy_text = f"{summary}\n\n{details}".strip()
+        layout = QVBoxLayout(self)
+        self.summary_label = QLabel(summary)
+        self.summary_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary_label.setWordWrap(True)
+        layout.addWidget(self.summary_label)
+        self.detail_edit = QPlainTextEdit(details)
+        self.detail_edit.setReadOnly(True)
+        self.detail_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        layout.addWidget(self.detail_edit, 1)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.copy_button = QPushButton("Copiar")
+        self.copy_button.setToolTip("Copia el resumen y el detalle al portapapeles.")
+        self.copy_button.clicked.connect(self._copy)
+        buttons.addWidget(self.copy_button)
+        self.ok_button = QPushButton("Entendido")
+        self.ok_button.setDefault(True)
+        self.ok_button.clicked.connect(self.accept)
+        buttons.addWidget(self.ok_button)
+        layout.addLayout(buttons)
+
+    def _copy(self) -> None:
+        QApplication.clipboard().setText(self._copy_text)
+        self.copy_button.setText("Copiado")
+
+
 def _create_settings() -> QSettings:
     """Preferencias propias en INI dentro del perfil del usuario.
 
@@ -411,6 +496,10 @@ class MainWindow(QMainWindow):
         self._index_task: _DirectoryIndexTask | None = None
         self._index_request_id = 0
         self._indexing = False
+        # Último detalle de error mostrado (título, resumen, detalle). Facilita
+        # trazabilidad y pruebas sin depender del ciclo de vida del diálogo Qt.
+        self._last_issue: tuple[str, str, str] | None = None
+        self._issue_dialog: ErrorDetailsDialog | None = None
         # Registros del lote de envío activo (clave: ruta de origen), para
         # poder registrar el historial cuando llega el resultado de cada uno.
         self._send_records: dict[str, LocalRecord] = {}
@@ -528,15 +617,20 @@ class MainWindow(QMainWindow):
         directory_page = QWidget()
         directory_layout = QVBoxLayout(directory_page)
         directory_row = QHBoxLayout()
+        self.directory_buttons_row = directory_row
         self.directory_config_button = QPushButton("Configurar carpetas")
         self.directory_config_button.clicked.connect(self._open_directory_config)
         directory_row.addWidget(self.directory_config_button)
-        self.directory_button = QPushButton("Consultar/Actualizar")
+        self.directory_button = QPushButton("Consultar/Actualizar carpetas")
         self.directory_button.clicked.connect(self.query_directories)
         directory_row.addWidget(self.directory_button)
+        # Las dos acciones de la derecha quedan alineadas en la misma fila.
+        directory_row.addStretch(1)
         # Acción expresa: el listado normal sigue siendo de un solo nivel. Este
         # botón lanza una lectura recursiva acotada, cancelable y de solo lectura.
-        self.directory_index_button = QPushButton("Crear índice recursivo")
+        self.directory_index_button = QPushButton(
+            "Consultar/Actualizar (recursiva tres niveles)"
+        )
         self.directory_index_button.setToolTip(
             "Lee en segundo plano las carpetas y archivos del servidor desde las "
             f"rutas configuradas, hasta {self._index_limits.max_directories} "
@@ -547,14 +641,13 @@ class MainWindow(QMainWindow):
         )
         self.directory_index_button.clicked.connect(self.query_directory_index)
         directory_row.addWidget(self.directory_index_button)
-        self.index_cancel_button = QPushButton("Cancelar índice")
+        self.index_cancel_button = QPushButton("Cancelar consulta")
         self.index_cancel_button.setToolTip(
             "Solicita cancelar entre peticiones; no interrumpe la petición HTTP "
             "en curso, que puede tardar hasta el timeout de la conexión."
         )
         self.index_cancel_button.clicked.connect(self.cancel_query)
         directory_row.addWidget(self.index_cancel_button)
-        directory_row.addStretch(1)
         directory_layout.addLayout(directory_row)
 
         self.directory_status_label = QLabel(IDLE_DIRECTORY_TEXT)
@@ -811,22 +904,76 @@ class MainWindow(QMainWindow):
         label.setVisible(bool(message))
 
     def _index_message(self, index: DirectoryIndex) -> str:
-        """Resumen honesto: nunca llama completo a un índice truncado."""
+        """Resumen breve y honesto: un índice truncado nunca se llama completo."""
         state = "completo" if index.complete else "parcial"
         text = (
-            f"Índice {state}: {index.directories_read} carpeta(s) en el índice, "
-            f"{index.folder_count} subcarpeta(s) y {index.file_count} archivo(s) "
-            "desde las rutas configuradas."
+            f"Índice {state}: {index.directories_read} carpeta(s), "
+            f"{index.folder_count} subcarpeta(s) y {index.file_count} archivo(s)."
         )
         if not index.complete:
-            text += " Motivo: " + "; ".join(index.incomplete_reasons) + "."
-            text += " Las propuestas solo pueden usar lo que sí se indexó."
-        else:
-            text += (
-                " Una carpeta sin permiso de lectura puede aparecer vacía: la API "
-                "no distingue ese caso."
-            )
+            text += " " + "; ".join(index.incomplete_reasons) + "."
         return text
+
+    def _show_issue_dialog(self, title: str, summary: str, details: str) -> None:
+        """Muestra un error accionable en una ventana modal propia."""
+        self._last_issue = (title, summary, details)
+        if self._closing:
+            return
+        dialog = ErrorDetailsDialog(title, summary, details, self)
+        self._issue_dialog = dialog
+        try:
+            dialog.exec()
+        finally:
+            self._issue_dialog = None
+            dialog.deleteLater()
+
+    def _index_issue_details(self, index: DirectoryIndex) -> str:
+        """Detalle con la ruta y el mensaje real de cada carpeta fallida."""
+        lines = [
+            f"Servidor: {_display_text(index.server or '(sin conexión)', limit=None)}",
+            "Rutas configuradas: " + (", ".join(_display_text(root, limit=None) for root in index.roots) or "(ninguna)"),
+        ]
+        if index.failures:
+            lines.extend(("", "Carpetas que no se pudieron leer:"))
+            for path, error in index.failures:
+                lines.extend((
+                    _display_text(path, limit=None),
+                    f"  {_display_text(error, limit=4096)}",
+                ))
+        extras = []
+        if index.unsafe_names:
+            shown = ", ".join(
+                _display_text(name) for name in index.unsafe_names[:10]
+            )
+            remaining = len(index.unsafe_names) - 10
+            if remaining > 0:
+                shown += f" … (+{remaining} más)"
+            extras.append(
+                f"Nombres omitidos por seguridad ({len(index.unsafe_names)}): "
+                + shown
+            )
+        if index.invalid_entries:
+            extras.append(
+                f"Entradas no válidas omitidas: {index.invalid_entries}"
+            )
+        if extras:
+            lines.extend(("", *extras))
+        return "\n".join(lines)
+
+    def _show_index_failures(self, index: DirectoryIndex) -> None:
+        """Un fallo de rama es interesante: se detalla sin confundirlo con un límite."""
+        if not index.failures or self._closing:
+            return
+        count = len(index.failures)
+        summary = (
+            f"{count} carpeta(s) no se pudieron leer; el resto del índice sí se "
+            "conserva. Revisa las rutas y el error para decidir si reintentar."
+        )
+        self._show_issue_dialog(
+            "Errores al leer carpetas del índice",
+            summary,
+            self._index_issue_details(index),
+        )
 
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
@@ -1061,6 +1208,7 @@ class MainWindow(QMainWindow):
             )
             return
         client = self._client_for_url(server)
+        self._last_issue = None
         self._index_request_id += 1
         request_id = self._index_request_id
         signals = _IndexSignals()
@@ -1093,7 +1241,11 @@ class MainWindow(QMainWindow):
 
     def _on_index_progress(self, request_id: int, directories_read: int,
                            entry_count: int, path: str) -> None:
-        if request_id != self._index_request_id or not self._indexing:
+        if (
+            request_id != self._index_request_id
+            or not self._indexing
+            or self._cancel_requested
+        ):
             return
         self._set_index_label(
             f"Indexando… {directories_read} carpeta(s), {entry_count} entrada(s). "
@@ -1112,6 +1264,10 @@ class MainWindow(QMainWindow):
                 "color: #9a6700;",
             )
             return
+        # Los fallos que interesan al usuario son los de esta pasada; los del
+        # índice anterior se conservan para búsquedas, pero no deben reabrir un
+        # modal cuando la pasada nueva solo alcanzó un límite.
+        fresh = index
         roots = tuple(directory.path for directory in self._directories())
         if index.server != self._current_server() or index.roots != roots:
             self._set_index_label(
@@ -1132,11 +1288,12 @@ class MainWindow(QMainWindow):
         self._recursive_index = index
         style = "" if index.complete else "color: #9a6700;"
         self._set_index_label(self._index_message(index), style)
+        self._show_index_failures(fresh)
 
     def _on_index_failure(self, request_id: int, error) -> None:
-        if request_id != self._index_request_id:
+        if request_id != self._index_request_id or self._cancel_requested:
             return
-        message = str(error)
+        message = _display_text(error, limit=400)
         if _is_auth_error(error):
             if self._client is not None:
                 self._client.clear_session()
@@ -1150,6 +1307,19 @@ class MainWindow(QMainWindow):
         self._set_index_label(
             f"Error al crear el índice recursivo: {message}",
             "color: #b00020;",
+        )
+        roots = tuple(directory.path for directory in self._directories())
+        details = "\n".join((
+            f"Servidor: {_display_text(self._current_server() or '(sin conexión)', limit=None)}",
+            "Rutas configuradas: " + (", ".join(_display_text(root, limit=None) for root in roots) or "(ninguna)"),
+            "",
+            f"Error real: {_display_text(error, limit=800)}",
+        ))
+        self._show_issue_dialog(
+            "Error al crear el índice recursivo",
+            "No se pudo completar la consulta recursiva. Se conserva el índice "
+            "anterior si existía.",
+            details,
         )
 
     def _on_index_finished(self, request_id: int) -> None:
@@ -1377,6 +1547,7 @@ class MainWindow(QMainWindow):
         self._run_batch(items, "Consulta inicial")
 
     def _run_batch(self, items: list[tuple], title: str) -> None:
+        self._last_issue = None
         self._batch = True
         self._pending = list(items)
         self._batch_outcomes = []
@@ -1423,11 +1594,15 @@ class MainWindow(QMainWindow):
         if context == "torrents":
             return "Torrents"
         if context.startswith("directory:"):
-            return f"Directorio {context.split(':', 1)[1]}"
+            return f"Directorio {_display_text(context.split(':', 1)[1], limit=None)}"
         if context.startswith("send:"):
             source = context.split(":", 1)[1]
             record = self._send_records.get(source)
-            return record.title if record is not None else Path(source).name
+            title = record.title if record is not None else Path(source).name
+            label = _display_text(title or Path(source).name)
+            # El nombre base no basta: dos torrents pueden llamarse igual y
+            # venir de rutas distintas. La ruta es local, no una credencial.
+            return f"{label} — {_display_text(source, limit=None)}"
         return context
 
     def _aggregate_batch_outcomes(self, outcomes: list[tuple]) -> list[str]:
@@ -1461,12 +1636,25 @@ class MainWindow(QMainWindow):
         self._batch_outcomes = []
         if not outcomes:
             return
+        errors = [outcome for outcome in outcomes if not outcome[0]]
+        if errors:
+            # Un solo diálogo con todas las rutas y sus errores reales.
+            omitted = max(0, self._batch_total - len(outcomes))
+            summary = (
+                f"{len(errors)} de {max(self._batch_total, len(outcomes))} consultas fallaron. "
+                + (f"{omitted} sin intentar. " if omitted else "")
+                + "Revisa el detalle para decidir si reintentar."
+            )
+            details = "\n\n".join(
+                f"{self._batch_item_label(context)}\n  {_display_text(text, limit=4096)}"
+                for _ok, context, text in errors
+            )
+            self._show_issue_dialog(
+                "Consulta completada con errores", summary, details
+            )
+            return
         lines = self._aggregate_batch_outcomes(outcomes)
-        text = "\n".join(lines)
-        if any(not ok for ok, _context, _text in outcomes):
-            QMessageBox.warning(self, "Consulta completada con errores", text)
-        else:
-            QMessageBox.information(self, "Consulta completada", text)
+        QMessageBox.information(self, "Consulta completada", "\n".join(lines))
 
     def cancel_query(self) -> None:
         """Descarta el resultado sin liberar la ventana hasta que el hilo termine."""

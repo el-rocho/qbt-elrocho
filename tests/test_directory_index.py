@@ -42,6 +42,36 @@ def file_entry(name, size=1):
 
 
 class BuildDirectoryIndexTests(unittest.TestCase):
+    def test_default_limits_match_the_ui_contract(self):
+        limits = IndexLimits()
+        self.assertEqual(limits.max_depth, 3)
+        self.assertEqual(limits.max_directories, 1000)
+
+    def test_default_depth_reads_three_levels_below_the_root(self):
+        client = FakeClient({
+            "/r": [dir_entry("A")],
+            "/r/A": [dir_entry("B")],
+            "/r/A/B": [dir_entry("C")],
+            "/r/A/B/C": [dir_entry("D")],
+            "/r/A/B/C/D": [file_entry("demasiado.mkv")],
+        })
+        index = build_directory_index(client, ["/r"])
+        self.assertFalse(index.complete)
+        self.assertFalse(index.cancelled)
+        self.assertEqual(index.failures, ())
+        self.assertIn("profundidad", " ".join(index.incomplete_reasons).lower())
+        self.assertEqual(client.calls, ["/r", "/r/A", "/r/A/B", "/r/A/B/C"])
+        self.assertNotIn("/r/A/B/C/D", index.entries)
+
+    def test_read_failure_keeps_the_real_path_and_error_message(self):
+        client = FakeClient({
+            "/r": [dir_entry("A")],
+            "/r/A": QBittorrentError("HTTP 500: fallo interno", status_code=500),
+        })
+        index = build_directory_index(client, ["/r"])
+        self.assertEqual(index.failed_paths, ("/r/A",))
+        self.assertEqual(index.failures, (("/r/A", "HTTP 500: fallo interno"),))
+
     def test_builds_a_complete_nested_posix_index(self):
         client = FakeClient({
             "/downloads": [dir_entry("Series"), file_entry("suelto.mkv")],
@@ -203,6 +233,28 @@ class BuildDirectoryIndexTests(unittest.TestCase):
         with self.assertRaises(QBittorrentAuthError):
             build_directory_index(client, ["/r"])
 
+    def test_auth_error_reports_the_failing_path_without_losing_type_or_status(self):
+        client = FakeClient({
+            "/r": [dir_entry("A")],
+            "/r/A": QBittorrentAuthError("denied", status_code=401),
+        })
+        with self.assertRaises(QBittorrentAuthError) as raised:
+            build_directory_index(client, ["/r"])
+        self.assertEqual(raised.exception.status_code, 401)
+        self.assertIn("/r/A", str(raised.exception))
+        self.assertIn("denied", str(raised.exception))
+
+    def test_forbidden_error_reports_the_failing_path_without_losing_type(self):
+        client = FakeClient({
+            "/r": [dir_entry("A")],
+            "/r/A": QBittorrentError("prohibido", status_code=403),
+        })
+        with self.assertRaises(QBittorrentError) as raised:
+            build_directory_index(client, ["/r"])
+        self.assertIs(type(raised.exception), QBittorrentError)
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertIn("/r/A", str(raised.exception))
+
     def test_auth_error_without_status_aborts_the_whole_index(self):
         client = FakeClient({
             "/r": [dir_entry("A")],
@@ -295,6 +347,27 @@ class BuildDirectoryIndexTests(unittest.TestCase):
         self.assertNotIn("/fuera", merged.entries)
         self.assertIn("caché anterior", " ".join(merged.incomplete_reasons))
         self.assertEqual(merged.file_count, 1)
+
+    def test_merge_keeps_previous_failures_with_their_real_errors(self):
+        previous = build_directory_index(
+            FakeClient({
+                "/r": [dir_entry("A")],
+                "/r/A": QBittorrentError("HTTP 500: caído", status_code=500),
+            }),
+            ["/r"],
+        )
+        latest = build_directory_index(
+            FakeClient({
+                "/r": [dir_entry("B")],
+                "/r/B": QBittorrentError("HTTP 404: no existe", status_code=404),
+            }),
+            ["/r"],
+        )
+        merged = merge_indexes(previous, latest)
+        self.assertEqual(merged.failures, (
+            ("/r/A", "HTTP 500: caído"),
+            ("/r/B", "HTTP 404: no existe"),
+        ))
 
     def test_entries_under_does_not_include_a_sibling_prefix(self):
         index = DirectoryIndex(
