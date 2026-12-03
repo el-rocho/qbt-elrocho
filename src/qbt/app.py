@@ -635,7 +635,10 @@ class MainWindow(QMainWindow):
             "Lee en segundo plano las carpetas y archivos del servidor desde las "
             f"rutas configuradas, con profundidad {self._index_limits.max_depth} "
             f"y hasta {format(self._index_limits.max_entries, ',').replace(',', ' ')} entradas. "
-            "Sin límite global de carpetas ni de tiempo. "
+            "Sin límite específico de carpetas; "
+            + (f"presupuesto de {self._index_limits.max_seconds:g} s entre peticiones. "
+               if self._index_limits.max_seconds is not None else "sin límite global de tiempo. ")
+            +
             "No crea, mueve ni borra nada. La cancelación se aplica entre "
             "peticiones y no interrumpe la petición HTTP ya iniciada."
         )
@@ -1235,6 +1238,9 @@ class MainWindow(QMainWindow):
             f"Creando índice recursivo de {len(roots)} ruta(s)… "
             f"Profundidad {limits.max_depth}, máximo {format(limits.max_entries, ',').replace(',', ' ')} "
             "entradas. "
+            + (f"Presupuesto: {limits.max_seconds:g} s entre peticiones. "
+               if limits.max_seconds is not None else "Sin límite global de tiempo. ")
+            +
             "La cancelación se aplica entre peticiones: no interrumpe la "
             "petición en curso."
         )

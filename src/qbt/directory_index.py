@@ -53,7 +53,7 @@ class IndexLimits:
     max_entries: int = 20_000
     # Presupuesto de tiempo comprobado *entre* consultas. Una petición HTTP ya
     # iniciada no se interrumpe; el recorrido termina al volver de ella.
-    max_seconds: float | None = None
+    max_seconds: float | None = 60.0
 
     def __post_init__(self) -> None:
         for name, value in (

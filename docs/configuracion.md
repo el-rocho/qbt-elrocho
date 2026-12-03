@@ -264,29 +264,36 @@ Límites del índice recursivo:
 | Límite | Valor |
 |---|---|
 | Profundidad | 3 niveles de subcarpetas bajo cada raíz configurada |
-| Carpetas | Sin tope propio por pasada |
+| Carpetas | Sin tope específico por pasada |
 | Entradas | 20 000 en total |
-| Tiempo | Sin presupuesto global por pasada, provisionalmente |
+| Tiempo | 60 s de presupuesto global por pasada, comprobado entre peticiones |
 
-Los topes anteriores de 1000 carpetas y 30 s quedan retirados provisionalmente.
-Se mantienen la profundidad de
-tres niveles y el máximo global de 20 000 entradas. El índice muestra la duración
-de la última pasada para ayudar a decidir un futuro presupuesto. La cancelación
-se comprueba entre peticiones: una petición HTTP ya iniciada no se interrumpe.
+El presupuesto de 60 s sustituye al antiguo tope global de 30 s, y ya no hay
+tope de 1000 carpetas. El tiempo se comprueba **entre** peticiones: no
+interrumpe una petición HTTP ya iniciada ni limita cada operación por separado,
+de modo que una pasada puede exceder 60 s si una petición en curso tarda en
+volver; si entonces quedan carpetas pendientes, se termina y se marca parcial. Se
+mantienen la profundidad de tres niveles y el máximo global de 20 000 entradas.
+El índice muestra la duración de la última pasada. Con la versión previa sin
+presupuesto global, Javier comunicó 1342 carpetas, 5472 subcarpetas y 9675
+archivos en 18 s; el nuevo límite se ha elegido después de esa medición.
 
 Por respuesta se mantiene el tope de 2 000 entradas y 2 MB, y la aplicación
-mantiene la espera de socket de 6 s de inactividad por operación. Al alcanzar un tope,
-el índice se marca **parcial** y muestra el motivo; no se presenta como
-completo. Una carpeta sin permiso de lectura puede aparecer vacía, porque la API
-no informa de permisos, así que terminar el recorrido no garantiza un inventario
+mantiene la espera de socket de 6 s de inactividad por operación, que no es un
+plazo total. Al alcanzar un tope —incluido el presupuesto de 60 s— el índice se
+marca **parcial** y muestra el motivo; no se presenta como completo. Una carpeta
+sin permiso de lectura puede aparecer vacía, porque la API no informa de
+permisos, así que terminar el recorrido no garantiza un inventario
 completo. El índice se descarta al cambiar de URL o de carpetas. Su resultado se
 resume en la etiqueta de estado; si alguna carpeta no se pudo leer, se abre un
 modal con la ruta y el mensaje real. Alcanzar un límite o cancelar solo se marca
 como parcial o cancelado y no abre ese modal.
 
-Este cambio de límites está pendiente de validación manual en Windows. Las
-instalaciones sin actualizar pueden seguir aplicando los topes de 1000 carpetas
-y 30 s de presupuesto global.
+El presupuesto global de 60 s está pendiente de validación manual en Windows. La
+pasada medida de 18 s usó la versión sin presupuesto global; no se ha comprobado
+manualmente una pasada que llegue a los 60 s ni el mensaje de resultado parcial
+por tiempo. Las instalaciones sin actualizar pueden seguir aplicando los topes
+de 1000 carpetas y 30 s.
 
 **Resultados y errores.** Si alguna consulta de carpetas por lotes —la normal o
 la inicial— falla, se abre un modal de errores con un resumen y el detalle por
@@ -318,8 +325,8 @@ compatible. Si no encuentra una, considera la corrección manual aplicable del
 catálogo local, las carpetas o archivos descargados ya consultados o indexados,
 y después el resto del catálogo local y las raíces. El índice recursivo se crea
 expresamente con **Consultar/Actualizar (recursiva tres niveles)** en «Archivos
-descargados»; es temporal, se limita a tres niveles y 20 000 entradas, y se
-descarta al cambiar de URL o de carpetas. Una
+descargados»; es temporal, se limita a tres niveles, 20 000 entradas y 60 s de
+presupuesto global por pasada, y se descarta al cambiar de URL o de carpetas. Una
 búsqueda parcial no demuestra que no exista una coincidencia. Las consultas no
 reescriben los destinos ya guardados.
 
@@ -506,7 +513,9 @@ subcarpeta por directorio (JSON versión 6 y migración desde la versión 5) est
 implementados y cubiertos por pruebas automáticas; no se ha repetido una
 comprobación manual completa en Windows.
 
-La retirada provisional de los topes globales de 1000 carpetas y 30 s del
-índice recursivo está pendiente de validación manual en Windows.
+El presupuesto global de 60 s del índice recursivo —comprobado entre peticiones
+y sin tope específico de carpetas— está pendiente de validación manual en
+Windows. Las instalaciones sin actualizar pueden seguir aplicando los topes de
+1000 carpetas y 30 s.
 
 [Volver al README](../README.md)

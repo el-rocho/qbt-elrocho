@@ -46,14 +46,31 @@ class BuildDirectoryIndexTests(unittest.TestCase):
         limits = IndexLimits()
         self.assertEqual(limits.max_depth, 3)
         self.assertIsNone(limits.max_directories)
-        self.assertIsNone(limits.max_seconds)
+        self.assertEqual(limits.max_seconds, 60)
 
     def test_default_traversal_exceeds_previous_directory_and_time_limits(self):
         client = FakeClient({"/r": [dir_entry(str(i)) for i in range(1100)]})
-        index = build_directory_index(client, ["/r"], clock=lambda: float(len(client.calls)))
+        index = build_directory_index(client, ["/r"], clock=lambda: len(client.calls) / 20)
         self.assertTrue(index.complete)
         self.assertEqual(index.directories_read, 1101)
         self.assertGreater(index.elapsed_seconds, 30)
+
+    def test_default_budget_stops_between_requests_at_60_seconds(self):
+        client = FakeClient({"/r": [dir_entry("A"), dir_entry("B")]})
+        def clock():
+            return (0, 59, 60)[min(len(client.calls), 2)]
+        index = build_directory_index(client, ["/r"], clock=clock)
+        self.assertEqual(client.calls, ["/r", "/r/A"])
+        self.assertFalse(index.complete)
+        self.assertIn("límite de tiempo (60 s)", index.incomplete_reasons)
+
+    def test_final_request_can_finish_after_budget_without_false_partial(self):
+        client = FakeClient({"/r": []})
+        index = build_directory_index(
+            client, ["/r"], clock=lambda: 0.0 if not client.calls else 70.0,
+        )
+        self.assertTrue(index.complete)
+        self.assertEqual(index.elapsed_seconds, 70.0)
 
     def test_default_depth_reads_three_levels_below_the_root(self):
         client = FakeClient({
@@ -337,7 +354,7 @@ class BuildDirectoryIndexTests(unittest.TestCase):
         ticks = iter([100.0, 112.3])
         latest = build_directory_index(
             FakeClient({"/r": [dir_entry("A")]}), ["/r"],
-            limits=IndexLimits(max_depth=0), clock=lambda: next(ticks),
+            limits=IndexLimits(max_depth=0, max_seconds=None), clock=lambda: next(ticks),
         )
         merged = merge_cached_entries(merge_indexes(previous, latest), {"/r/old": []})
         self.assertAlmostEqual(merged.elapsed_seconds, 12.3)

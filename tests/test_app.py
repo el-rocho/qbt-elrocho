@@ -612,6 +612,8 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn("profundidad 3",
                       self.window.directory_index_button.toolTip().lower())
         self.assertNotIn("30 s", self.window.directory_index_button.toolTip())
+        self.assertIn("60 s", self.window.directory_index_button.toolTip())
+        self.assertNotIn("ni de tiempo", self.window.directory_index_button.toolTip())
         self.assertIn("no interrumpe",
                       self.window.index_cancel_button.toolTip().lower())
         self._set_index_root("/library")
