@@ -98,10 +98,12 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   nada. Los torrents se envían en secuencia con un diálogo de progreso; si
   algún envío falla, un modal de errores muestra el detalle y permite copiarlo
   con «Copiar». Un 401/403 invalida la sesión y detiene el lote sin
-  reintentos. Cada envío queda anotado en el historial SQLite (qué se envió,
+  reintentos. Si se cancela el lote, la petición ya iniciada termina y se
+  audita su resultado; no se envían los torrents restantes. Cada envío queda
+  anotado en el historial SQLite (qué se envió,
   cuándo, a qué servidor y con qué resultado); tras un envío exitoso la fila se
-  desmarca automáticamente para no reenviarla, mientras que un fallo la deja
-  marcada para revisarla.
+  desmarca automáticamente para no reenviarla y queda bloqueada, mientras que
+  un fallo la deja marcada para revisarla.
 - **Cabecera común de qBittorrent:** URL editable cuando no hay trabajo y no se
   está en modo sin conexión (vacía en instalaciones nuevas), botón «Configuración», «Test conexión» y botón
   «Cancelar Test». Los mensajes de «Test conexión» aparecen en la
@@ -346,15 +348,30 @@ los destinos de las filas revisadas.
   una copia válida puede quedar desmarcada por coincidir con uno de ellos.
   No hay sustitución ni limpieza automática del catálogo; se puede revisar
   manualmente Incluir en la copia válida.
-- **Servidor:** tras pulsar «Actualizar» se compara con esa última
-  respuesta; una coincidencia exacta desmarca la fila, **aunque se hubiese
-  marcado manualmente antes de consultar**. Cada nueva consulta vuelve a aplicar
-  esa exclusión; se puede volver a revisar la casilla después. La respuesta no se
-  almacena en SQLite, aunque la selección local resultante sí queda guardada.
-  Cambiar URL descarta esa comparación y no vuelve a marcar filas por sí solo.
-  Sin consultar no se afirma que el torrent falte en el servidor. Para v2 se
-  necesita el identificador completo; un hash remoto truncado no se trata
-  como prueba de coincidencia.
+- **Servidor y estado:** la lista local contiene únicamente archivos añadidos
+  manualmente, no incorpora automáticamente los torrents del servidor. La columna
+  «Estado» distingue «Pendiente», «Enviado · presente», «Enviado · ausente»,
+  «Presente en servidor» y «Sin comprobar». Solo una consulta remota completa y
+  fiable permite establecer la presencia o ausencia de una revisión enviada;
+  tras un envío hay que actualizar para comprobarla. En una revisión enviada,
+  si la consulta falla, se cancela o supera las 2 000 entradas, el estado queda
+  «Sin comprobar», nunca «Enviado · ausente».
+  «Enviado · ausente» no añade además un aviso en la columna «Avisos»: el estado
+  ya informa de la ausencia y repetirla duplicaría el mismo mensaje.
+  Las revisiones enviadas desde esta aplicación al servidor quedan bloqueadas
+  para edición y reenvío aunque el torrent ya no figure allí. Una coincidencia
+  remota exacta también bloquea el reenvío, sin impedir la edición local si no
+  consta un envío propio. No hay acción de desbloqueo. Quitar una revisión no
+  elimina el historial; volver a añadir el mismo torrent no borra el bloqueo.
+  El historial se relee antes de editar o enviar: si no se puede leer, la
+  edición falla cerrada y solo se permite desmarcar «Incluir». Utilice una sola
+  ventana para editar y enviar: la coordinación entre varias ventanas no es
+  completamente atómica. Un envío
+  aceptado cuyo registro en el historial falla queda bloqueado solo en esa
+  sesión y se avisa de que no quedó auditado.
+  La respuesta remota no se guarda en SQLite y al cambiar de servidor se
+  descarta. Las identidades no verificables no se toman como prueba de ausencia.
+  La validación manual en Windows de este comportamiento está pendiente.
 - **Títulos parecidos:** son solo avisos de posible contenido relacionado,
   nunca una prueba ni motivo para excluir automáticamente. No se comparan los
   bytes del contenido descargado, ni se recorre la biblioteca. La consulta de
@@ -405,6 +422,9 @@ comparte con el navegador.
 - Tamaño máximo de respuesta: **2 000 000 bytes**.
 - Máximo de entradas por respuesta: **2 000** (torrents o entradas de
   directorio). Al superarse se devuelve un error claro, no una lista truncada.
+  En servidores con más de 2 000 torrents la aplicación no puede consultar la
+  lista completa ni verificar el estado remoto de las revisiones; la ampliación
+  de este límite queda para una versión posterior.
 - La consulta de directorio usa `app/getDirectoryContent` con
   `withMetadata=true` y **solo lista el nivel inmediato**, tal como define la
   API oficial (`src/webui/api/appcontroller.cpp`); no se inventan campos ni

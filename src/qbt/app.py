@@ -14,6 +14,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QComboBox,
     QDialog,
     QGroupBox,
     QHBoxLayout,
@@ -53,7 +54,8 @@ from .directory_index import (
 from .local_review import LocalReviewPanel
 from .qbittorrent import QBittorrentAuthError, QBittorrentClient, QBittorrentError
 from .style import TABLE_SELECTION_QSS
-from .torrent import MAX_TORRENT_BYTES
+from .status import MAX_REMOTE_TORRENTS, identities_match
+from .torrent import MAX_TORRENT_BYTES, TorrentError, identify_torrent
 
 # Icono de la aplicación (logo .torrent incluido en el paquete).
 ASSETS_DIR = Path(__file__).parent / "assets"
@@ -72,7 +74,7 @@ ORGANIZATION = "el-rocho"
 APPLICATION = "qbt-elrocho"
 COLUMN_WIDTHS_GROUP = "column_widths"
 DEFAULT_COLUMN_WIDTHS = {
-    "local": (300, 110, 260, 90, 100, 280, 70, 300),
+    "local": (300, 110, 260, 90, 100, 280, 70, 300, 150),
     "torrents": (360, 180, 100, 300),
     "directory": (540, 120, 140),
 }
@@ -143,6 +145,33 @@ def _is_auth_error(error: object) -> bool:
     if isinstance(error, QBittorrentAuthError):
         return True
     return getattr(error, "status_code", None) in {401, 403}
+
+
+def _send_approval_changes(approved: LocalRecord, current: LocalRecord) -> str:
+    """Describe los campos que invalidan la confirmación del usuario.
+
+    Solo se comparan los campos que cambian lo que se envía o dónde: la
+    identidad del torrent, el título, el destino y el servidor. Una copia
+    releída no puede sustituir a la aprobada si alguno difiere; el envío se
+    omite y se pide una nueva confirmación. Devuelve una cadena vacía si la
+    versión vigente conserva lo aprobado.
+    """
+    fields = []
+    if (approved.info_hash_v1, approved.info_hash_v2) != (
+        current.info_hash_v1, current.info_hash_v2
+    ):
+        fields.append("la identidad")
+    if approved.title != current.title:
+        fields.append("el título")
+    if approved.destination != current.destination:
+        fields.append("el destino")
+    if approved.server != current.server:
+        fields.append("el servidor")
+    if not fields:
+        return ""
+    verb = "cambió" if len(fields) == 1 else "cambiaron"
+    changed = fields[0] if len(fields) == 1 else ", ".join(fields[:-1]) + " y " + fields[-1]
+    return f"{verb} {changed}"
 
 
 _BIDI_CONTROLS = frozenset({
@@ -447,6 +476,81 @@ def _valid_stored_widths(raw, defaults: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(widths)
 
 
+class _HistoryAwareReviewPanel(LocalReviewPanel):
+    """Panel de revisión que muestra los hechos del envío, no solo el catálogo.
+
+    El catálogo puede cambiar en otra ventana mientras un POST está en vuelo.
+    La fila ya bloqueada debe enseñar el destino que consta en el historial (lo
+    realmente enviado), no el valor ajeno que quedó guardado después. Un envío
+    aceptado cuyo historial no se pudo escribir tampoco debe presentarse como
+    un envío auditado: se marca «(sin historial)».
+
+    Es una capa de presentación: no escribe en el catálogo ni revierte cambios
+    ajenos. Se mantiene aquí, y no en ``local_review.py``, porque ese módulo se
+    edita de forma concurrente en este cambio.
+    """
+
+    def _is_unrecorded(self, record: LocalRecord) -> bool:
+        """Envío aceptado en esta sesión sin entrada en el historial."""
+        return self._identity_in(
+            self._unrecorded_sends, record.server,
+            record.info_hash_v1, record.info_hash_v2,
+        )
+
+    def status(self, record: LocalRecord) -> str:
+        text = super().status(record)
+        if self._is_unrecorded(record) and self._sent_identity(record) is None:
+            return f"{text} (sin historial)"
+        return text
+
+    def _render(self) -> None:
+        super()._render()
+        table = self.table
+        records = {record.source: record for record in self._records}
+        sorting_enabled = table.isSortingEnabled()
+        table.setSortingEnabled(False)
+        # Cambiar el texto de una celda no debe disparar el editor ni reordenar
+        # las filas mientras se recorren.
+        table.blockSignals(True)
+        try:
+            for row in range(table.rowCount()):
+                source_item = table.item(row, 0)
+                if source_item is None:
+                    continue
+                record = records.get(source_item.data(Qt.ItemDataRole.UserRole))
+                if record is None:
+                    continue
+                sent = self._sent_identity(record)
+                if sent is not None and sent.destination and sent.destination != record.destination:
+                    destination = table.cellWidget(row, 5)
+                    if isinstance(destination, QComboBox):
+                        # La fila está bloqueada por el envío: se muestra la
+                        # ruta que viajó en el POST, con el valor actual del
+                        # catálogo en el tooltip para no ocultar el cambio
+                        # ajeno.
+                        destination.setEditText(sent.destination)
+                        note = (
+                            f"Destino enviado: {_display_text(sent.destination, limit=None)}\n"
+                            f"El catálogo ahora indica: {_display_text(record.destination, limit=None)}\n"
+                            "La fila bloqueada muestra el envío del historial, no el "
+                            "cambio hecho por otra ventana."
+                        )
+                        destination.setToolTip(note)
+                        editor = destination.lineEdit()
+                        if editor is not None:
+                            editor.setToolTip(note)
+                if sent is None and self._is_unrecorded(record):
+                    status_item = table.item(row, 8)
+                    if status_item is not None:
+                        status_item.setToolTip(
+                            "El servidor aceptó el envío, pero no se pudo guardar "
+                            "su historial; no consta como envío auditado."
+                        )
+        finally:
+            table.blockSignals(False)
+            table.setSortingEnabled(sorting_enabled)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings | None = None, catalog_path=None) -> None:
         super().__init__()
@@ -488,6 +592,10 @@ class MainWindow(QMainWindow):
         self._batch_outcomes: list[tuple] = []
         self._batch_dialog: BatchProgressDialog | None = None
         self._batch_total = 0
+        self._batch_title = ""
+        # Cancelar durante un lote de envío no interrumpe el POST ya iniciado:
+        # se detiene el resto y el resultado en curso se audita al terminar.
+        self._send_cancelled = False
         self._directory_cache: dict[str, list[dict]] = {}
         # Índice recursivo de solo lectura para el servidor activo. No sustituye
         # al caché del nivel inmediato: lo complementa como segunda evidencia.
@@ -511,7 +619,7 @@ class MainWindow(QMainWindow):
         central = QWidget()
         root = QVBoxLayout(central)
 
-        local_group = LocalReviewPanel(
+        local_group = _HistoryAwareReviewPanel(
             self._settings, self._directories, self._dir_cache, catalog_path,
             self._current_server, browser_opener=self._open_directory_browser,
             send_callback=self._send_torrents,
@@ -695,9 +803,13 @@ class MainWindow(QMainWindow):
         for name, tables in self._table_groups().items():
             defaults = DEFAULT_COLUMN_WIDTHS[name]
             raw = self._settings.value(f"{COLUMN_WIDTHS_GROUP}/{name}")
-            if name == "local" and isinstance(raw, (list, tuple)) and len(raw) == 5:
-                # Conserva los anchos de la versión anterior y añade solo los nuevos.
-                raw = list(_valid_stored_widths(raw, defaults[:5])) + list(defaults[5:])
+            if name == "local" and isinstance(raw, (list, tuple)) and len(raw) < len(defaults):
+                # Conserva los anchos de versiones anteriores con menos
+                # columnas (5→9 y 8→9) y añade solo los nuevos. Una lista más
+                # larga no es una versión anterior: se descarta entera.
+                raw = list(_valid_stored_widths(raw, defaults[:len(raw)])) + list(
+                    defaults[len(raw):]
+                )
             stored = _valid_stored_widths(raw, defaults)
             for table in tables:
                 for column, width in enumerate(stored):
@@ -898,6 +1010,10 @@ class MainWindow(QMainWindow):
 
     def _show_neutral(self, message: str, context: str = "version") -> None:
         self._show(self._label_for_context(context), "", message)
+
+    def _show_warning(self, message: str, context: str = "version") -> None:
+        """Aviso no destructivo: algo se omitió y el usuario debe saberlo."""
+        self._show(self._label_for_context(context), "color: #9a6700;", message)
 
     def _set_index_label(self, message: str, style: str = "") -> None:
         """Estado del índice recursivo, separado de las consultas de un nivel."""
@@ -1390,43 +1506,153 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        # Entre abrir el diálogo y confirmar, otra ventana o proceso pudo
+        # enviar alguno de estos torrents, desmarcarlo, quitarlo o cambiar sus
+        # datos. Se relee el catálogo solo para descartar filas que ya no
+        # pueden enviarse; la copia mostrada en el diálogo se conserva como la
+        # versión aprobada. El despacho la comparará con la vigente y omitirá
+        # cualquier cambio crítico en vez de enviar algo no aprobado.
+        fresh = {record.source for record in self.local_group.included_records()}
+        approved_records = []
+        dropped = []
+        for record in records:
+            if record.source in fresh:
+                approved_records.append(record)
+                continue
+            # Una fila que ya no es enviable puede seguir existiendo con otro
+            # servidor (o identidad): entra en el lote para registrar el fallo
+            # y pedir una nueva confirmación en vez de desaparecer en silencio.
+            current = self.local_group.current_record(record.source)
+            if current is not None and _send_approval_changes(record, current):
+                approved_records.append(record)
+                continue
+            # Tampoco se silencia la fila que dejó de estar marcada o pasó a
+            # estar presente: se informa como omisión del lote.
+            dropped.append((
+                None,
+                f"send:{record.source}",
+                self._send_omission_message(record.source, current),
+            ))
+        records, duplicates = self._unique_send_records(approved_records)
+        for duplicate, original in duplicates:
+            dropped.append((
+                None,
+                f"send:{duplicate.source}",
+                f"No se envió {_display_text(Path(duplicate.source).name)}: tiene "
+                f"la misma identidad que {_display_text(Path(original.source).name)}, "
+                "ya incluido en el lote.",
+            ))
+        if not records:
+            if dropped:
+                # Ninguna fila llegó al lote: los motivos concretos siguen
+                # siendo visibles, no solo un «no se envió ninguno» genérico.
+                reasons = " ".join(
+                    message for _ok, _context, message in dropped[:3]
+                )
+                remaining = len(dropped) - 3
+                if remaining > 0:
+                    reasons += f" (+{remaining} más)"
+                self.local_group._reject(f"No se envió ninguno. {reasons}")
+            else:
+                self.local_group._reject(
+                    "Los torrents seleccionados ya se enviaron o dejaron de estar "
+                    "marcados; no se envió ninguno."
+                )
+            return
+        self._send_cancelled = False
         self._send_records = {record.source: record for record in records}
         items = [
             (
                 f"send:{record.source}",
-                (lambda client, record=record: self._send_one(client, record)),
+                (lambda client, source=record.source: self._send_one(client, source)),
                 f"Enviando {Path(record.source).name}…",
             )
             for record in records
         ]
-        self._run_batch(items, "Enviar torrents")
+        self._run_batch(items, "Enviar torrents", skipped=dropped)
 
-    def _send_one(self, client, record):
-        """Lee el archivo local y lo sube con su destino; el resultado se audita."""
-        source = Path(record.source)
+    @staticmethod
+    def _unique_send_records(records):
+        """Separa duplicados de identidad completa antes de enviar el lote.
+
+        Dos rutas locales distintas pueden contener el mismo torrent; enviar
+        ambas multiplicaría el POST. Una identidad incompleta no se considera
+        duplicado: no prueba que sean el mismo contenido. Devuelve también los
+        duplicados para informarlos como omisiones del lote, no para perderlos.
+        """
+        unique = []
+        duplicates = []
+        for record in records:
+            match = next((
+                other for other in unique
+                if identities_match(record.info_hash_v1, record.info_hash_v2,
+                                     other.info_hash_v1, other.info_hash_v2)
+            ), None)
+            if match is not None:
+                duplicates.append((record, match))
+                continue
+            unique.append(record)
+        return unique, duplicates
+
+    def _send_one(self, client, source):
+        """Lee el archivo local y lo sube con su destino; el resultado se audita.
+
+        ``_send_records`` conserva la copia que el usuario aprobó. Antes de
+        llamar aquí, ``_start_next_batch_query`` la compara con la versión
+        vigente del catálogo y omite el envío si cambió un campo crítico; por
+        eso nunca se sube una versión distinta de la confirmada.
+        """
+        record = self._send_records.get(source)
+        if record is None:
+            raise QBittorrentError(
+                "La revisión ya no está disponible; no se envió el torrent"
+            )
+        path = Path(record.source)
         try:
-            content = source.read_bytes()
+            content = path.read_bytes()
         except OSError as exc:
             raise QBittorrentError(
-                f"No se pudo leer {source.name}: {exc.strerror or exc}"
+                f"No se pudo leer {path.name}: {exc.strerror or exc}"
             ) from None
         if len(content) > MAX_TORRENT_BYTES:
             raise QBittorrentError(
                 f"El archivo supera el límite de {MAX_TORRENT_BYTES} bytes"
             )
-        client.add_torrent(content, source.name, record.destination)
+        # El catálogo guardó una identidad concreta. Se calcula sobre los
+        # mismos bytes que se envían para que una sustitución del archivo entre
+        # la lectura y el envío no pueda colar otro contenido.
+        try:
+            identity = identify_torrent(content)
+        except TorrentError as exc:
+            raise QBittorrentError(
+                f"No se pudo verificar la identidad de {path.name}: {exc}"
+            ) from None
+        if (identity.info_hash_v1, identity.info_hash_v2) != (
+            record.info_hash_v1, record.info_hash_v2
+        ):
+            raise QBittorrentError(
+                f"La identidad de {path.name} ya no coincide con la revisión "
+                "guardada; vuelva a añadir el archivo antes de enviarlo"
+            )
+        client.add_torrent(content, path.name, record.destination)
         return record
 
-    def _record_send(self, record, result: str, message: str = "") -> None:
-        """Escribe una entrada en el historial de envíos (solo hilo principal)."""
-        catalog = self.local_group._catalog
-        if catalog is None:
-            return
+    def _record_send(self, record, result: str, message: str = "") -> bool:
+        """Escribe una entrada en el historial de envíos (solo hilo principal).
+
+        Devuelve ``False`` si no se pudo auditar. El llamador no debe presentar
+        entonces el envío como registrado ni desbloquear la fila.
+        """
         sent_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        # El envío pertenece al servidor con el que se añadió la revisión. La
+        # URL activa solo es el respaldo de un registro heredado sin servidor.
+        server = record.server or self._current_server()
         try:
-            catalog.record_send(record, self._current_server(), sent_at, result, message)
+            self.local_group.record_send(record, server, sent_at, result, message)
         except CatalogError as exc:
             self.local_group._error(f"No se guardó el historial del envío. {exc}")
+            return False
+        return True
 
     def _open_connection_config(self) -> None:
         if self.busy or self._closing:
@@ -1553,12 +1779,16 @@ class MainWindow(QMainWindow):
             ))
         self._run_batch(items, "Consulta inicial")
 
-    def _run_batch(self, items: list[tuple], title: str) -> None:
+    def _run_batch(self, items: list[tuple], title: str,
+                   skipped: list[tuple] | None = None) -> None:
         self._last_issue = None
         self._batch = True
         self._pending = list(items)
-        self._batch_outcomes = []
-        self._batch_total = len(items)
+        # Las omisiones conocidas antes de empezar también son resultados del
+        # lote: sin esto desaparecerían sin dejar rastro en el informe final.
+        self._batch_outcomes = list(skipped or ())
+        self._batch_title = title
+        self._batch_total = len(items) + len(skipped or ())
         dialog = BatchProgressDialog(title, self)
         dialog.set_range(self._batch_total)
         dialog.cancelled.connect(self.cancel_query)
@@ -1567,33 +1797,110 @@ class MainWindow(QMainWindow):
         self._start_next_batch_query()
 
     def _start_next_batch_query(self) -> None:
-        if not self._pending:
-            self._finish_batch()
+        # Bucle, no recursión: un lote grande de envíos bloqueados u omitidos
+        # no debe agotar la pila de Python.
+        while True:
+            if not self._pending:
+                self._finish_batch()
+                return
+            context, operation, busy_text = self._pending[0]
+            self._pending = self._pending[1:]
+            if context.startswith("send:"):
+                source = context.split(":", 1)[1]
+                # La copia en ``_send_records`` es la que el usuario aprobó en
+                # el diálogo. Otra ventana pudo cambiar identidad, título,
+                # destino o servidor entre confirmar el lote y este despacho:
+                # esa versión vigente nunca se envía sin una nueva
+                # confirmación. El cambio ajeno tampoco se revierte.
+                approved = self._send_records.get(source)
+                if approved is None:
+                    self._skip_batch_item(
+                        context,
+                        f"No se envió {_display_text(Path(source).name)}: falta "
+                        "la copia aprobada de esta revisión; no se envía a ciegas.",
+                    )
+                    continue
+                current = self.local_group.current_record(source)
+                if current is None:
+                    self._skip_batch_item(
+                        context,
+                        f"No se envió {_display_text(Path(source).name)}: la "
+                        "revisión ya no está en el catálogo o no se pudo leer; "
+                        "no se envía a ciegas.",
+                    )
+                    continue
+                changes = _send_approval_changes(approved, current)
+                if changes:
+                    message = (
+                        f"No se envió {_display_text(Path(source).name)}: "
+                        f"{changes} después de la confirmación. Revise la versión "
+                        "actual y vuelva a confirmar el envío."
+                    )
+                    self._record_send(approved, "error", message)
+                    self._show_error(message, context)
+                    self._record_batch_outcome(False, context, message)
+                    continue
+                if self.local_group.send_blocked(source):
+                    self._skip_batch_item(
+                        context, self._send_omission_message(source, current)
+                    )
+                    continue
+            try:
+                base_url = validate_base_url(self.url_edit.text())
+            except ValueError as exc:
+                self._record_batch_outcome(False, context, str(exc))
+                self._pending = []
+                self._finish_batch()
+                return
+            client = self._client_for_url(base_url)
+            if self._capabilities is not None and (
+                (context == "torrents" and not self._capabilities.torrents)
+                or (context.startswith(DIRECTORY_CONTEXT) and not self._capabilities.directories)
+            ):
+                message = "Consulta omitida: función no compatible con la Web API comprobada."
+                self._show_error(message, context)
+                self._record_batch_outcome(False, context, message)
+                continue
+            if self._batch_dialog is not None:
+                self._batch_dialog.set_text(busy_text)
+            self._dispatch_query(operation, context, busy_text, client)
             return
-        context, operation, busy_text = self._pending[0]
-        self._pending = self._pending[1:]
-        try:
-            base_url = validate_base_url(self.url_edit.text())
-        except ValueError as exc:
-            self._record_batch_outcome(False, context, str(exc))
-            self._pending = []
-            self._finish_batch()
-            return
-        client = self._client_for_url(base_url)
-        if self._capabilities is not None and (
-            (context == "torrents" and not self._capabilities.torrents)
-            or (context.startswith(DIRECTORY_CONTEXT) and not self._capabilities.directories)
-        ):
-            message = "Consulta omitida: función no compatible con la Web API comprobada."
-            self._show_error(message, context)
-            self._record_batch_outcome(False, context, message)
-            self._start_next_batch_query()
-            return
-        if self._batch_dialog is not None:
-            self._batch_dialog.set_text(busy_text)
-        self._dispatch_query(operation, context, busy_text, client)
 
-    def _record_batch_outcome(self, ok: bool, context: str, text: str) -> None:
+    def _send_omission_message(self, source: str, record: LocalRecord | None) -> str:
+        """Motivo visible por el que una revisión aprobada no se envió.
+
+        Distingue los casos que el usuario puede corregir (desmarcada, ya
+        enviada, ya presente) de una lectura fallida, sin inventar ninguno.
+        """
+        name = _display_text(Path(source).name)
+        if record is None:
+            return (
+                f"No se envió {name}: la revisión ya no está en el catálogo "
+                "o no se pudo leer."
+            )
+        if self.local_group._is_sent(record):
+            return f"No se envió {name}: ya consta como enviado a este servidor."
+        if self.local_group._remote_present(record) is True:
+            return f"No se envió {name}: ya está presente en el servidor."
+        if not record.included:
+            return f"No se envió {name}: otra ventana lo desmarcó antes de empezar."
+        # ``send_blocked`` falla cerrado también cuando no se pudo leer el
+        # historial; en ese caso no se puede afirmar un motivo más concreto.
+        return (
+            f"No se envió {name}: no se pudo confirmar que siga siendo enviable "
+            "(sin marcar, en otro servidor o con historial ilegible)."
+        )
+
+    def _skip_batch_item(self, context: str, message: str) -> None:
+        """Registra una omisión del lote y la hace visible en su pestaña.
+
+        Un elemento que no se puede procesar no desaparece en silencio: queda
+        como resultado omitido para el informe final y actualiza el aviso.
+        """
+        self._record_batch_outcome(None, context, message)
+        self._show_warning(message, context)
+
+    def _record_batch_outcome(self, ok: bool | None, context: str, text: str) -> None:
         if self._batch:
             self._batch_outcomes.append((ok, context, text))
 
@@ -1615,20 +1922,30 @@ class MainWindow(QMainWindow):
     def _aggregate_batch_outcomes(self, outcomes: list[tuple]) -> list[str]:
         ok_lines = []
         error_contexts: dict[str, list[str]] = {}
+        skip_contexts: dict[str, list[str]] = {}
         for ok, context, text in outcomes:
-            if ok:
+            if ok is True:
                 ok_lines.append(f"{self._batch_item_label(context)}: {text}")
+            elif ok is None:
+                skip_contexts.setdefault(text, []).append(context)
             else:
                 error_contexts.setdefault(text, []).append(context)
-        error_lines = []
-        for text, contexts in error_contexts.items():
-            if len(contexts) == 1:
-                error_lines.append(f"{self._batch_item_label(contexts[0])}: {text}")
-            else:
-                error_lines.append(f"{text} ({len(contexts)} consultas afectadas)")
-        return ok_lines + error_lines
 
-    def _finish_batch(self, cancelled: bool = False) -> None:
+        def group_lines(groups: dict[str, list[str]]) -> list[str]:
+            lines = []
+            for text, contexts in groups.items():
+                if len(contexts) == 1:
+                    lines.append(f"{self._batch_item_label(contexts[0])}: {text}")
+                else:
+                    lines.append(f"{text} ({len(contexts)} elementos afectados)")
+            return lines
+
+        # Primero lo completado; después, las omisiones y los errores, para
+        # que ninguna fila procesada desaparezca del informe.
+        return ok_lines + group_lines(skip_contexts) + group_lines(error_contexts)
+
+    def _finish_batch(self, cancelled: bool = False, context: str = "version",
+                      notify: bool = True) -> None:
         dialog = self._batch_dialog
         self._batch_dialog = None
         self._batch = False
@@ -1637,18 +1954,34 @@ class MainWindow(QMainWindow):
         if dialog is not None:
             dialog.hide()
             dialog.deleteLater()
-        if cancelled:
-            return
+        total = self._batch_total
         outcomes = self._batch_outcomes
         self._batch_outcomes = []
+        noun = "envíos" if self._batch_title == "Enviar torrents" else "consultas"
+        if cancelled:
+            if notify:
+                attempted = len(outcomes)
+                not_run = max(0, total - attempted)
+                completed = sum(1 for outcome in outcomes if outcome[0] is True)
+                text = f"Lote cancelado: {attempted} de {total} {noun} procesados"
+                if completed:
+                    text += f"; {completed} con éxito"
+                if not_run:
+                    text += f"; {not_run} sin intentar"
+                text += ". No se presentan como completados."
+                self._show_neutral(text, context)
+            return
         if not outcomes:
             return
-        errors = [outcome for outcome in outcomes if not outcome[0]]
+        errors = [outcome for outcome in outcomes if outcome[0] is False]
+        skips = [outcome for outcome in outcomes if outcome[0] is None]
+        omitted = max(0, total - len(outcomes))
         if errors:
-            # Un solo diálogo con todas las rutas y sus errores reales.
-            omitted = max(0, self._batch_total - len(outcomes))
+            # Un solo diálogo con todas las rutas, sus errores reales y las
+            # omisiones conocidas.
             summary = (
-                f"{len(errors)} de {max(self._batch_total, len(outcomes))} consultas fallaron. "
+                f"{len(errors)} de {max(total, len(outcomes))} {noun} fallaron. "
+                + (f"{len(skips)} se omitieron. " if skips else "")
                 + (f"{omitted} sin intentar. " if omitted else "")
                 + "Revisa el detalle para decidir si reintentar."
             )
@@ -1656,16 +1989,41 @@ class MainWindow(QMainWindow):
                 f"{self._batch_item_label(context)}\n  {_display_text(text, limit=4096)}"
                 for _ok, context, text in errors
             )
+            if skips:
+                skipped_details = "\n".join(
+                    f"{self._batch_item_label(context)}\n  {_display_text(text, limit=4096)}"
+                    for _ok, context, text in skips
+                )
+                details = (details + "\n\n" if details else "") + (
+                    "No se intentaron:\n" + skipped_details
+                )
             self._show_issue_dialog(
-                "Consulta completada con errores", summary, details
+                "Lote completado con errores", summary, details
             )
             return
         lines = self._aggregate_batch_outcomes(outcomes)
+        if skips:
+            QMessageBox.information(
+                self, "Lote completado con omisiones", "\n".join(lines)
+            )
+            return
         QMessageBox.information(self, "Consulta completada", "\n".join(lines))
 
     def cancel_query(self) -> None:
         """Descarta el resultado sin liberar la ventana hasta que el hilo termine."""
         if not self.busy or self._cancel_requested:
+            return
+        if (self._active_context or "").startswith("send:"):
+            # El POST ya iniciado no se puede deshacer. Se detiene el resto del
+            # lote y se espera su resultado para auditarlo antes de liberar.
+            self._pending = []
+            self._send_cancelled = True
+            self.cancel_button.setEnabled(False)
+            self._show_neutral(
+                "Se detendrá el lote tras auditar el envío en curso. El POST ya "
+                "iniciado no se interrumpe.",
+                self._active_context or "send",
+            )
             return
         if self._index_task is not None:
             self._index_task.cancel()
@@ -1692,7 +2050,12 @@ class MainWindow(QMainWindow):
 
     @Slot(int, str, object)
     def _on_success(self, request_id: int, context: str, payload) -> None:
-        if self._closing or self._cancel_requested or request_id != self._active_id:
+        if request_id != self._active_id:
+            return
+        # Un envío ya iniciado se audita siempre, incluso tras cancelar o pedir
+        # el cierre: descartar su éxito dejaría el POST sin historial y podría
+        # reenviarse. El resto de consultas se descartan como hasta ahora.
+        if (self._closing or self._cancel_requested) and not context.startswith("send:"):
             return
         if context == "setup_access":
             self._setup_capabilities = payload
@@ -1716,13 +2079,35 @@ class MainWindow(QMainWindow):
             source = context.split(":", 1)[1]
             record = self._send_records.get(source)
             if record is not None:
-                self._record_send(record, "ok")
-                # Tras auditar el éxito, se desmarca la fila para no reenviarla.
-                if self.local_group._save(replace(record, included=False)):
+                audited = self._record_send(record, "ok")
+                if audited:
+                    # Desmarcado dirigido: no reescribe otros campos ni
+                    # recrea una fila que otra ventana quitó mientras el POST
+                    # estaba en vuelo. El historial ya la bloquea para enviar.
+                    self.local_group._clear_included(record.source)
                     self.local_group._render()
-                self._show_status(f"Enviado: {record.title} → {record.destination}", context)
+                if audited and self.local_group._last_save_error is None:
+                    self._show_status(
+                        f"Enviado: {record.title} → {record.destination}", context
+                    )
+                elif not audited:
+                    # El POST llegó al servidor, pero sin historial no hay
+                    # prueba persistente. Se bloquea en esta sesión y no se
+                    # presenta como un envío auditado.
+                    self.local_group.mark_send_unrecorded(
+                        record, record.server or self._current_server()
+                    )
+                    self.local_group._reject(
+                        "El envío llegó al servidor, pero no se pudo guardar su "
+                        "historial; la fila queda bloqueada en esta sesión y no "
+                        "se presentará como enviada. Revise el catálogo antes de "
+                        "reintentar."
+                    )
                 self._record_batch_outcome(
-                    True, context, f"{record.title} → {record.destination}"
+                    audited, context,
+                    f"{record.title} → {record.destination}" if audited
+                    else "El envío llegó al servidor, pero no se pudo guardar "
+                         "su historial",
                 )
         elif context.startswith("directory:"):
             path = context.split(":", 1)[1]
@@ -1735,7 +2120,11 @@ class MainWindow(QMainWindow):
 
     @Slot(int, str, object)
     def _on_failure(self, request_id: int, context: str, error) -> None:
-        if self._closing or self._cancel_requested or request_id != self._active_id:
+        if request_id != self._active_id:
+            return
+        # Un envío ya iniciado se audita también tras cancelar o cerrar: su
+        # error forma parte del historial y no debe perderse.
+        if (self._closing or self._cancel_requested) and not context.startswith("send:"):
             return
         message = str(error)
         if context == "setup_access":
@@ -1757,6 +2146,9 @@ class MainWindow(QMainWindow):
             record = self._send_records.get(source)
             if record is not None:
                 self._record_send(record, "error", message)
+        if context == "torrents":
+            # Una consulta fallida no demuestra que falte ningún torrent.
+            self.local_group.set_remote_unreliable()
         self._record_batch_outcome(False, context, message)
         rows = 0
         if context == "torrents":
@@ -1776,14 +2168,26 @@ class MainWindow(QMainWindow):
         self._tasks.pop(request_id, None)
         if request_id != self._active_id:
             return
-        cancelled = self._cancel_requested
+        send_stopped = self._send_cancelled
+        cancelled = self._cancel_requested or send_stopped
         context = self._active_context or "version"
+        if cancelled and context == "torrents":
+            # El resultado descartado no puede sostener presencia ni ausencia,
+            # tampoco cuando la consulta forma parte de un lote.
+            self.local_group.set_remote_unreliable()
         self._active_id = None
         self._active_context = None
         self._cancel_requested = False
+        self._send_cancelled = False
         self._set_busy(False)
         if cancelled and context in {"setup", "setup_access"}:
             self._discard_setup_session()
+        if send_stopped:
+            self._show_neutral(
+                "Lote detenido. El envío que ya había comenzado se auditó; no "
+                "se enviaron los torrents restantes.",
+                context,
+            )
         if self._closing:
             # Cierre diferido: aceptar ahora que no quedan trabajos.
             if self._batch_dialog is not None:
@@ -1802,7 +2206,7 @@ class MainWindow(QMainWindow):
             if self._pending:
                 self._start_next_batch_query()
                 return
-            self._finish_batch(cancelled)
+            self._finish_batch(cancelled, context=context, notify=not send_stopped)
             return
         if cancelled:
             self._show_neutral(
@@ -1810,7 +2214,11 @@ class MainWindow(QMainWindow):
             )
 
     def _fill_torrents(self, torrents: list[dict]) -> None:
-        self.local_group.set_remote_torrents(torrents)
+        # Una respuesta por encima del límite no se considera una fotografía
+        # completa; la tabla puede mostrarla, pero el estado no afirma ausencia.
+        self.local_group.set_remote_torrents(
+            torrents, reliable=len(torrents) <= MAX_REMOTE_TORRENTS
+        )
         sorting_enabled = self.torrents_table.isSortingEnabled()
         self.torrents_table.setSortingEnabled(False)
         self.torrents_table.setRowCount(0)
@@ -1857,20 +2265,31 @@ class MainWindow(QMainWindow):
         if self._tasks or self._index_task is not None:
             # Sin waitForDone: se ignora el cierre, se cancela (marca
             # cooperativa, nunca terminate) y se cierra al llegar «finished».
+            active_send = (self._active_context or "").startswith("send:")
             if self._batch_dialog is not None:
                 self._batch_dialog.hide()
                 self._batch_dialog.deleteLater()
                 self._batch_dialog = None
             for task in self._tasks.values():
+                if active_send and task.request_id == self._active_id:
+                    # Un POST ya iniciado no se puede deshacer: se deja
+                    # terminar para auditar su resultado antes de cerrar.
+                    continue
                 task.cancel()
             if self._index_task is not None:
                 self._index_task.cancel()
-            self._cancel_requested = True
+            if active_send:
+                self._pending = []
+            else:
+                self._cancel_requested = True
             self._set_busy(True)
             self.setEnabled(False)
             self._show_neutral(
-                "Cerrando: se descarta la consulta en curso y la ventana se cerrará en cuanto "
-                "termine. La interfaz no se bloquea."
+                "Cerrando: se auditará el envío en curso y la ventana se "
+                "cerrará en cuanto termine. La interfaz no se bloquea."
+                if active_send else
+                "Cerrando: se descarta la consulta en curso y la ventana se "
+                "cerrará en cuanto termine. La interfaz no se bloquea."
             )
             event.ignore()
             return

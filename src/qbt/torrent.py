@@ -236,6 +236,16 @@ def read_torrent(path: str | Path) -> TorrentIdentity:
             data = handle.read(MAX_TORRENT_BYTES + 1)
     except OSError as exc:
         raise TorrentError(f"No se pudo leer {source.name}: {exc.strerror or exc}") from None
+    return identify_torrent(data)
+
+
+def identify_torrent(data: bytes) -> TorrentIdentity:
+    """Calcula la identidad de los mismos bytes que se van a usar.
+
+    Un envío no debe volver a leer el archivo después de cargar su contenido:
+    el archivo podría cambiar entre ambas lecturas y subirse bytes cuya
+    identidad no coincide con la revisión guardada.
+    """
     if len(data) > MAX_TORRENT_BYTES:
         raise TorrentError(f"El archivo supera el límite de {MAX_TORRENT_BYTES} bytes")
 

@@ -7,6 +7,7 @@ import textwrap
 import threading
 import time
 import unittest
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -16,7 +17,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QMessageBox
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QComboBox, QHeaderView, QMessageBox,
+)
 
 from qbt.app import (
     APPLICATION,
@@ -30,9 +33,11 @@ from qbt.app import (
     MainWindow,
     _load_app_icon,
 )
+from qbt.catalog import CatalogError
 from qbt.config import AppConfig, DirectoryConfig, save as save_config
 from qbt.directory_index import DirectoryIndex, IndexLimits
 from qbt.qbittorrent import QBittorrentAuthError, QBittorrentError
+from qbt.torrent import read_torrent
 
 # Fixtures explícitos: la aplicación ya no siembra rutas ni servidores.
 DEFAULT_URL = "http://localhost:8080"
@@ -349,7 +354,7 @@ class MainWindowTests(unittest.TestCase):
 
     # Anchos distintos de los de fábrica para cada columna de cada tabla.
     CUSTOM_WIDTHS = {
-        "local": [171, 92, 233, 61, 118, 241, 72, 221],
+        "local": [171, 92, 233, 61, 118, 241, 72, 221, 133],
         "torrents": [251, 133, 87, 209],
         "directory": [311, 99, 123],
     }
@@ -358,7 +363,7 @@ class MainWindowTests(unittest.TestCase):
         headers = [self.window.local_table.horizontalHeaderItem(i).text()
                    for i in range(self.window.local_table.columnCount())]
         self.assertEqual(headers, ["Archivo", "Tipo", "Título", "Temporada", "Confianza",
-                                   "Destino", "Incluir", "Avisos"])
+                                   "Destino", "Incluir", "Avisos", "Estado"])
         self.assertNotEqual(self.window.local_table.editTriggers(), QAbstractItemView.NoEditTriggers)
         self.assertEqual(self.window.torrents_table.editTriggers(), QAbstractItemView.NoEditTriggers)
         self.assertEqual(next(iter(self.window.directory_tables.values())).editTriggers(),
@@ -370,9 +375,36 @@ class MainWindowTests(unittest.TestCase):
         settings.setValue(f"{COLUMN_WIDTHS_GROUP}/local", legacy)
         window = MainWindow(settings=settings)
         try:
-            self.assertEqual(len(DEFAULT_COLUMN_WIDTHS["local"]), 8)
+            self.assertEqual(len(DEFAULT_COLUMN_WIDTHS["local"]), 9)
             self.assertEqual(header_widths(window)["local"],
                              legacy + list(DEFAULT_COLUMN_WIDTHS["local"][5:]))
+        finally:
+            window.close()
+            window.deleteLater()
+
+    def test_previous_eight_local_column_widths_are_preserved_when_adding_status_column(self):
+        settings = _MemorySettings()
+        legacy = [301, 121, 281, 101, 102, 271, 71, 291]
+        settings.setValue(f"{COLUMN_WIDTHS_GROUP}/local", legacy)
+        window = MainWindow(settings=settings)
+        try:
+            self.assertEqual(len(DEFAULT_COLUMN_WIDTHS["local"]), 9)
+            self.assertEqual(header_widths(window)["local"],
+                             legacy + list(DEFAULT_COLUMN_WIDTHS["local"][8:]))
+        finally:
+            window.close()
+            window.deleteLater()
+
+    def test_extra_local_column_widths_are_discarded(self):
+        # Una lista más larga que las columnas actuales no es una versión
+        # anterior: no se recorta ni se mezcla con los anchos de fábrica.
+        settings = _MemorySettings()
+        settings.setValue(f"{COLUMN_WIDTHS_GROUP}/local",
+                          [111, 112, 113, 114, 115, 116, 117, 118, 119, 120])
+        window = MainWindow(settings=settings)
+        try:
+            self.assertEqual(header_widths(window)["local"],
+                             list(DEFAULT_COLUMN_WIDTHS["local"]))
         finally:
             window.close()
             window.deleteLater()
@@ -448,7 +480,7 @@ class MainWindowTests(unittest.TestCase):
                 [directory.path for directory in window._app_config.directories],
                 list(DEFAULT_PATHS),
             )
-            self.assertEqual(window.local_table.columnCount(), 8)
+            self.assertEqual(window.local_table.columnCount(), 9)
             self.assertEqual(window.local_table.rowCount(), 0)
             self.assertEqual(window.torrents_table.rowCount(), 0)
         finally:
@@ -815,6 +847,21 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn("1 sin intentar", summary)
         self.assertNotIn("\u202e", details)
         self.assertIn(r"\n", details)
+
+    def test_batch_skipping_many_blocked_sends_is_iterative(self):
+        total = 1500  # supera el límite de recursión de Python
+        self.window._batch = True
+        self.window._batch_total = total
+        self.window._batch_outcomes = []
+        self.window._pending = [
+            (f"send:/tmp/bloqueado-{index}.torrent", lambda client: None, "Enviando…")
+            for index in range(total)
+        ]
+        with mock.patch.object(self.window.local_group, "send_blocked",
+                               return_value=True):
+            self.window._start_next_batch_query()
+        self.assertFalse(self.window._batch)
+        self.assertEqual(self.window._pending, [])
 
     def test_index_issue_preserves_detailed_error_and_sanitizes_roots(self):
         path = "/library/Show"
@@ -1232,6 +1279,593 @@ class MainWindowTests(unittest.TestCase):
         # La fila queda desmarcada tras auditar el éxito, para no reenviarla.
         self.assertEqual(self.window.local_table.item(0, 6).checkState(), Qt.Unchecked)
         self.assertFalse(self.window.local_group._records[0].included)
+        # Un «Ok.» del POST no prueba la identidad resultante en el servidor:
+        # el estado no puede afirmar presencia hasta una consulta completa.
+        status = self.window.local_table.item(0, 8)
+        assert status is not None
+        self.assertEqual(status.text(), "Sin comprobar")
+        self.assertFalse(status.flags() & Qt.ItemIsEditable)
+        self.assertFalse(self.window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
+        self.assertFalse(self.window.local_table.item(0, 6).flags() & Qt.ItemIsEnabled)
+
+    def test_sent_row_shows_history_destination_when_another_window_changes_it_during_post(self):
+        # El POST viaja al destino aprobado. Otra ventana lo cambia mientras
+        # está en vuelo: la fila bloqueada debe seguir mostrando lo enviado,
+        # no el valor ajeno que quedó en el catálogo.
+        source = self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        approved = catalog.list_records()[0]
+        identity = read_torrent(source)
+        self.assertEqual(approved.destination, "/library/series")
+        self.route("/api/v2/torrents/add", "Ok.", delay=0.5)
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: any(
+                request["method"] == "POST" for request in self.requests()
+            )))
+            catalog.save(replace(approved, destination="/library/peliculas"))
+            self.assertTrue(wait_until(lambda: not self.window.busy, timeout=5.0))
+
+        sends = catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["ok"])
+        self.assertEqual(sends[0].destination, "/library/series")
+        # El cambio ajeno se conserva en el catálogo.
+        self.assertEqual(catalog.list_records()[0].destination, "/library/peliculas")
+
+        destination = self.window.local_table.cellWidget(0, 5)
+        self.assertIsInstance(destination, QComboBox)
+        assert isinstance(destination, QComboBox)
+        self.assertEqual(destination.currentText(), "/library/series")
+        self.assertIn("/library/series", destination.toolTip())
+        self.assertIn("/library/peliculas", destination.toolTip())
+
+        # Una consulta remota posterior no debe volver a pintar el valor ajeno.
+        self.route(self.TORRENTS_PATH, json.dumps([
+            {"hash": identity.info_hash_v1, "name": "DEMO Serie", "state": "pausedUP",
+             "progress": 1.0, "save_path": "/library/peliculas"},
+        ]))
+        self.window.query_torrents()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        destination = self.window.local_table.cellWidget(0, 5)
+        assert isinstance(destination, QComboBox)
+        self.assertEqual(destination.currentText(), "/library/series")
+
+    def test_unrecorded_success_is_not_presented_as_an_audited_send(self):
+        # El servidor aceptó el POST, pero el historial no se pudo escribir.
+        # Al confirmarse la presencia no debe mostrarse como «Enviado» sin más:
+        # se aclara que falta la auditoría.
+        source = self._import_included()
+        identity = read_torrent(source)
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch.object(catalog, "record_send",
+                               side_effect=CatalogError("disco lleno")):
+            with mock.patch("qbt.app.QMessageBox.question",
+                            return_value=QMessageBox.StandardButton.Yes):
+                self.window._send_torrents()
+                self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual(catalog.list_sends(), [])
+        self.route(self.TORRENTS_PATH, json.dumps([
+            {"hash": identity.info_hash_v1, "name": "DEMO Serie", "state": "pausedUP",
+             "progress": 1.0, "save_path": "/library/series"},
+        ]))
+        self.window.query_torrents()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        status_item = self.window.local_table.item(0, 8)
+        assert status_item is not None
+        self.assertIn("presente", status_item.text().lower())
+        self.assertIn("sin historial", status_item.text().lower())
+        self.assertNotEqual(status_item.text(), "Enviado · presente")
+        self.assertIn("no se pudo guardar", status_item.toolTip().lower())
+
+    def test_batch_reports_send_blocked_after_confirmation_instead_of_skipping_silently(self):
+        source = self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch.object(self.window.local_group, "send_blocked",
+                               return_value=True):
+            with mock.patch("qbt.app.QMessageBox.question",
+                            return_value=QMessageBox.StandardButton.Yes):
+                self.window._send_torrents()
+                self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        self.assertEqual(catalog.list_sends(), [])
+        self.info_mock.assert_called_once()
+        text = self.info_mock.call_args.args[2]
+        self.assertIn("No se envió", text)
+        self.assertIn(source.name, text)
+        self.assertIn("no se pudo confirmar", text)
+
+    def test_all_rows_unchecked_after_confirmation_reports_the_reason(self):
+        source = self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+
+        def uncheck_only(*_args, **_kwargs):
+            catalog.clear_included(str(source.resolve()))
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question", side_effect=uncheck_only):
+            self.window._send_torrents()
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        self.assertEqual(catalog.list_sends(), [])
+        self.info_mock.assert_not_called()
+        text = self.window.local_status_label.text()
+        self.assertIn("No se envió ninguno", text)
+        self.assertIn(source.name, text)
+        self.assertIn("desmarcó", text)
+
+    def test_batch_reports_row_unchecked_by_another_window_after_confirmation(self):
+        first = self._import_included()
+        second = self._import_included("DEMO.Serie.S02E02.torrent", byte=b"b")
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.route("/api/v2/torrents/add", "Ok.")
+
+        def uncheck_second(*_args, **_kwargs):
+            catalog.clear_included(str(second.resolve()))
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question", side_effect=uncheck_second):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        sends = catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["ok"])
+        self.assertEqual(sends[0].source, str(first.resolve()))
+        # La fila desmarcada por la otra ventana no desaparece del informe.
+        self.info_mock.assert_called_once()
+        text = self.info_mock.call_args.args[2]
+        self.assertIn("No se envió", text)
+        self.assertIn(second.name, text)
+        self.assertIn("desmarcó", text)
+
+    def test_batch_reports_record_that_disappears_after_confirmation(self):
+        source = self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch.object(self.window.local_group, "current_record",
+                               return_value=None):
+            with mock.patch("qbt.app.QMessageBox.question",
+                            return_value=QMessageBox.StandardButton.Yes):
+                self.window._send_torrents()
+                self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        self.assertEqual(catalog.list_sends(), [])
+        self.info_mock.assert_called_once()
+        text = self.info_mock.call_args.args[2]
+        self.assertIn("No se envió", text)
+        self.assertIn(source.name, text)
+        self.assertIn("no se pudo leer", text)
+
+    def test_cancelled_batch_reports_how_many_elements_were_not_attempted(self):
+        paths = ("/mnt/a", "/mnt/b")
+        self.set_directories([
+            DirectoryConfig(paths[0], "Película"), DirectoryConfig(paths[1], "Serie")
+        ])
+        self.route(self.dir_route(paths[0]), json.dumps([]), delay=0.4)
+        self.route(self.dir_route(paths[1]), json.dumps([]))
+        self.window.query_directories()
+        self.assertTrue(wait_until(lambda: len(self.requests()) >= 1))
+        self.window.cancel_query()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        text = self.window.directory_status_label.text()
+        self.assertIn("Lote cancelado", text)
+        self.assertIn("sin intentar", text)
+
+    def test_only_a_complete_remote_query_confirms_sent_presence_or_absence(self):
+        source = self._import_included()
+        identity = read_torrent(source)
+
+        def status_text():
+            item = self.window.local_table.item(0, 8)
+            assert item is not None
+            return item.text()
+
+        # Una consulta completa previa (vacía) demuestra ausencia antes de enviar.
+        self.route(self.TORRENTS_PATH, "[]")
+        self.window.query_torrents()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(status_text(), "Pendiente")
+
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+        # La fotografía es anterior al envío: ya no puede afirmar ausencia.
+        self.assertEqual(status_text(), "Sin comprobar")
+
+        self.route(self.TORRENTS_PATH, json.dumps([
+            {"hash": identity.info_hash_v1, "name": "DEMO Serie"},
+        ]))
+        self.window.query_torrents()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(status_text(), "Enviado · presente")
+
+        self.route(self.TORRENTS_PATH, "[]")
+        self.window.query_torrents()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(status_text(), "Enviado · ausente")
+
+    def test_cancel_during_send_audits_the_started_post_and_blocks_its_resend(self):
+        first = self._import_included()
+        second = self._import_included("DEMO.Serie.S02E02.torrent", byte=b"b")
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.route("/api/v2/torrents/add", "Ok.", delay=0.6)
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: len(self.requests()) >= 1))
+            self.window.cancel_query()
+            self.assertTrue(wait_until(lambda: not self.window.busy, timeout=5.0))
+
+        # Solo el POST ya iniciado llega al servidor; el resto del lote no.
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        sends = catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["ok"])
+        self.assertEqual(sends[0].source, str(first.resolve()))
+        records = {record.source: record for record in self.window.local_group._records}
+        self.assertFalse(records[str(first.resolve())].included)
+        self.assertTrue(records[str(second.resolve())].included)
+        # El envío auditado no se puede repetir, ni forzando «Incluir».
+        self.assertTrue(self.window.local_group._send_locked(records[str(first.resolve())]))
+        self.assertEqual(
+            [record.source for record in self.window.local_group.included_records()],
+            [str(second.resolve())],
+        )
+
+    def test_cancel_during_send_audits_the_failed_post(self):
+        first = self._import_included()
+        second = self._import_included("DEMO.Serie.S02E02.torrent", byte=b"b")
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.route("/api/v2/torrents/add", "fallo interno", status=500, delay=0.6)
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: len(self.requests()) >= 1))
+            self.window.cancel_query()
+            self.assertTrue(wait_until(lambda: not self.window.busy, timeout=5.0))
+
+        # El POST en curso se audita también cuando falla; el resto no se envía.
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        sends = catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["error"])
+        self.assertEqual(sends[0].source, str(first.resolve()))
+        # Un error de envío no bloquea el reintento, pero tampoco se pierde.
+        records = {record.source: record for record in self.window.local_group._records}
+        self.assertTrue(records[str(first.resolve())].included)
+        self.assertFalse(self.window.local_group._send_locked(records[str(first.resolve())]))
+        self.assertTrue(records[str(second.resolve())].included)
+        self.assertEqual(
+            sorted(record.source for record in self.window.local_group.included_records()),
+            sorted([str(first.resolve()), str(second.resolve())]),
+        )
+
+    def test_close_during_send_persists_the_audit_before_closing(self):
+        source = self._import_included()
+        self.route("/api/v2/torrents/add", "Ok.", delay=0.6)
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: len(self.requests()) >= 1))
+            self.window.close()
+            self.assertTrue(self.window.isVisible())  # cierre diferido
+            self.assertTrue(wait_until(lambda: not self.window.isVisible(), timeout=5.0))
+
+        reopened = MainWindow()
+        try:
+            catalog = reopened.local_group._catalog
+            assert catalog is not None
+            sends = catalog.list_sends()
+            self.assertEqual([send.result for send in sends], ["ok"])
+            self.assertEqual(sends[0].source, str(source.resolve()))
+            record = next(record for record in reopened.local_group._records
+                          if record.source == str(source.resolve()))
+            self.assertFalse(record.included)
+            self.assertTrue(reopened.local_group._send_locked(record))
+            status_item = reopened.local_table.item(0, 8)
+            checkbox = reopened.local_table.item(0, 6)
+            assert status_item is not None and checkbox is not None
+            self.assertEqual(status_item.text(), "Sin comprobar")
+            self.assertFalse(checkbox.flags() & Qt.ItemFlag.ItemIsEnabled)
+        finally:
+            reopened.close()
+            QApplication.processEvents()
+
+    def test_audit_failure_does_not_unlock_or_claim_the_send_was_recorded(self):
+        self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch.object(catalog, "record_send",
+                               side_effect=CatalogError("disco lleno")):
+            with mock.patch("qbt.app.QMessageBox.question",
+                            return_value=QMessageBox.StandardButton.Yes):
+                self.window._send_torrents()
+                self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual(len([r for r in self.requests() if r["method"] == "POST"]), 1)
+        self.assertEqual(catalog.list_sends(), [])
+        self.assertIn("historial", self.window.local_status_label.text().lower())
+        record = self.window.local_group._records[0]
+        self.assertFalse(record.included)
+        self.assertTrue(self.window.local_group._send_locked(record))
+        self.assertEqual(self.window.local_group.included_records(), [])
+        status_item = self.window.local_table.item(0, 8)
+        checkbox = self.window.local_table.item(0, 6)
+        assert status_item is not None and checkbox is not None
+        self.assertIn("Sin comprobar", status_item.text())
+        self.assertIn("sin historial", status_item.text().lower())
+        self.assertFalse(checkbox.flags() & Qt.ItemFlag.ItemIsEnabled)
+
+    def test_batch_with_two_rows_of_the_same_identity_posts_only_once(self):
+        first = self._import_included()
+        second = Path(self.prefs.name) / "COPIA.DEMO.Serie.S02E01.torrent"
+        make_torrent(second)  # mismos bytes e identidad que el primero
+        self.window.import_files([str(second)])
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        for saved in catalog.list_records():
+            self.window.local_group._save(replace(saved, included=True))
+        self.window.local_group.refresh()
+        self.assertEqual(len(self.window.local_group.included_records()), 2)
+
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(len(catalog.list_sends()), 1)
+        records = {record.source: record for record in self.window.local_group._records}
+        self.assertFalse(records[str(first.resolve())].included)
+        self.assertFalse(records[str(second.resolve())].included)
+        self.assertTrue(self.window.local_group._send_locked(records[str(second.resolve())]))
+        # El duplicado no se envía, pero tampoco se omite en silencio.
+        self.info_mock.assert_called_once()
+        text = self.info_mock.call_args.args[2]
+        self.assertIn("misma identidad", text)
+        self.assertIn("ya incluido en el lote", text)
+
+    def test_send_hashes_the_exact_bytes_it_uploads(self):
+        source = self._import_included()
+        original_read_bytes = Path.read_bytes
+        other = Path(self.prefs.name) / "otro.torrent"
+        other_content = make_torrent(other, byte=b"z")
+
+        def read_bytes(path):
+            # Simula que el archivo cambia entre leer el contenido a subir y
+            # volver a leerlo para calcular su identidad.
+            if Path(path).resolve() == Path(source).resolve():
+                return other_content
+            return original_read_bytes(path)
+
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            with mock.patch("qbt.app.QMessageBox.question",
+                            return_value=QMessageBox.StandardButton.Yes):
+                self.window._send_torrents()
+                self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        sends = self.window.local_group._catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["error"])
+        self.assertIn("identidad", sends[0].message)
+
+    def test_send_rechecks_file_identity_and_does_not_upload_a_replaced_file(self):
+        source = self._import_included()
+        # El archivo cambia después de añadirlo al catálogo: el hash guardado
+        # ya no identifica su contenido actual.
+        make_torrent(source, byte=b"z")
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(posts, [])
+        sends = self.window.local_group._catalog.list_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0].result, "error")
+        self.assertIn("identidad", sends[0].message)
+
+    def test_send_skips_destination_changed_while_confirmation_is_open(self):
+        # La otra ventana cambia el destino después de que el diálogo mostrara
+        # el original y antes de que el usuario confirme: esa versión nueva no
+        # fue aprobada y no puede enviarse.
+        self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        approved = catalog.list_records()[0]
+        self.assertEqual(approved.destination, "/library/series")
+        self.route("/api/v2/torrents/add", "Ok.")
+
+        def change_while_open(*_args, **_kwargs):
+            catalog.save(replace(approved, destination="/library/peliculas"))
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question", side_effect=change_while_open):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        sends = catalog.list_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0].result, "error")
+        self.assertIn("destino", sends[0].message)
+        self.assertIn("confirmar", sends[0].message)
+        # El historial conserva la versión aprobada, no la no aprobada.
+        self.assertEqual(sends[0].destination, "/library/series")
+        # El cambio ajeno se conserva y la fila sigue marcada para reintentar.
+        record = catalog.list_records()[0]
+        self.assertEqual(record.destination, "/library/peliculas")
+        self.assertTrue(record.included)
+        self.assertFalse(self.window.local_group._send_locked(record))
+        assert self.window._last_issue is not None
+        _title, summary, details = self.window._last_issue
+        self.assertIn("1 de 1", summary)
+        self.assertIn(str(self.prefs.name), details)
+        self.assertIn("destino", details)
+        self.error_dialog_mock.assert_called_once()
+
+    def test_send_skips_destination_changed_before_its_dispatch(self):
+        # Escenario base: el lote ya está confirmado y, antes de despachar el
+        # elemento, otra ventana cambia su destino. No debe enviarse la copia
+        # releída sin una nueva confirmación.
+        self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        approved = catalog.list_records()[0]
+        self.route("/api/v2/torrents/add", "Ok.")
+        real_run_batch = self.window._run_batch
+
+        def run_batch_after_external_edit(items, title, skipped=None):
+            catalog.save(replace(approved, destination="/library/peliculas"))
+            return real_run_batch(items, title, skipped=skipped)
+
+        with mock.patch.object(self.window, "_run_batch", run_batch_after_external_edit):
+            with mock.patch("qbt.app.QMessageBox.question",
+                            return_value=QMessageBox.StandardButton.Yes):
+                self.window._send_torrents()
+                self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        sends = catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["error"])
+        self.assertIn("destino", sends[0].message)
+        self.assertIn("confirmar", sends[0].message)
+        self.assertEqual(sends[0].destination, "/library/series")
+        record = catalog.list_records()[0]
+        self.assertEqual(record.destination, "/library/peliculas")
+        self.assertTrue(record.included)
+
+    def test_send_skips_title_changed_after_confirmation(self):
+        self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        approved = catalog.list_records()[0]
+        self.route("/api/v2/torrents/add", "Ok.")
+
+        def change_title(*_args, **_kwargs):
+            catalog.save(replace(approved, title="Otro título no aprobado"))
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question", side_effect=change_title):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        sends = catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["error"])
+        self.assertIn("título", sends[0].message)
+        self.assertIn("confirmar", sends[0].message)
+        self.assertEqual(sends[0].title, "DEMO Serie")
+        self.assertEqual(catalog.list_records()[0].title, "Otro título no aprobado")
+        self.assertTrue(catalog.list_records()[0].included)
+
+    def test_send_skips_identity_changed_after_confirmation(self):
+        self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        approved = catalog.list_records()[0]
+        self.route("/api/v2/torrents/add", "Ok.")
+
+        def change_identity(*_args, **_kwargs):
+            catalog.save(replace(approved, info_hash_v1="b" * 40, info_hash_v2=None))
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question", side_effect=change_identity):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        sends = catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["error"])
+        self.assertIn("identidad", sends[0].message)
+        self.assertIn("confirmar", sends[0].message)
+        self.assertEqual(catalog.list_records()[0].info_hash_v1, "b" * 40)
+        self.assertTrue(catalog.list_records()[0].included)
+
+    def test_send_skips_server_changed_after_confirmation(self):
+        self._import_included()
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        approved = catalog.list_records()[0]
+        self.route("/api/v2/torrents/add", "Ok.")
+
+        def change_server(*_args, **_kwargs):
+            catalog.save(replace(approved, server="http://otro-servidor:8080"))
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question", side_effect=change_server):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        sends = catalog.list_sends()
+        self.assertEqual([send.result for send in sends], ["error"])
+        self.assertIn("servidor", sends[0].message)
+        self.assertIn("confirmar", sends[0].message)
+        self.assertEqual(sends[0].server, self.base_url)
+        self.assertEqual(catalog.list_records()[0].server, "http://otro-servidor:8080")
+
+    def test_sent_record_cannot_be_resent_even_if_included_is_forced(self):
+        self._import_included()
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(len([r for r in self.requests() if r["method"] == "POST"]), 1)
+
+        record = self.window.local_group._records[0]
+        self.window.local_group._save(replace(record, included=True))
+        self.window._send_torrents()
+        self.assertEqual(len([r for r in self.requests() if r["method"] == "POST"]), 1)
+        self.assertIn("No hay torrents", self.window.local_status_label.text())
+
+    def test_failed_torrents_query_does_not_assert_absence(self):
+        source = self._import_included()
+        record = self.window.local_group._records[0]
+        identity = read_torrent(source)
+        self.window.local_group._catalog.record_send(
+            record, self.base_url, "2026-12-04T10:00:00+00:00", "ok"
+        )
+        self.window.local_group.refresh()
+        self.route(self.TORRENTS_PATH, json.dumps([
+            {"hash": identity.info_hash_v1, "name": "DEMO Serie", "state": "pausedUP",
+             "progress": 1.0, "save_path": "/library/series"},
+        ]))
+        self.window.query_torrents()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(self.window.local_table.item(0, 8).text(), "Enviado · presente")
+
+        self.route(self.TORRENTS_PATH, b"", status=500)
+        self.window.query_torrents()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        # La consulta falló: no se puede afirmar que el torrent ya no esté.
+        self.assertEqual(self.window.local_table.item(0, 8).text(), "Sin comprobar")
 
     def test_send_cancelled_confirmation_sends_nothing(self):
         self._import_included()
@@ -1741,7 +2375,7 @@ class MainWindowTests(unittest.TestCase):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write(
                         "[column_widths]\n"
-                        "local=301, 121, 281, 101, 102, 241, 72, 221\n"
+                        "local=301, 121, 281, 101, 102, 241, 72, 221, 133\n"
                         f"{line}\n"
                         "directory=540\n"
                     )
@@ -1749,7 +2383,7 @@ class MainWindowTests(unittest.TestCase):
                 try:
                     widths = header_widths(window)
                     # La tabla válida se restaura aunque las otras estén corruptas.
-                    self.assertEqual(widths["local"], [301, 121, 281, 101, 102, 241, 72, 221])
+                    self.assertEqual(widths["local"], [301, 121, 281, 101, 102, 241, 72, 221, 133])
                     self.assertEqual(
                         widths["torrents"], list(DEFAULT_COLUMN_WIDTHS["torrents"])
                     )

@@ -107,6 +107,28 @@ class CatalogMemoryTests(unittest.TestCase):
         self.assertEqual(catalog.clear(), 2)
         self.assertEqual(catalog.list_records(), [])
 
+    def test_delete_scoped_to_server_keeps_a_row_reassigned_elsewhere(self):
+        # La clave primaria es solo la ruta; otra ventana pudo reasociar la
+        # fila a otro servidor. Un borrado por ruta la destruiría.
+        catalog = Catalog(":memory:")
+        self.addCleanup(catalog.close)
+        catalog.save(record("a.torrent", server="http://servidor-b"))
+
+        self.assertFalse(catalog.delete("a.torrent", server="http://servidor-a"))
+        self.assertEqual(len(catalog.list_records()), 1)
+        self.assertTrue(catalog.delete("a.torrent", server="http://servidor-b"))
+        self.assertEqual(catalog.list_records(), [])
+
+    def test_clear_server_removes_only_that_servers_rows(self):
+        catalog = Catalog(":memory:")
+        self.addCleanup(catalog.close)
+        catalog.save(record("a.torrent", server="http://servidor-a"))
+        catalog.save(record("b.torrent", info_hash_v1="c" * 40, server="http://servidor-a"))
+        catalog.save(record("c.torrent", info_hash_v1="d" * 40, server="http://servidor-b"))
+
+        self.assertEqual(catalog.clear_server("http://servidor-a"), 2)
+        self.assertEqual([item.source for item in catalog.list_records()], ["c.torrent"])
+
 
 class CatalogFileTests(CatalogTempDir):
     def test_creates_missing_parent_directory_and_persists(self):
@@ -395,6 +417,16 @@ class SendHistoryTests(unittest.TestCase):
         self.catalog.record_send(saved, "s", "t", "ok")
         snapshot = self.catalog.list_sends()
         snapshot.clear()
+        self.assertEqual(len(self.catalog.list_sends()), 1)
+
+    def test_deleting_or_clearing_records_preserves_send_history(self):
+        saved = record("a.torrent")
+        self.catalog.save(saved)
+        self.catalog.record_send(
+            saved, "http://servidor", "2026-11-28T12:00:00+00:00", "ok"
+        )
+        self.assertTrue(self.catalog.delete(saved.source))
+        self.assertEqual(self.catalog.clear(), 0)
         self.assertEqual(len(self.catalog.list_sends()), 1)
 
 

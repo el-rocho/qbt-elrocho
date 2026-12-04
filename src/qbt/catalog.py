@@ -265,16 +265,98 @@ class Catalog:
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo guardar {record.source}: {exc}") from None
 
-    def delete(self, source: str) -> bool:
-        """Elimina un registro por su ruta de origen; devuelve si había uno."""
+    def clear_included(self, source: str) -> bool:
+        """Desmarca «Incluir» sin reescribir ni recrear el registro.
+
+        Es un ``UPDATE`` dirigido a la fila existente: si otra ventana la
+        eliminó, no se vuelve a insertar; si cambió otros campos (por ejemplo
+        el destino), se conservan. Devuelve ``True`` si había una fila que
+        actualizar y ``False`` si ya no existe, para distinguir «no había nada
+        que limpiar» de un error, que se lanza como ``CatalogError``.
+        """
         self._ensure_open()
+        if not isinstance(source, str) or not source:
+            raise CatalogError("El campo source no puede estar vacío")
         try:
             with self._conn:
                 cursor = self._conn.execute(
-                    "DELETE FROM records WHERE source = ?", (source,)
+                    "UPDATE records SET included = 0 WHERE source = ?", (source,)
                 )
         except sqlite3.Error as exc:
+            raise CatalogError(f"No se pudo actualizar {source}: {exc}") from None
+        return cursor.rowcount > 0
+
+    def delete(self, source: str, server: str | None = None) -> bool:
+        """Elimina un registro por su ruta de origen; devuelve si había uno.
+
+        ``server`` acota el borrado al servidor indicado. La clave primaria es
+        solo la ruta, así que otra ventana pudo reasociar la fila a otro
+        servidor entre el dibujo y este borrado: el ``WHERE`` condicional evita
+        destruir datos ajenos sin depender de una comprobación previa.
+        """
+        self._ensure_open()
+        if server is None:
+            statement = "DELETE FROM records WHERE source = ?"
+            parameters = (source,)
+        else:
+            statement = "DELETE FROM records WHERE source = ? AND server = ?"
+            parameters = (source, server)
+        try:
+            with self._conn:
+                cursor = self._conn.execute(statement, parameters)
+        except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo eliminar {source}: {exc}") from None
+        return cursor.rowcount > 0
+
+    def clear_server(self, server: str) -> int:
+        """Elimina los registros del servidor indicado y devuelve cuántos había.
+
+        Es un ``DELETE`` acotado por servidor: «Limpiar todo» no debe borrar
+        filas que otra ventana reasoció a otro servidor desde el último dibujo.
+        """
+        self._ensure_open()
+        if not isinstance(server, str):
+            raise CatalogError("El campo server debe ser texto")
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    "DELETE FROM records WHERE server = ?", (server,)
+                )
+        except sqlite3.Error as exc:
+            raise CatalogError(f"No se pudo limpiar el servidor: {exc}") from None
+        return cursor.rowcount
+
+    def update_import_state(
+        self, source: str, server: str, info_hash_v1: str | None,
+        info_hash_v2: str | None, error: str, included: bool = False,
+    ) -> bool:
+        """Actualiza solo ``error`` e ``included`` de una fila concreta.
+
+        Se exige que sigan coincidiendo servidor e identidad: si otra ventana
+        reasoció la ruta o la reimportó con otro torrent, no se toca. Un
+        ``UPDATE`` dirigido conserva título, destino y confianza que otra
+        ventana pudo cambiar, en lugar de reescribir toda la fila.
+        """
+        self._ensure_open()
+        if not isinstance(source, str) or not source:
+            raise CatalogError("El campo source no puede estar vacío")
+        if not isinstance(server, str):
+            raise CatalogError("El campo server debe ser texto")
+        if not isinstance(error, str):
+            raise CatalogError("El campo error debe ser texto")
+        if not isinstance(included, bool):
+            raise CatalogError("El campo included debe ser booleano")
+        try:
+            with self._conn:
+                cursor = self._conn.execute(
+                    "UPDATE records SET error = ?, included = ? "
+                    "WHERE source = ? AND server = ? "
+                    "AND info_hash_v1 IS ? AND info_hash_v2 IS ?",
+                    (error, int(included), source, server,
+                     info_hash_v1, info_hash_v2),
+                )
+        except sqlite3.Error as exc:
+            raise CatalogError(f"No se pudo actualizar {source}: {exc}") from None
         return cursor.rowcount > 0
 
     def clear(self) -> int:

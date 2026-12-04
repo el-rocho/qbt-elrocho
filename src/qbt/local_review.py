@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QLabel, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
-from .catalog import Catalog, CatalogError, LocalRecord
+from .catalog import Catalog, CatalogError, LocalRecord, SendRecord
 from .classification import Proposal, classify
 from .destinations import (
     DestinationProposal,
@@ -27,6 +27,15 @@ from .destinations import (
 )
 from .torrent import TorrentError, read_torrent
 from .review import find_matches
+from .status import (
+    MAX_REMOTE_TORRENTS,
+    complete_hashes,
+    identities_match,
+    remote_has_identity,
+    remote_may_be_identity,
+    snapshot_identities_complete,
+    status_for,
+)
 from .style import SEND_BUTTON_QSS, TABLE_SELECTION_QSS
 
 KINDS = ("Sin determinar", "Película", "Serie", "Libro", "Otros")
@@ -237,6 +246,18 @@ class LocalReviewPanel(QGroupBox):
         self._last_save_error: str | None = None
         self._records: list[LocalRecord] = []
         self._remote_torrents: list[dict] | None = None
+        # Solo una respuesta completa y dentro del límite puede demostrar
+        # presencia o ausencia. El historial de envíos es independiente.
+        self._remote_checked = False
+        self._remote_server = ""
+        self._sends: list[SendRecord] = []
+        # Identidades enviadas con éxito después de la última fotografía remota
+        # fiable. Ninguna de esas identidades puede calificarse de presente ni
+        # de ausente con una lista anterior al envío.
+        self._sent_since_snapshot: list[tuple[str, str | None, str | None]] = []
+        # Envíos aceptados cuyo historial no se pudo escribir. Bloquean en esta
+        # sesión para no reenviarlos, pero no se presentan como auditados.
+        self._unrecorded_sends: list[tuple[str, str | None, str | None]] = []
         self._catalog = None
         layout = QVBoxLayout(self)
         self.add_button = QPushButton("Añadir archivos .torrent…")
@@ -259,9 +280,10 @@ class LocalReviewPanel(QGroupBox):
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status_label)
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
-            ["Archivo", "Tipo", "Título", "Temporada", "Confianza", "Destino", "Incluir", "Avisos"]
+            ["Archivo", "Tipo", "Título", "Temporada", "Confianza", "Destino",
+             "Incluir", "Avisos", "Estado"]
         )
         # Filas compactas: el texto de «Avisos» no debe inflar la altura; el
         # detalle completo sigue disponible en el tooltip.
@@ -293,8 +315,10 @@ class LocalReviewPanel(QGroupBox):
             self._error(f"No se pudo abrir el catálogo. No se sobrescribe: {exc}")
         else:
             self.status_label.setToolTip(str(catalog_path))
+            self._reload_sends()
             self._summary()
             self._verify_sources()
+            self._reconcile_locks()
         self._render()
 
     def _verify_sources(self) -> None:
@@ -311,22 +335,314 @@ class LocalReviewPanel(QGroupBox):
             if updated != record and not self._save(updated):
                 break
 
+    # --- estado e identidad ---------------------------------------------
+
+    def _reload_sends(self) -> bool:
+        """Recarga el historial para no depender de una copia obsoleta.
+
+        El catálogo es la única fuente de verdad de los envíos correctos. Se
+        vuelve a leer al abrir, al refrescar, tras cada envío y al llegar una
+        consulta remota, de modo que dos ventanas sobre la misma base no se
+        pisen con estados en memoria.
+
+        Devuelve ``False`` si la lectura falló: entonces no se puede confirmar
+        que un envío siga bloqueado y las decisiones de envío deben fallar
+        cerradas.
+        """
+        if self._catalog is None:
+            self._sends = []
+            return True
+        try:
+            self._sends = self._catalog.list_sends()
+        except CatalogError as exc:
+            # No se vacía la copia anterior: un fallo transitorio de lectura no
+            # debe desbloquear un envío ya auditado.
+            self._last_save_error = (
+                f"No se pudo leer el historial de envíos; no se afirma ningún "
+                f"estado de envío nuevo. {exc}"
+            )
+            self._error(self._last_save_error)
+            return False
+        return True
+
+    def _reload_records(self) -> bool:
+        """Relee el catálogo antes de editar para no guardar copias obsoletas.
+
+        Otra ventana puede haber cambiado un destino o un título, o haber
+        quitado la fila. Editar sobre la copia en memoria revertiría esos
+        cambios; se parte siempre del último valor persistido. Devuelve
+        ``False`` si la lectura falla: entonces no se edita nada.
+        """
+        if self._catalog is None:
+            self._records = []
+            return True
+        try:
+            self._records = self._catalog.list_records()
+        except CatalogError as exc:
+            self._last_save_error = (
+                f"No se pudo leer el catálogo; no se edita sobre datos "
+                f"posiblemente obsoletos. {exc}"
+            )
+            self._error(self._last_save_error)
+            return False
+        return True
+
+    @staticmethod
+    def _identity_in(
+        entries: list[tuple[str, str | None, str | None]],
+        server: str, info_hash_v1: str | None, info_hash_v2: str | None,
+    ) -> bool:
+        return any(
+            entry_server == server
+            and identities_match(info_hash_v1, info_hash_v2, v1, v2)
+            for entry_server, v1, v2 in entries
+        )
+
+    def _sent_identity(self, record: LocalRecord) -> SendRecord | None:
+        """Envío correcto al mismo servidor con identidad completa coincidente."""
+        for send in self._sends:
+            if (
+                send.result == "ok"
+                and send.server == record.server
+                and identities_match(
+                    record.info_hash_v1, record.info_hash_v2,
+                    send.info_hash_v1, send.info_hash_v2,
+                )
+            ):
+                return send
+        return None
+
+    def _has_sent_identity(
+        self, info_hash_v1: str | None, info_hash_v2: str | None, server: str,
+    ) -> bool:
+        """Variante por identidad para comprobaciones sin un registro completo."""
+        return any(
+            send.result == "ok"
+            and send.server == server
+            and identities_match(info_hash_v1, info_hash_v2,
+                                 send.info_hash_v1, send.info_hash_v2)
+            for send in self._sends
+        )
+
+    def _is_sent(self, record: LocalRecord) -> bool:
+        if self._sent_identity(record) is not None:
+            return True
+        return self._identity_in(
+            self._unrecorded_sends, record.server,
+            record.info_hash_v1, record.info_hash_v2,
+        )
+
+    def _remote_present(self, record: LocalRecord) -> bool | None:
+        """Presencia remota: True/False solo con consulta fiable; None si no.
+
+        ``False`` es una ausencia demostrada, nunca una consulta fallida. Un
+        envío aceptado desde la última fotografía remota invalida esa foto para
+        su identidad: el POST no prueba la identidad resultante y la lista es
+        anterior al cambio. Una identidad local incompleta tampoco permite
+        demostrar ausencia.
+        """
+        if self._identity_in(
+            self._sent_since_snapshot, record.server,
+            record.info_hash_v1, record.info_hash_v2,
+        ):
+            return None
+        if self._remote_checked:
+            if self._remote_server != record.server:
+                return None
+            if not complete_hashes(record.info_hash_v1, record.info_hash_v2):
+                return None
+            present = remote_has_identity(
+                record.info_hash_v1, record.info_hash_v2, self._remote_torrents
+            )
+            if present:
+                return True
+            # Un hash genérico de 40 caracteres puede ser un v2 truncado del
+            # torrent buscado. Si coincide con su v1 o con el prefijo de su v2,
+            # la foto no demuestra la ausencia.
+            if remote_may_be_identity(
+                record.info_hash_v1, record.info_hash_v2, self._remote_torrents
+            ):
+                return None
+            # Una entrada remota sin hash completo no puede descartarse como
+            # el torrent buscado: la lista no demuestra su ausencia.
+            if not snapshot_identities_complete(self._remote_torrents):
+                return None
+            return False
+        return None
+
+    def status(self, record: LocalRecord) -> str:
+        """Estado visible de una revisión del servidor activo."""
+        return status_for(self._is_sent(record), self._remote_present(record))
+
+    def _edit_locked(self, record: LocalRecord) -> bool:
+        """Un envío correcto bloquea toda edición, aunque ya no esté presente."""
+        return self._is_sent(record)
+
+    def _send_locked(self, record: LocalRecord) -> bool:
+        """Bloquea el reenvío de enviados y de coincidencias remotas presentes."""
+        return self._is_sent(record) or self._remote_present(record) is True
+
+    def _reconcile_locks(self) -> bool:
+        """Desmarca en disco las filas que ya no pueden enviarse.
+
+        El bloqueo no depende de la casilla: ``included_records`` vuelve a
+        filtrarlo. Se parte del catálogo recién leído, no de la copia dibujada:
+        otra ventana pudo cambiar el destino o quitar la fila. El desmarcado es
+        un ``UPDATE`` dirigido que no reescribe otros campos ni recrea filas
+        eliminadas. Devuelve ``False`` si alguna lectura o escritura falla.
+        """
+        if self._catalog is None:
+            return True
+        if not self._reload_records():
+            return False
+        for record in list(self._visible_records()):
+            if record.included and self._send_locked(record):
+                if not self._clear_included(record.source):
+                    return False
+        return True
+
+    def record_send(
+        self, record: LocalRecord, server: str, sent_at: str,
+        result: str, message: str = "",
+    ) -> None:
+        """Audita un envío y refresca el estado sin esperar otra consulta.
+
+        Un resultado correcto bloquea de inmediato edición y reenvío, pero no
+        afirma presencia: el POST no acredita la identidad resultante ni que la
+        última lista remota siga siendo válida. Un error solo se audita: no
+        demuestra que el torrent esté ni deje de estar en el servidor.
+        """
+        if self._catalog is None:
+            raise CatalogError("El catálogo está cerrado")
+        self._catalog.record_send(record, server, sent_at, result, message)
+        if not self._reload_sends():
+            raise CatalogError(
+                "El envío se guardó, pero no se pudo releer el historial"
+            )
+        if result == "ok":
+            self._sent_since_snapshot.append(
+                (server, record.info_hash_v1, record.info_hash_v2)
+            )
+            self._reconcile_locks()
+        self._render()
+
+    def mark_send_unrecorded(self, record: LocalRecord, server: str) -> None:
+        """Bloquea en esta sesión un envío aceptado que no se pudo auditar.
+
+        No hay historial que consultar: el bloqueo es solo en memoria y debe
+        informarse como fallo, nunca como envío correcto. Al reabrir, la
+        ausencia de auditoría impide demostrar que ya se envió.
+        """
+        self._unrecorded_sends.append(
+            (server, record.info_hash_v1, record.info_hash_v2)
+        )
+        self._sent_since_snapshot.append(
+            (server, record.info_hash_v1, record.info_hash_v2)
+        )
+        self._reconcile_locks()
+        self._render()
+
+    def _clear_included(self, source: str) -> bool:
+        """Desmarca «Incluir» en el catálogo sin tocar el resto del registro.
+
+        No inserta: si la fila ya no existe, no la recrea. Actualiza en memoria
+        solo el campo ``included`` de la copia conocida, porque los demás
+        campos podrían proceder de otra ventana.
+        """
+        if self._catalog is None:
+            return True
+        try:
+            self._catalog.clear_included(source)
+        except CatalogError as exc:
+            self._last_save_error = (
+                f"No se pudo desmarcar la fila; se conserva el último valor "
+                f"guardado. {exc}"
+            )
+            self._error(self._last_save_error)
+            return False
+        self._records = [
+            replace(record, included=False) if record.source == source else record
+            for record in self._records
+        ]
+        return True
+
+    def send_record(self, source: str) -> LocalRecord | None:
+        """Registro vigente que aún puede enviarse, leído justo ahora.
+
+        Relee catálogo e historial para no decidir con una copia obsoleta: otra
+        ventana pudo eliminar la fila, desmarcarla o cambiar su destino. Una
+        lectura fallida devuelve ``None`` (falla cerrado). El llamador debe
+        enviar exactamente este registro, no el capturado antes.
+        """
+        if not self._reload_records() or not self._reload_sends():
+            return None
+        record = next((item for item in self._records if item.source == source), None)
+        if (
+            record is None
+            or record.server != self._server()
+            or not record.included
+            or record.error
+        ):
+            return None
+        if self._send_locked(record):
+            return None
+        return record
+
+    def current_record(self, source: str) -> LocalRecord | None:
+        """Registro persistido ahora mismo, sin filtrar por servidor ni estado.
+
+        Permite comparar con la copia que el usuario aprobó: un cambio de
+        identidad, título, destino o servidor debe detectarse aunque haga que
+        ``send_record`` deje de considerarlo enviable. Una lectura fallida
+        devuelve ``None`` (falla cerrado).
+        """
+        if not self._reload_records():
+            return None
+        return next((item for item in self._records if item.source == source), None)
+
+    def send_blocked(self, source: str) -> bool:
+        """Indica si un origen ya no debe enviarse (falla cerrado sin historial)."""
+        return self.send_record(source) is None
+
+    def set_remote_unreliable(self) -> None:
+        """Marca la última consulta como no fiable, sin inventar ausencia.
+
+        La lista anterior puede conservarse para proponer destinos, pero ni
+        sus coincidencias ni sus ausencias se usan para el estado. Los envíos
+        confirmados en esta sesión tampoco sustituyen a la consulta fallida:
+        el estado vuelve a «Sin comprobar» hasta una respuesta completa.
+        """
+        self._remote_checked = False
+        self._sent_since_snapshot.clear()
+        self._render()
+
     def _visible_records(self) -> list[LocalRecord]:
         """Registros del servidor activo; los de otros servidores se ocultan."""
         server = self._server()
         return [record for record in self._records if record.server == server]
 
     def included_records(self) -> list[LocalRecord]:
-        """Revisiones marcadas Incluir y sin error del servidor activo."""
+        """Revisiones marcadas Incluir, sin error y que aún pueden enviarse.
+
+        Otra ventana puede haber enviado, desmarcado o eliminado la fila
+        mientras esta mantenía su copia en memoria: catálogo e historial se
+        releen justo antes de decidir un envío. Si alguna lectura falla no se
+        envía nada: no se puede descartar un duplicado ni una fila retirada.
+        """
+        if not self._reload_records() or not self._reload_sends():
+            return []
         return [record for record in self._visible_records()
-                if record.included and not record.error]
+                if record.included and not record.error
+                and not self._send_locked(record)]
 
     def _request_send(self) -> None:
         if self._send_callback is not None:
             self._send_callback()
 
     def refresh(self) -> None:
-        """Actualiza el resumen y la tabla con el servidor activo."""
+        """Recarga historial, resumen y tabla con el servidor activo."""
+        self._reload_sends()
+        self._reconcile_locks()
         self._summary()
         self._render()
 
@@ -376,10 +692,15 @@ class LocalReviewPanel(QGroupBox):
         su destino anterior no debe actuar como evidencia de sí mismo.
         """
         roots = self._directories()
-        remote = _remote_destination(self._remote_torrents, kind, title, season, roots)
+        remote_torrents = (
+            self._remote_torrents
+            if self._remote_server == self._server()
+            else None
+        )
+        remote = _remote_destination(remote_torrents, kind, title, season, roots)
         if remote is not None:
             if remote.confidence == "baja" and kind == "Serie" and season is not None:
-                current_season = [torrent for torrent in self._remote_torrents or []
+                current_season = [torrent for torrent in remote_torrents or []
                                   if isinstance(torrent, dict)
                                   and (metadata := _remote_metadata(torrent)) is not None
                                   and metadata[2] == season]
@@ -407,10 +728,22 @@ class LocalReviewPanel(QGroupBox):
             return
         if self._browser_opener is None:
             return
-        records = self._visible_records()
-        if not 0 <= row < len(records):
+        # La tabla puede estar ordenada: ``row`` es una posición visual, no el
+        # índice de _records. La fuente guardada en la propia fila identifica
+        # el registro visible aunque el orden mostrado sea otro.
+        item = self.table.item(row, 0)
+        source = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not isinstance(source, str):
             return
-        record = records[row]
+        if not self._reload_records():
+            return
+        record = next(
+            (item for item in self._records
+             if item.source == source and item.server == self._server()),
+            None,
+        )
+        if record is None or self._edit_locked(record):
+            return
         chosen = self._browser_opener(record.destination or "")
         if chosen:
             self._choose_destination(record.source, chosen)
@@ -443,7 +776,17 @@ class LocalReviewPanel(QGroupBox):
         self._change(source, destination=chosen)
 
     def import_files(self, files: list[str]) -> None:
+        # Otra ventana pudo crear, corregir, enviar o quitar filas desde el
+        # último dibujo. Se decide sobre el catálogo y el historial recién
+        # leídos; una lectura fallida no importa nada (falla cerrado).
+        # Límite real: entre esa lectura y cada escritura no hay transacción
+        # común con las demás ventanas, así que una edición concurrente en ese
+        # intervalo puede perderse. Las escrituras dirigidas de abajo reducen
+        # el daño, pero no prometen atomicidad entre ventanas.
         if self._catalog is None:
+            return
+        if not self._reload_records() or not self._reload_sends():
+            self._render()
             return
         for filename in files:
             source = str(Path(filename).expanduser().resolve())
@@ -456,7 +799,7 @@ class LocalReviewPanel(QGroupBox):
                     # manuales y la última identidad conocida; solo se marca el
                     # error y se excluye. No se recalcula la propuesta hasta
                     # volver a leer un torrent válido.
-                    if not self._save(replace(previous, error=str(exc), included=False)):
+                    if not self._set_import_state(previous, str(exc)):
                         break
                     continue
                 proposal = classify(source)
@@ -465,8 +808,8 @@ class LocalReviewPanel(QGroupBox):
                 if previous is not None and (identity.info_hash_v1, identity.info_hash_v2) == (
                     previous.info_hash_v1, previous.info_hash_v2
                 ):
-                    if previous.error:
-                        self._save(replace(previous, error="", included=False))
+                    if previous.error and not self._set_import_state(previous, ""):
+                        break
                     continue  # Reimportar la misma identidad conserva las correcciones.
                 proposal = classify(source)
                 v1, v2, error = identity.info_hash_v1, identity.info_hash_v2, ""
@@ -498,20 +841,68 @@ class LocalReviewPanel(QGroupBox):
                 and destination_proposal.confidence == "alta"
                 else destination_proposal.confidence
             )
+            included = not error and previous is None
+            if included and self._has_sent_identity(v1, v2, self._server()):
+                # Un historial correcto de este servidor prohíbe reenviar,
+                # aunque la fila se hubiera quitado y ahora se reimporte.
+                included = False
             record = LocalRecord(source, v1, v2, proposal.kind, proposal.title,
                                  proposal.season, proposal.quality, confidence,
                                  destination_proposal.destination,
-                                 not error and previous is None, error,
+                                 included, error,
                                  server=self._server())
+            remote_candidates = (
+                self._remote_torrents or []
+                if self._remote_checked and self._remote_server == self._server()
+                else []
+            )
             exact, _similar = find_matches(v1, v2, record.title,
                                             [asdict(r) for r in self._records
                                              if r.source != source and r.server == self._server()]
-                                            + (self._remote_torrents or []))
+                                            + remote_candidates)
             if exact:
                 record = replace(record, included=False)
             if not self._save(record):
                 break
+        self._reload_sends()
+        self._reconcile_locks()
         self._render()
+
+    def _set_import_state(self, record: LocalRecord, error: str) -> bool:
+        """Marca o limpia el error de una fila sin reescribir el resto.
+
+        Solo actualiza ``error`` e ``included`` y exige que sigan coincidiendo
+        servidor e identidad con la copia leída: si otra ventana reimportó esa
+        ruta con otro torrent o la reasoció, no se toca. Conserva título,
+        destino y confianza que otra ventana pudo corregir. Devuelve ``False``
+        si la escritura falla o si el catálogo ya no puede releerse.
+        """
+        if self._catalog is None:
+            return True
+        try:
+            matched = self._catalog.update_import_state(
+                record.source, record.server, record.info_hash_v1,
+                record.info_hash_v2, error, included=False,
+            )
+        except CatalogError as exc:
+            self._last_save_error = (
+                f"No se guardó la revisión; se conserva el último valor "
+                f"guardado. {exc}"
+            )
+            self._error(self._last_save_error)
+            return False
+        if not matched:
+            # Otra ventana cambió identidad o servidor: se descarta la copia
+            # propia en lugar de imponer el error sobre el torrent nuevo.
+            return self._reload_records()
+        self._records = [
+            replace(item, error=error, included=False)
+            if item.source == record.source else item
+            for item in self._records
+        ]
+        self._last_save_error = None
+        self._summary()
+        return True
 
     def _save(self, record: LocalRecord) -> bool:
         try:
@@ -538,9 +929,16 @@ class LocalReviewPanel(QGroupBox):
             record.info_hash_v1, record.info_hash_v2, record.title,
             [asdict(r) for r in self._visible_records() if r.source != record.source],
         )
+        # La lista anterior a una consulta fallida no demuestra presencia ni
+        # ausencia; tampoco debe producir avisos de duplicado remoto.
+        remote = (
+            self._remote_torrents
+            if self._remote_checked and self._remote_server == record.server
+            else []
+        )
         remote_exact, remote_similar = find_matches(
             record.info_hash_v1, record.info_hash_v2, record.title,
-            self._remote_torrents or [],
+            remote or [],
         )
         messages = []
         if remote_exact:
@@ -555,9 +953,16 @@ class LocalReviewPanel(QGroupBox):
             messages.append("Tipo pendiente de revisión")
         if not record.destination:
             messages.append("Elegir destino")
+        # El estado «Enviado · ausente» ya informa de la ausencia; no se repite
+        # aquí para no duplicar el mismo aviso en cada consulta.
         return "; ".join(messages)
 
     def _render(self) -> None:
+        # El historial compartido puede haber cambiado en otra ventana. Se
+        # relee antes de dibujar para que el estado y los bloqueos no queden
+        # obsoletos; la tabla es solo una vista de esa fuente de verdad.
+        if not self._rendering:
+            self._reload_sends()
         self._rendering = True
         sorting_enabled = self.table.isSortingEnabled()
         self.table.setSortingEnabled(False)
@@ -566,25 +971,36 @@ class LocalReviewPanel(QGroupBox):
             records = self._visible_records()
             self.table.setRowCount(len(records))
             for row, record in enumerate(records):
+                edit_locked = self._edit_locked(record)
+                send_locked = self._send_locked(record)
+                status = self.status(record)
                 values = [Path(record.source).name, record.kind, record.title,
                           f"{record.season:02d}" if record.season is not None else "—",
-                          record.confidence, record.destination, "", self._warnings(record)]
+                          record.confidence, record.destination, "",
+                          self._warnings(record), status]
                 for column, value in enumerate(values):
                     # Las celdas con desplegable (1 y 5) no duplican el texto en
                     # el item: lo dibuja el propio desplegable. Evita el texto
                     # fantasma por superposición.
                     item = QTableWidgetItem("" if column in (1, 5) else value)
                     item.setData(Qt.ItemDataRole.UserRole, record.source)
-                    if column not in (2, 3):
+                    if column not in (2, 3) or edit_locked:
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     if column == 6:
                         item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                        item.setCheckState(Qt.Checked if record.included else Qt.Unchecked)
+                        if send_locked:
+                            # Bloqueado: ni reenvío ni una casilla que sugiera
+                            # que todavía puede aprobarse.
+                            item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+                            item.setCheckState(Qt.Unchecked)
+                        else:
+                            item.setCheckState(Qt.Checked if record.included else Qt.Unchecked)
                     item.setToolTip(value if column else record.source)
                     self.table.setItem(row, column, item)
                 kind = QComboBox()
                 kind.addItems(KINDS)
                 kind.setCurrentText(record.kind)
+                kind.setEnabled(not edit_locked)
                 kind.currentTextChanged.connect(
                     lambda text, source=record.source: self._change(source, kind=text)
                 )
@@ -595,6 +1011,7 @@ class LocalReviewPanel(QGroupBox):
                 choices = self._destination_options(record.kind)
                 destination.addItems([choice for choice in choices if choice])
                 destination.setEditText(record.destination)
+                destination.setEnabled(not edit_locked)
                 destination.activated.connect(
                     lambda _index, source=record.source, combo=destination:
                     self._choose_destination(source, combo.currentText().strip())
@@ -613,7 +1030,48 @@ class LocalReviewPanel(QGroupBox):
     def _change(self, source: str, **changes) -> None:
         if self._rendering or self._catalog is None:
             return
-        record = next(record for record in self._records if record.source == source)
+        # Otra ventana pudo enviar, editar o quitar la fila desde el último
+        # dibujo. Se releen catálogo e historial antes de decidir el bloqueo o
+        # de guardar; editar con copias obsoletas revertiría cambios ajenos o
+        # permitiría editar un torrent ya enviado.
+        if not self._reload_records():
+            self._render()
+            return
+        record = next((item for item in self._records if item.source == source), None)
+        if record is None or record.server != self._server():
+            # La fila pudo ser reasociada a otro servidor desde el último
+            # dibujo: su origen no es una credencial para editarla aquí.
+            self._render()
+            return
+        history_ok = self._reload_sends()
+        needs_history = (
+            bool(set(changes) - {"included"}) or changes.get("included") is True
+        )
+        if not history_ok and needs_history:
+            # Sin historial fiable no se puede descartar un envío ya hecho: la
+            # edición falla cerrada. Desmarcar «Incluir» sigue permitido.
+            self._reject(
+                "No se pudo leer el historial de envíos; no se edita hasta "
+                "confirmar que el torrent no se envió."
+            )
+            self._render()
+            return
+        if self._edit_locked(record) and (
+            {"kind", "title", "season", "destination"} & changes.keys()
+        ):
+            self._reject(
+                "Este torrent ya se envió a este servidor; sus datos quedan "
+                "bloqueados y no se pueden editar."
+            )
+            self._render()
+            return
+        if changes.get("included") and self._send_locked(record):
+            self._reject(
+                "Este torrent ya está en el servidor o se envió antes; no se "
+                "puede volver a enviar."
+            )
+            self._render()
+            return
         if "destination" in changes:
             raw = changes["destination"]
             if raw == record.destination:
@@ -724,26 +1182,46 @@ class LocalReviewPanel(QGroupBox):
         sources = self._selected_sources()
         if not sources:
             return
+        # La selección es del dibujo anterior: se comprueba contra el catálogo
+        # actual que cada fila siga perteneciendo al servidor activo. El
+        # borrado vuelve a acotarse por servidor en SQL para no destruir una
+        # fila reasociada en este intervalo.
+        if not self._reload_records():
+            self._render()
+            return
+        server = self._server()
+        owned = {record.source for record in self._records if record.server == server}
+        sources = [source for source in sources if source in owned]
+        if not sources:
+            self._render()
+            return
         try:
             for source in sources:
-                self._catalog.delete(source)
+                self._catalog.delete(source, server=server)
         except CatalogError as exc:
             self._error(f"No se quitó la selección; el catálogo queda intacto. {exc}")
             return
-        removed = set(sources)
-        self._records = [record for record in self._records if record.source not in removed]
         self._last_save_error = None
         self._summary()
+        if not self._reload_records():
+            return
         self._render()
 
     def clear_all(self) -> None:
         """Vacía la revisión del servidor activo tras confirmar; no borra .torrent."""
         if self._catalog is None or not self.commit_edits():
             return
-        sources = [record.source for record in self._visible_records()]
-        if not sources:
+        # Se parte del catálogo actual, no de la copia dibujada: otra ventana
+        # pudo reasociar una fila a otro servidor. El borrado se acota por
+        # servidor en la propia sentencia SQL. Límite real: una fila nueva del
+        # mismo servidor creada entre la confirmación y el DELETE también se
+        # borra; no hay transacción compartida entre ventanas.
+        if not self._reload_records():
             return
         server = self._server()
+        sources = [record.source for record in self._records if record.server == server]
+        if not sources:
+            return
         scope = f" del servidor «{server}»" if server else " (sin servidor)"
         answer = QMessageBox.question(
             self,
@@ -757,38 +1235,47 @@ class LocalReviewPanel(QGroupBox):
         if answer != QMessageBox.StandardButton.Yes:
             return
         try:
-            for source in sources:
-                self._catalog.delete(source)
+            self._catalog.clear_server(server)
         except CatalogError as exc:
             self._error(f"No se limpió el catálogo; queda intacto. {exc}")
             return
-        removed = set(sources)
-        self._records = [record for record in self._records if record.source not in removed]
         self._last_save_error = None
         self._summary()
+        if not self._reload_records():
+            return
         self._render()
 
-    def set_remote_torrents(self, torrents: list[dict] | None) -> None:
+    def set_remote_torrents(
+        self, torrents: list[dict] | None, reliable: bool = True,
+    ) -> None:
         """Registra la última consulta remota del servidor activo.
 
-        La lista se usa como evidencia para las revisiones nuevas (destino por
-        ``save_path``, avisos de duplicado y título parecido) y se descarta al
-        cambiar de servidor. Consultar no reescribe destinos ya guardados: solo
-        se desmarca «Incluir» en las filas cuya identidad exacta (hash) ya está
-        en el servidor, para no reenviarlas.
+        Solo una lista completa (no ``None``, dentro del límite de 2000 y
+        marcada como fiable) puede demostrar presencia o ausencia. La lista se
+        usa además como evidencia para las revisiones nuevas (destino por
+        ``save_path`` y avisos) y se descarta al cambiar de servidor. Consultar
+        no reescribe destinos ya guardados: solo desmarca «Incluir» en las
+        filas que ya están en el servidor o se enviaron antes.
+
+        ``reliable=False`` conserva la lista para proponer destinos, pero el
+        estado remoto queda «sin comprobar»: una consulta truncada o fallida
+        no puede afirmar que un torrent falte.
         """
         self.commit_edits()
         rejected = self._last_save_error
         self._remote_torrents = torrents
-        failed = False
-        if torrents is not None and self._catalog is not None:
-            for record in list(self._visible_records()):
-                exact, _similar = find_matches(record.info_hash_v1, record.info_hash_v2,
-                                               record.title, torrents)
-                if exact and record.included:
-                    if not self._save(replace(record, included=False)):
-                        failed = True
-                        break
+        self._remote_server = self._server() if torrents is not None else ""
+        self._remote_checked = (
+            torrents is not None
+            and reliable
+            and len(torrents) <= MAX_REMOTE_TORRENTS
+        )
+        if torrents is None or self._remote_checked:
+            # Una fotografía nueva (o el cambio de servidor) sustituye a la
+            # invalidación provocada por los envíos posteriores.
+            self._sent_since_snapshot.clear()
+        self._reload_sends()
+        failed = not self._reconcile_locks()
         self._render()
         if not failed and self._catalog is not None:
             self._summary()

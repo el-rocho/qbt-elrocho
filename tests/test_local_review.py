@@ -919,6 +919,34 @@ class LocalReviewTests(unittest.TestCase):
         window.local_group._on_row_double_clicked(0, 2)  # Título
         self.assertEqual(calls, [])
 
+    def test_double_click_on_a_sorted_row_edits_the_visible_record(self):
+        # El orden visual no coincide con el orden de _records tras ordenar:
+        # el doble clic debe resolver la fuente de la fila, no su posición.
+        sources = []
+        for index in range(3):
+            source = self.root / f"Pelicula.{index:03d}.2024.1080p.torrent"
+            make_torrent(source, f"Pelicula {index:03d} 2024 1080p", byte=bytes([index + 1]))
+            sources.append(source)
+        window = self.window()
+        window.import_files([str(source) for source in sources])
+        group = window.local_group
+        table = window.local_table
+        before = {record.source: record.destination for record in group._records}
+        table.sortItems(0, Qt.SortOrder.DescendingOrder)
+        QApplication.processEvents()
+        visible_source = table.item(0, 0).data(Qt.ItemDataRole.UserRole)
+        self.assertEqual(visible_source, str(sources[-1].resolve()))
+        opened = []
+        group._browser_opener = lambda start: opened.append(start) or "/library/elegido"
+
+        group._on_row_double_clicked(0, 0)
+
+        self.assertEqual(opened, [before[visible_source]])
+        after = {record.source: record.destination for record in group._records}
+        self.assertEqual(after[visible_source], "/library/elegido")
+        for source in sources[:-1]:
+            self.assertEqual(after[str(source.resolve())], before[str(source.resolve())])
+
     def test_remote_refresh_commits_an_active_local_editor(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
@@ -1556,6 +1584,507 @@ class LocalReviewTests(unittest.TestCase):
         warnings_item = window.local_table.item(0, 7)
         assert warnings_item is not None
         self.assertIn("Elegir destino", warnings_item.text())
+
+    # --- estado, bloqueo de edición y reenvío --------------------------
+
+    STATUS_COLUMN = 8
+
+    def _status_text(self, window, row=0):
+        item = window.local_table.item(row, self.STATUS_COLUMN)
+        assert item is not None
+        return item.text()
+
+    def _sent_window(self, name="DEMO.Serie.S02E01.torrent", result="ok"):
+        source = self.root / name
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        record = next(r for r in window.local_group._records if r.source == str(source.resolve()))
+        window.local_group._catalog.record_send(
+            record, "http://servidor-a", "2026-12-04T10:00:00+00:00", result
+        )
+        window.local_group.refresh()
+        return source, window, record
+
+    def test_sent_record_is_unchecked_and_blocked_without_remote_query(self):
+        _source, window, _record = self._sent_window()
+        table = window.local_table
+        self.assertEqual(self._status_text(window), "Sin comprobar")
+        self.assertEqual(table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertFalse(table.item(0, 6).flags() & Qt.ItemIsEnabled)
+        self.assertFalse(table.item(0, 2).flags() & Qt.ItemIsEditable)
+        self.assertFalse(table.item(0, 3).flags() & Qt.ItemIsEditable)
+        self.assertFalse(table.cellWidget(0, 1).isEnabled())
+        self.assertFalse(table.cellWidget(0, 5).isEnabled())
+        self.assertEqual(window.local_group.included_records(), [])
+        window.local_group._render()
+
+    def test_edit_and_include_attempts_on_sent_record_are_rejected(self):
+        _source, window, record = self._sent_window()
+        group = window.local_group
+        group._change(record.source, title="Título cambiado", season=9)
+        group._change(record.source, included=True)
+        group._choose_destination(record.source, "/otra/ruta")
+        # La interfaz tampoco deja abrir una edición ni marcar la casilla.
+        window.local_table.item(0, 2).setText("Intento por tabla")
+        window.local_table.item(0, 6).setCheckState(Qt.Checked)
+        saved = next(r for r in group._records if r.source == record.source)
+        self.assertEqual(saved.title, record.title)
+        self.assertEqual(saved.season, record.season)
+        self.assertEqual(saved.destination, record.destination)
+        self.assertFalse(saved.included)
+        self.assertIn("se envió", group.status_label.text().lower())
+        self.assertEqual(window.local_table.item(0, 2).text(), record.title)
+        self.assertEqual(window.local_table.item(0, 6).checkState(), Qt.Unchecked)
+
+    def test_sent_record_refreshes_present_absent_and_unreliable(self):
+        source, window, record = self._sent_window()
+        identity = read_torrent(source)
+        window._fill_torrents([{"name": "Servidor DEMO", "hash": identity.info_hash_v1}])
+        self.assertEqual(self._status_text(window), "Enviado · presente")
+        window._fill_torrents([])
+        self.assertEqual(self._status_text(window), "Enviado · ausente")
+        self.assertNotIn("ausente", window.local_table.item(0, 7).text().lower())
+        # Ausente no significa desbloqueado: el historial sigue impidiendo
+        # editar y reenviar.
+        self.assertTrue(window.local_group._send_locked(record))
+        title_item = window.local_table.item(0, 2)
+        checkbox = window.local_table.item(0, 6)
+        assert title_item is not None and checkbox is not None
+        self.assertFalse(title_item.flags() & Qt.ItemFlag.ItemIsEditable)
+        self.assertFalse(checkbox.flags() & Qt.ItemFlag.ItemIsEnabled)
+        # Una consulta fallida no puede convertir la ausencia en un hecho.
+        window.local_group.set_remote_unreliable()
+        self.assertEqual(self._status_text(window), "Sin comprobar")
+        self.assertFalse(window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
+
+    def test_successful_send_does_not_assert_presence_without_a_remote_query(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        window.local_group.record_send(
+            record, "http://servidor-a", "2026-12-04T10:00:00+00:00", "ok"
+        )
+        # El POST aceptado bloquea el reenvío, pero no acredita identidad
+        # remota: la presencia solo la confirma una consulta completa.
+        self.assertEqual(self._status_text(window), "Sin comprobar")
+        self.assertEqual(window.local_group.included_records(), [])
+        self.assertTrue(window.local_group._send_locked(record))
+        title_item = window.local_table.item(0, 2)
+        assert title_item is not None
+        self.assertFalse(title_item.flags() & Qt.ItemFlag.ItemIsEditable)
+
+    def test_remote_entry_without_full_identity_cannot_prove_absence(self):
+        source, window, _record = self._sent_window()
+        # El hash truncado no identifica la entrada: no se puede descartar que
+        # sea el torrent buscado, así que tampoco demuestra su ausencia.
+        window._fill_torrents([{"name": "Entrada sin hash completo", "hash": "a" * 39}])
+        self.assertEqual(self._status_text(window), "Sin comprobar")
+
+    def test_incomplete_local_identity_cannot_prove_remote_absence(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        record = replace(window.local_group._records[0],
+                         info_hash_v1=None, info_hash_v2=None)
+        window.local_group.set_remote_torrents([])
+        self.assertIsNone(window.local_group._remote_present(record))
+
+    def test_v2_only_record_cannot_be_declared_absent_from_a_truncated_remote_hash(self):
+        _source, window, record = self._sent_window()
+        v2 = "d" * 64
+        v2_record = replace(record, info_hash_v1=None, info_hash_v2=v2)
+        # El refresco relee el catálogo: la identidad v2 debe estar persistida,
+        # no solo en la copia en memoria, para sobrevivir a esa recarga.
+        catalog = window.local_group._catalog
+        assert catalog is not None
+        catalog.save(v2_record)
+        catalog.record_send(
+            v2_record, "http://servidor-a", "2026-12-04T10:01:00+00:00", "ok"
+        )
+        window.local_group.refresh()
+        self.assertEqual(self._status_text(window), "Sin comprobar")
+        # qBittorrent puede devolver el v2 truncado en «hash»: esa entrada
+        # podría ser el torrent buscado, así que no demuestra su ausencia.
+        window.local_group.set_remote_torrents([{"name": "v2", "hash": v2[:40]}])
+        self.assertEqual(self._status_text(window), "Sin comprobar")
+        self.assertIsNone(window.local_group._remote_present(v2_record))
+        # Con la identidad v2 completa sí se demuestra la presencia.
+        window.local_group.set_remote_torrents([
+            {"name": "v2", "hash": v2[:40], "infohash_v2": v2},
+        ])
+        self.assertEqual(self._status_text(window), "Enviado · presente")
+
+    def test_truncated_v2_does_not_match_a_local_v1_identity(self):
+        _source, window, record = self._sent_window()
+        v2 = "d" * 64
+        # El hash genérico truncado de un torrent v2 no se interpreta como v1:
+        # una v1 local igual al prefijo no puede darse por presente.
+        window.local_group.set_remote_torrents([
+            {"name": "v2", "hash": v2[:40], "infohash_v2": v2},
+        ])
+        fake_v1 = replace(record, info_hash_v1=v2[:40], info_hash_v2=None)
+        self.assertIsNone(window.local_group._remote_present(fake_v1))
+
+    def test_another_window_cannot_edit_a_record_sent_concurrently(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        first, second = self.window(), self.window()
+        for window in (first, second):
+            window.url_edit.setText("http://servidor-a")
+            window.import_files([str(source)])
+        record = next(r for r in first.local_group._records if r.source == str(source.resolve()))
+        first.local_group.record_send(
+            record, "http://servidor-a", "2026-12-04T10:00:00+00:00", "ok"
+        )
+        # La segunda ventana no ha visto el envío: al editar debe releer el
+        # historial compartido y rechazar el cambio bloqueado.
+        second.local_group._change(record.source, title="Título obsoleto")
+        saved = next(r for r in second.local_group._records if r.source == record.source)
+        self.assertEqual(saved.title, "DEMO Serie")
+        self.assertEqual(second.local_table.item(0, 2).text(), "DEMO Serie")
+        self.assertIn("se envió", second.local_group.status_label.text().lower())
+
+    def test_stale_window_edit_does_not_revert_another_windows_field(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        first, second = self.window(), self.window()
+        for window in (first, second):
+            window.import_files([str(source)])
+        path = str(source.resolve())
+        first.local_group._change(path, destination="/library/otra")
+        second.local_group._change(path, title="Título segundo")
+        saved = next(r for r in second.local_group._records if r.source == path)
+        self.assertEqual(saved.destination, "/library/otra")
+        self.assertEqual(saved.title, "Título segundo")
+
+    def test_stale_window_reimport_does_not_overwrite_edits_from_another_window(self):
+        # La ventana que reimporta no ha visto la fila creada y corregida por
+        # la otra: decidir con su copia vacía reescribiría título y destino.
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        first, second = self.window(), self.window()
+        path = str(source.resolve())
+        first.import_files([str(source)])
+        first.local_group._change(path, title="Título corregido")
+        first.local_group._change(path, destination="/library/series/Carpeta")
+        self.assertEqual(second.local_group._records, [])
+
+        second.import_files([str(source)])
+
+        saved = next(r for r in second.local_group._catalog.list_records() if r.source == path)
+        self.assertEqual(saved.title, "Título corregido")
+        self.assertEqual(saved.destination, "/library/series/Carpeta")
+        self.assertEqual(second.local_table.item(0, 2).text(), "Título corregido")
+
+    def test_stale_window_reimport_cannot_unlock_a_sent_row(self):
+        # Un envío ya auditado no debe quedar «Incluir» en disco aunque la
+        # reimportación no pueda completar la conciliación posterior.
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        first, second = self.window(), self.window()
+        for window in (first, second):
+            window.url_edit.setText("http://servidor-a")
+        path = str(source.resolve())
+        first.import_files([str(source)])
+        record = next(r for r in first.local_group._records if r.source == path)
+        first.local_group.record_send(
+            record, "http://servidor-a", "2026-12-04T10:00:00+00:00", "ok"
+        )
+        self.assertEqual(second.local_group._records, [])
+
+        with mock.patch.object(second.local_group, "_reconcile_locks", return_value=False):
+            second.import_files([str(source)])
+
+        saved = next(r for r in second.local_group._catalog.list_records() if r.source == path)
+        self.assertFalse(saved.included)
+        self.assertTrue(second.local_group._send_locked(saved))
+
+    def test_edit_by_source_is_ignored_when_the_row_belongs_to_another_server(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        path = str(source.resolve())
+        catalog = window.local_group._catalog
+        assert catalog is not None
+        record = next(r for r in catalog.list_records() if r.source == path)
+        # Otra ventana reasoció la misma ruta a otro servidor; la tabla de
+        # esta ventana aún muestra la fila antigua.
+        catalog.save(replace(record, server="http://servidor-b",
+                             destination="/library/series/otra-carpeta"))
+
+        window.local_group._change(
+            path, title="Título intruso", destination="/library/movies/intruso"
+        )
+
+        saved = next(r for r in catalog.list_records() if r.source == path)
+        self.assertEqual(saved.server, "http://servidor-b")
+        self.assertEqual(saved.title, record.title)
+        self.assertEqual(saved.destination, "/library/series/otra-carpeta")
+
+    def test_remove_selected_does_not_delete_a_row_of_another_server(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        path = str(source.resolve())
+        catalog = window.local_group._catalog
+        assert catalog is not None
+        record = next(r for r in catalog.list_records() if r.source == path)
+        catalog.save(replace(record, server="http://servidor-b"))
+
+        window.local_table.selectRow(0)
+        window.local_group.remove_selected()
+
+        remaining = catalog.list_records()
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0].server, "http://servidor-b")
+        self.assertEqual(window.local_table.rowCount(), 0)
+
+    def test_clear_all_removes_only_rows_of_the_active_server(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        other = self.root / "DEMO.Otra.S01E01.torrent"
+        make_torrent(source)
+        make_torrent(other, byte=b"b")
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source), str(other)])
+        catalog = window.local_group._catalog
+        assert catalog is not None
+        moved = next(r for r in catalog.list_records()
+                     if r.source == str(source.resolve()))
+        # Otra ventana reasoció esa ruta a otro servidor.
+        catalog.save(replace(moved, server="http://servidor-b"))
+
+        with mock.patch(
+            "qbt.local_review.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            window.local_group.clear_all()
+
+        remaining = catalog.list_records()
+        self.assertEqual([r.server for r in remaining], ["http://servidor-b"])
+        self.assertEqual([r.source for r in remaining], [str(source.resolve())])
+        self.assertEqual(window.local_table.rowCount(), 0)
+
+    def test_included_records_reflects_delete_uncheck_and_destination_from_another_window(self):
+        # La copia dibujada no decide el envío: se relee el catálogo justo
+        # antes. Una fila quitada o desmarcada en otra ventana no se envía, y
+        # un destino corregido allí es el que debe usarse.
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        first, second = self.window(), self.window()
+        for window in (first, second):
+            window.url_edit.setText("http://servidor-a")
+        first.import_files([str(source)])
+        path = str(source.resolve())
+        self.assertEqual([r.source for r in second.local_group.included_records()], [path])
+
+        second.local_group._change(path, included=False)
+        self.assertEqual(first.local_group.included_records(), [])
+        self.assertTrue(first.local_group.send_blocked(path))
+
+        second.local_group._change(path, included=True)
+        second.local_group._change(path, destination="/library/serie-b")
+        records = first.local_group.included_records()
+        self.assertEqual([r.source for r in records], [path])
+        self.assertEqual(records[0].destination, "/library/serie-b")
+        self.assertEqual(first.local_group.send_record(path), records[0])
+
+        second.local_group._catalog.delete(path)
+        self.assertEqual(first.local_group.included_records(), [])
+        self.assertTrue(first.local_group.send_blocked(path))
+        self.assertIsNone(first.local_group.send_record(path))
+
+    def test_post_send_keeps_a_destination_edited_in_another_window(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        first, second = self.window(), self.window()
+        for window in (first, second):
+            window.url_edit.setText("http://servidor-a")
+        first.import_files([str(source)])
+        path = str(source.resolve())
+        second.local_group._change(path, destination="/library/serie-b")
+        stale = next(r for r in first.local_group._records if r.source == path)
+        self.assertNotEqual(stale.destination, "/library/serie-b")
+        first._send_records = {path: stale}
+        first._active_id = 101
+
+        first._on_success(101, f"send:{path}", None)
+
+        saved = next(r for r in first.local_group._catalog.list_records() if r.source == path)
+        self.assertEqual(saved.destination, "/library/serie-b")
+        self.assertEqual(saved.title, "DEMO Serie")
+        self.assertFalse(saved.included)
+        self.assertEqual(len(first.local_group._catalog.list_sends()), 1)
+
+    def test_post_send_does_not_recreate_a_row_deleted_while_the_post_was_in_flight(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        first, second = self.window(), self.window()
+        for window in (first, second):
+            window.url_edit.setText("http://servidor-a")
+        first.import_files([str(source)])
+        path = str(source.resolve())
+        stale = next(r for r in first.local_group._records if r.source == path)
+        first._send_records = {path: stale}
+        first._active_id = 102
+        second.local_group._catalog.delete(path)
+
+        first._on_success(102, f"send:{path}", None)
+
+        self.assertEqual(first.local_group._catalog.list_records(), [])
+        self.assertEqual(first.local_group._records, [])
+        self.assertEqual(first.local_table.rowCount(), 0)
+        # El POST ya ocurrió: su auditoría se conserva aunque la fila ya no exista.
+        self.assertEqual(len(first.local_group._catalog.list_sends()), 1)
+        self.assertIsNone(first.local_group.send_record(path))
+        self.assertTrue(first.local_group.send_blocked(path))
+
+    def test_edit_is_rejected_when_history_cannot_be_reloaded(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        group = window.local_group
+        with mock.patch.object(group, "_reload_sends", return_value=False):
+            group._change(str(source.resolve()), title="No debe guardarse")
+        saved = next(r for r in group._records if r.source == str(source.resolve()))
+        self.assertEqual(saved.title, "DEMO Serie")
+        self.assertIn("historial", group.status_label.text().lower())
+
+    def test_unchecking_included_is_allowed_when_history_cannot_be_reloaded(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.import_files([str(source)])
+        group = window.local_group
+        self.assertTrue(next(r for r in group._records if r.source == str(source.resolve())).included)
+        with mock.patch.object(group, "_reload_sends", return_value=False):
+            group._change(str(source.resolve()), included=False)
+        saved = next(r for r in group._records if r.source == str(source.resolve()))
+        self.assertFalse(saved.included)
+
+    def test_remote_present_without_history_blocks_only_resend(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        identity = read_torrent(source)
+        window._fill_torrents([{"name": "Servidor DEMO", "hash": identity.info_hash_v1}])
+        table = window.local_table
+        self.assertEqual(self._status_text(window), "Presente en servidor")
+        self.assertEqual(table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertFalse(table.item(0, 6).flags() & Qt.ItemIsEnabled)
+        self.assertTrue(table.item(0, 2).flags() & Qt.ItemIsEditable)
+        self.assertTrue(table.cellWidget(0, 1).isEnabled())
+        self.assertTrue(table.cellWidget(0, 5).isEnabled())
+        self.assertEqual(window.local_group.included_records(), [])
+        # La edición no se bloquea para una coincidencia remota no enviada.
+        table.item(0, 2).setText("Título permitido")
+        self.assertEqual(window.local_group._records[0].title, "Título permitido")
+
+    def test_remote_snapshot_over_limit_is_not_trusted_as_absent(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        window.local_group._catalog.record_send(
+            record, "http://servidor-a", "2026-12-04T10:00:00+00:00", "ok"
+        )
+        window.local_group.refresh()
+        identity = read_torrent(source)
+        torrents = [{"name": "DEMO", "hash": identity.info_hash_v1}]
+        torrents += [{"name": f"Relleno {i}", "hash": f"{i:040x}"} for i in range(2000)]
+        window.local_group.set_remote_torrents(torrents)
+        self.assertEqual(self._status_text(window), "Sin comprobar")
+
+    def test_history_for_another_server_or_incomplete_identity_does_not_lock(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        catalog = window.local_group._catalog
+        catalog.record_send(record, "http://servidor-b", "2026-12-04T10:00:00+00:00", "ok")
+        catalog.record_send(record, "http://servidor-a", "2026-12-04T10:01:00+00:00", "error")
+        window.local_group.refresh()
+        self.assertEqual(self._status_text(window), "Pendiente")
+        self.assertTrue(window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
+        self.assertIsNone(window.local_group._sent_identity(record))
+        # Una identidad truncada tampoco cuenta como el mismo torrent.
+        self.assertFalse(window.local_group._has_sent_identity(
+            record.info_hash_v1[:39], record.info_hash_v2, "http://servidor-a"
+        ))
+
+    def test_v2_only_history_locks_the_same_v2_identity(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        record = window.local_group._records[0]
+        fake = replace(record, info_hash_v1=None, info_hash_v2="d" * 64)
+        window.local_group._catalog.record_send(
+            fake, "http://servidor-a", "2026-12-04T10:00:00+00:00", "ok"
+        )
+        window.local_group.refresh()
+        # La historia v2 no coincide con la identidad v1 del registro real.
+        self.assertEqual(self._status_text(window), "Pendiente")
+        self.assertTrue(window.local_group._has_sent_identity(
+            None, "d" * 64, "http://servidor-a"
+        ))
+
+    def test_another_window_reloads_history_before_allowing_a_resend(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        first, second = self.window(), self.window()
+        for window in (first, second):
+            window.url_edit.setText("http://servidor-a")
+            window.import_files([str(source)])
+            self.assertEqual(len(window.local_group.included_records()), 1)
+        record = next(r for r in first.local_group._records if r.source == str(source.resolve()))
+        first.local_group.record_send(
+            record, "http://servidor-a", "2026-12-04T10:00:00+00:00", "ok"
+        )
+        # La segunda ventana relee el historial compartido antes de decidir.
+        self.assertEqual(second.local_group.included_records(), [])
+
+    def test_remote_query_never_imports_torrents_into_the_local_catalog(self):
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window._fill_torrents([{
+            "name": "Serie remota", "hash": "a" * 40, "save_path": "/library/series",
+        }])
+        self.assertEqual(window.local_table.rowCount(), 0)
+        self.assertEqual(window.local_group._records, [])
+        self.assertEqual(window.local_group._catalog.list_records(), [])
+
+    def test_remove_preserves_send_history_and_torrent_file(self):
+        source, window, record = self._sent_window()
+        window.local_table.selectRow(0)
+        window.local_group.remove_selected()
+        self.assertEqual(window.local_table.rowCount(), 0)
+        self.assertTrue(source.exists())
+        self.assertEqual(len(window.local_group._catalog.list_sends()), 1)
+        # Reimportar la misma identidad no permite saltarse el bloqueo.
+        window.import_files([str(source)])
+        self.assertEqual(self._status_text(window), "Sin comprobar")
+        self.assertFalse(window.local_table.item(0, 6).flags() & Qt.ItemIsEnabled)
 
 
 if __name__ == "__main__":

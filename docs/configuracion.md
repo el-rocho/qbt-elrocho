@@ -432,13 +432,61 @@ falla, un modal de errores muestra el detalle por elemento y permite copiarlo
 con **Copiar**. Un 401/403 invalida la sesión y detiene el lote sin reintentos.
 Si el servidor rechaza el archivo por no ser un torrent válido (HTTP 415) o
 devuelve «Fails.», se registra el error y se continúa con el resto del lote.
-Cada envío queda anotado en el historial SQLite (qué, cuándo, a qué servidor y
-con qué resultado), junto al catálogo; no se guarda el archivo torrent ni
-credenciales. Tras un envío exitoso, la fila se desmarca automáticamente; si el
-envío falla, sigue marcada para reintentarlo o revisarlo.
+Si se cancela durante el lote, la petición ya iniciada termina y se registra su
+resultado; se omiten los envíos restantes. Cada envío queda anotado en el
+historial SQLite (qué, cuándo, a qué servidor y con qué resultado), junto al
+catálogo; no se guarda el archivo torrent ni credenciales. Tras un envío
+exitoso, la fila se desmarca automáticamente y queda bloqueada; si el envío
+falla, sigue marcada para reintentarlo o revisarlo.
 
 El envío necesita una conexión configurada y, si el servidor la exige, la sesión
 iniciada. Sin conexión o sin filas marcadas, el botón no envía nada y lo indica.
+
+## Estado de envíos y bloqueo
+
+La columna **Estado** de **Archivos locales** se calcula a partir del historial
+de envíos del servidor activo y de la última consulta remota completa. No se
+guarda en SQLite: quitar una fila o volver a añadir el mismo `.torrent` no
+reinicia el estado ni borra el historial. Consultar qBittorrent no incorpora sus
+torrents a la lista local; solo aparecen los archivos añadidos manualmente. La
+consulta remota se descarta al cambiar de servidor o cerrar; al reabrir, una
+fila enviada vuelve a «Sin comprobar» hasta que se consulte de nuevo.
+
+| Estado | Significado |
+|---|---|
+| Pendiente | No consta un envío propio. Si hay una consulta fiable, esta no encuentra la identidad en el servidor. |
+| Enviado · presente | Consta un envío correcto y una consulta posterior completa encuentra la identidad. |
+| Enviado · ausente | Consta un envío correcto y una consulta posterior completa no encuentra la identidad. |
+| Presente en servidor | La consulta encuentra una coincidencia exacta, aunque no conste un envío propio. |
+| Sin comprobar | No hay una consulta remota completa y fiable posterior al envío, o la identidad no permite confirmarla. |
+
+Un envío correcto deja la fila en **Sin comprobar** hasta que se consulte de
+nuevo: el `POST` no demuestra por sí solo que el torrent esté presente ni cuál
+es su identidad resultante. En una revisión enviada, una consulta fallida o
+cancelada, una respuesta con más de **2 000 torrents** o una identidad
+incompleta tampoco demuestran ausencia; en esos casos el estado sigue o vuelve a
+**Sin comprobar**. Para ampliar ese límite hará falta una versión posterior.
+
+**Enviado · ausente no repite un aviso en «Avisos».** El estado ya informa de la
+ausencia; repetirla en cada consulta duplicaría el mismo mensaje y no aporta una
+comprobación nueva.
+
+**Bloqueos.** Una revisión enviada correctamente a ese servidor queda bloqueada
+para editar Tipo, Título, Temporada y Destino, y también para volver a marcarse
+«Incluir», aunque el torrent ya no aparezca en el servidor. No hay acción de
+desbloqueo. Una coincidencia remota exacta impide el reenvío, pero no la
+edición local si no consta un envío propio. Quitar la fila con **Quitar
+selección** o **Limpiar todo** no borra el historial ni el archivo `.torrent`;
+si se vuelve a añadir la misma identidad, el bloqueo continúa.
+
+**Desincronización y errores.** El historial se relee antes de cada edición o
+envío. Utilice una sola ventana para editar y enviar: la coordinación entre
+varias ventanas no es completamente atómica. Si el historial no se puede leer,
+la edición falla cerrada y solo se permite desmarcar «Incluir»; no se debe
+suponer que el torrent no se envió. Si el servidor acepta un envío pero su
+registro en el historial falla, la fila queda bloqueada solo en esa sesión y el
+estado indica «sin historial». Al reabrir, la falta de auditoría impide demostrar
+el envío. La validación manual en Windows está pendiente.
 
 ## Qué se conserva y cómo actualizar
 
