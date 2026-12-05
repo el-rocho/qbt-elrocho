@@ -17,13 +17,12 @@ del índice recursivo».
 
 ## Instalar y abrir
 
-Para generar el instalador Windows x64 se ha preparado GitHub Actions. La
-compilación manual produce un artefacto de prueba; una etiqueta `v0.2.0`
-coincidente con la versión del proyecto generará además una release. Hasta que
-se ejecute y valide en Windows, el instalador no debe considerarse verificado.
-No requiere Python en el equipo de destino. El instalador no está firmado y
-Windows puede mostrar una advertencia de seguridad. Antes de actualizar,
-desinstale la versión anterior y haga una copia del catálogo y la configuración:
+Para instalar en Windows x64, descargue el instalador de la sección
+[Releases](https://github.com/el-rocho/qbt-elrocho/releases). No necesita Python.
+La instalación de prueba se ha validado en Windows y ha recuperado los datos de
+una instalación previa de desarrollo. El instalador no está firmado y Windows
+puede mostrar una advertencia. Para sustituir una instalación anterior,
+ciérrela, haga una copia del catálogo y la configuración, y desinstálela antes:
 la desinstalación conserva los datos del usuario.
 
 Para ejecutar desde el código fuente se necesita Python 3.11 o posterior y un
@@ -51,10 +50,9 @@ no es un fallo de conexión con qBittorrent. No ejecute la aplicación como root
 
 Para desarrollar con los cambios del repositorio sin reinstalar en cada edición,
 use `python -m pip install -e .` con el intérprete del entorno virtual.
-Las pruebas automáticas se ejecutan en Linux offscreen y la conexión y consulta
-de directorios se han validado manualmente en Windows. Esto no acredita una
-batería automática en Windows ni otros entornos. La configuración del instalador
-aún está pendiente de ejecución y validación en Windows.
+Las pruebas automáticas se ejecutan en Linux y Windows con Qt offscreen. La
+conexión y consulta de directorios, y la instalación de prueba, se han validado
+manualmente en Windows; esto no acredita todos los entornos ni funcionalidades.
 
 ## Primer inicio
 

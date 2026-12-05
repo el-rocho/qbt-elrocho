@@ -13,6 +13,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 AppId={{BF992782-CA1F-4F39-AE17-AC7B9345A8E3}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+SetupIconFile=qbt-elrocho.ico
 AppPublisher=el-rocho
 DefaultDirName={localappdata}\Programs\qbt-elrocho
 DefaultGroupName={#MyAppName}

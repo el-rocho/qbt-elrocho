@@ -44,7 +44,7 @@ jobs:
       - name: Generar ejecutable
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --windowed --name qbt-elrocho --paths src --add-data "src/qbt/assets;qbt/assets" packaging/launcher.py
+          python -m PyInstaller --noconfirm --clean --windowed --name qbt-elrocho --icon packaging/qbt-elrocho.ico --paths src --add-data "src/qbt/assets;qbt/assets" packaging/launcher.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path 'dist/qbt-elrocho/qbt-elrocho.exe')) { throw 'No se generó el ejecutable' }
       - name: Compilar instalador

@@ -1,0 +1,24 @@
+"""El icono Windows se incluye en el ejecutable y en el instalador."""
+
+import pathlib
+import struct
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class PackagingIconTests(unittest.TestCase):
+    def test_windows_icon_has_standard_sizes(self):
+        data = (ROOT / "packaging" / "qbt-elrocho.ico").read_bytes()
+        reserved, image_type, count = struct.unpack_from("<HHH", data)
+        self.assertEqual((reserved, image_type), (0, 1))
+        sizes = {struct.unpack_from("<BB", data, 6 + 16 * index) for index in range(count)}
+        for size in (16, 32, 48, 256):
+            value = size % 256
+            self.assertIn((value, value), sizes)
+
+    def test_build_uses_icon_for_executable_and_installer(self):
+        workflow = (ROOT / ".github/workflows/windows-installer.yml").read_text(encoding="utf-8")
+        installer = (ROOT / "packaging/qbt-elrocho.iss").read_text(encoding="utf-8")
+        self.assertIn("--icon packaging/qbt-elrocho.ico", workflow)
+        self.assertIn("SetupIconFile=qbt-elrocho.ico", installer)
