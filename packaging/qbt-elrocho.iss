@@ -54,4 +54,4 @@ begin
     MsgBox('Ya existe una instalación de {#MyAppName}.' + #13#10 + #13#10 +
       'Desinstala la versión anterior antes de instalar otra. El catálogo y la configuración del usuario se conservan; se recomienda hacer una copia de seguridad antes.', mbError, MB_OK);
 end;
-; El catálogo y la configuración están fuera de {app}; no se eliminan.
+// El catálogo y la configuración están fuera de {app}; no se eliminan.
