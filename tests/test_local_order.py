@@ -72,12 +72,23 @@ class LocalOrderTests(unittest.TestCase):
     def order_texts(self, table):
         return [table.item(row, 9).text() for row in range(table.rowCount())]
 
+    def test_order_column_is_first_visible_without_row_numbers(self):
+        window = self.window()
+        table = window.local_table
+        window.show()
+        QApplication.processEvents()
+        header = table.horizontalHeader()
+        self.assertTrue(table.verticalHeader().isHidden())
+        self.assertEqual(header.logicalIndex(0), 9)
+        self.assertEqual(table.horizontalHeaderItem(9).text(), "Nº")
+        self.assertLessEqual(header.sectionSize(9), 70)
+
     def test_last_column_is_a_numeric_incorporation_order(self):
         sources = self.import_numbered(3)
         table = self.window().local_table
 
         self.assertEqual(table.columnCount(), 10)
-        self.assertEqual(table.horizontalHeaderItem(9).text(), "Orden")
+        self.assertEqual(table.horizontalHeaderItem(9).text(), "Nº")
         self.assertEqual(self.order_texts(table), ["1", "2", "3"])
         for row, source in enumerate(sources):
             self.assertEqual(table.item(row, 9).data(Qt.ItemDataRole.UserRole),

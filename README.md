@@ -103,7 +103,7 @@ títulos de pestaña ampliados y mayor separación respecto a la cabecera de con
   todo» eliminan revisiones del servidor activo del catálogo local **sin borrar
   los archivos .torrent del disco**; «Limpiar todo» pide confirmación. Los archivos
   originales no se modifican y marcar una fila **no envía ni aprueba un lote**.
-  Las tablas remotas continúan sin permitir edición. La columna **Orden** permite
+  Las tablas remotas continúan sin permitir edición. La columna **Nº** permite
   ordenar por incorporación, de más antiguos a más recientes o al contrario;
   su numeración puede cambiar si se quitan registros.
 - **Envío por lote:** el botón «Enviar torrents» recoge únicamente las filas

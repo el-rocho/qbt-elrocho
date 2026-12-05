@@ -375,7 +375,7 @@ class MainWindowTests(unittest.TestCase):
         headers = [self.window.local_table.horizontalHeaderItem(i).text()
                    for i in range(self.window.local_table.columnCount())]
         self.assertEqual(headers, ["Archivo", "Tipo", "Título", "Temporada", "Confianza",
-                                   "Destino", "Estado", "Incluir", "Avisos", "Orden"])
+                                   "Destino", "Estado", "Incluir", "Avisos", "Nº"])
         self.assertNotEqual(self.window.local_table.editTriggers(), QAbstractItemView.NoEditTriggers)
         self.assertEqual(self.window.torrents_table.editTriggers(), QAbstractItemView.NoEditTriggers)
         self.assertEqual(next(iter(self.window.directory_tables.values())).editTriggers(),

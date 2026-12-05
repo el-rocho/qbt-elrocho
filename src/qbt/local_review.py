@@ -497,8 +497,11 @@ class LocalReviewPanel(QGroupBox):
         self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
             ["Archivo", "Tipo", "Título", "Temporada", "Confianza", "Destino",
-             "Estado", "Incluir", "Avisos", "Orden"]
+             "Estado", "Incluir", "Avisos", "Nº"]
         )
+        # La numeración ordenable sustituye a la cabecera vertical de Qt.
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().moveSection(9, 0)
         # «Orden» es numérico y solo de vista: permite recuperar el orden de
         # incorporación después de ordenar por otra columna. El número no se
         # guarda en el registro ni se deduce del texto de la celda.

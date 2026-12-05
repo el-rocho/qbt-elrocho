@@ -404,7 +404,7 @@ En **Archivos locales**, **Archivos .torrent** y **Archivos descargados**, pulse
 la cabecera de la columna principal por la que quiera ordenar. Una segunda
 pulsación sobre la misma cabecera invierte el orden. Hasta que elija una columna,
 la aplicación conserva el orden en que recibió o cargó los datos. En **Archivos
-locales**, la columna **Orden** permite mostrar primero los archivos añadidos
+locales**, la columna **Nº** permite mostrar primero los archivos añadidos
 más recientemente o los más antiguos: púlsela para invertir el sentido. El
 número es una posición en el catálogo del servidor activo, no una fecha; al
 quitar registros puede cambiar. Los filtros no renumeran las filas visibles.
