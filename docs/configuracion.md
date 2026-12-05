@@ -17,8 +17,17 @@ del índice recursivo».
 
 ## Instalar y abrir
 
-Requisitos: Python 3.11 o posterior y un escritorio con las bibliotecas de Qt.
-Desde la raíz de una copia del repositorio:
+Para generar el instalador Windows x64 se ha preparado GitHub Actions. La
+compilación manual produce un artefacto de prueba; una etiqueta `v0.2.0`
+coincidente con la versión del proyecto generará además una release. Hasta que
+se ejecute y valide en Windows, el instalador no debe considerarse verificado.
+No requiere Python en el equipo de destino. El instalador no está firmado y
+Windows puede mostrar una advertencia de seguridad. Antes de actualizar,
+desinstale la versión anterior y haga una copia del catálogo y la configuración:
+la desinstalación conserva los datos del usuario.
+
+Para ejecutar desde el código fuente se necesita Python 3.11 o posterior y un
+escritorio con las bibliotecas de Qt. Desde la raíz de una copia del repositorio:
 
 ### Windows — PowerShell
 
@@ -44,7 +53,8 @@ Para desarrollar con los cambios del repositorio sin reinstalar en cada edición
 use `python -m pip install -e .` con el intérprete del entorno virtual.
 Las pruebas automáticas se ejecutan en Linux offscreen y la conexión y consulta
 de directorios se han validado manualmente en Windows. Esto no acredita una
-batería automática en Windows ni otros entornos. Aún no se distribuyen instaladores autónomos.
+batería automática en Windows ni otros entornos. La configuración del instalador
+aún está pendiente de ejecución y validación en Windows.
 
 ## Primer inicio
 

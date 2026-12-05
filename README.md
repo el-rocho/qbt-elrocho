@@ -15,7 +15,7 @@ forma parte del catálogo: no aparece, no se clasifica, no se envía y no
 interviene en el estado, los filtros ni las acciones. Consultar qBittorrent o
 las carpetas del servidor tampoco incorpora torrents a la lista local.
 
-**Estado: prototipo en desarrollo.** La interfaz mantiene la revisión local de
+**Estado: versión 0.2.0 preparada, pendiente de verificar el instalador Windows.** La interfaz mantiene la revisión local de
 `.torrent`, las consultas de solo lectura a la Web API (versión, lista de
 torrents, contenido del nivel inmediato de los directorios configurados y un
 índice recursivo temporal de hasta tres niveles) y el envío de torrents
