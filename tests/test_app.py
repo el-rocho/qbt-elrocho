@@ -227,10 +227,12 @@ class _BrokenSettings:
 
 _WRITE_WIDTHS_SCRIPT = textwrap.dedent(
     """
-    import json, sys
+    import json, os, sys
+    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
     from qbt.app import MainWindow
 
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, os.environ["XDG_CONFIG_HOME"])
     widths = json.loads(sys.argv[1])
     app = QApplication([])
     window = MainWindow()
@@ -249,10 +251,12 @@ _WRITE_WIDTHS_SCRIPT = textwrap.dedent(
 
 _READ_WIDTHS_SCRIPT = textwrap.dedent(
     """
-    import json
+    import json, os
+    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
     from qbt.app import MainWindow
 
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, os.environ["XDG_CONFIG_HOME"])
     app = QApplication([])
     window = MainWindow()
     tables = {"local": window.local_table, "torrents": window.torrents_table,

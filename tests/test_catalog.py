@@ -317,7 +317,7 @@ class CatalogFileTests(CatalogTempDir):
             catalog.save(record("a.torrent"))
 
     def test_expands_tilde_with_home_environment(self):
-        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir), "USERPROFILE": str(self.dir)}):
             catalog = Catalog("~/catalogo.sqlite3")
             catalog.save(record("a.torrent"))
             catalog.close()

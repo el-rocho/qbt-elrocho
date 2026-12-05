@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from qbt.config import (
     AppConfig,
@@ -248,13 +249,10 @@ class ConfigFileTests(ConfigTempDir):
         readonly.mkdir()
         readonly_path = readonly / "config.json"
         save(config("http://vieja"), readonly_path)
-        # El reemplazo atómico necesita permiso de escritura en el directorio,
-        # no en el archivo: se bloquea la carpeta, no el fichero.
-        readonly.chmod(0o555)
-        self.addCleanup(readonly.chmod, 0o755)
-
-        with self.assertRaises(ConfigError):
-            save(config("http://nueva"), readonly_path)
+        # Simula el fallo al sustituir el archivo en cualquier plataforma.
+        with mock.patch("qbt.config.os.replace", side_effect=PermissionError("sin permiso")):
+            with self.assertRaises(ConfigError):
+                save(config("http://nueva"), readonly_path)
 
         self.assertEqual(
             json.loads(readonly_path.read_text(encoding="utf-8"))["base_url"], "http://vieja"
