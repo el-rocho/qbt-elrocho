@@ -734,7 +734,8 @@ class LocalReviewTests(unittest.TestCase):
         self.assertTrue(combo.view().isVisible())
 
     def test_opening_popup_with_empty_destination_does_not_close_it(self):
-        source = self.root / "CON.S01E01.torrent"
+        source = self.root / "CON S01E01.torrent"
+        self.assertNotEqual(source.name.split('.', 1)[0].upper(), "CON")
         make_torrent(source, name="CON S01E01")
         window = self.window()
         # El título no puede formar una subcarpeta segura: hay una raíz para
@@ -1390,7 +1391,8 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(record.destination, "/series/b")
 
     def test_unsafe_title_has_no_destination_and_low_confidence(self):
-        source = self.root / "CON.S01E01.torrent"
+        source = self.root / "CON S01E01.torrent"
+        self.assertNotEqual(source.name.split('.', 1)[0].upper(), "CON")
         make_torrent(source, name="CON S01E01")
         window = self.window()
         window._app_config = replace(window._app_config, directories=(

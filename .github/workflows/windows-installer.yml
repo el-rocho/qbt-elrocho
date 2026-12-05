@@ -23,6 +23,7 @@ jobs:
       - name: Instalar dependencias
         run: python -m pip install . "pyinstaller>=6,<7"
       - name: Ejecutar pruebas
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = 'offscreen'
