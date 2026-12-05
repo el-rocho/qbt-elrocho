@@ -73,8 +73,14 @@ QUERY_TIMEOUT = 6.0  # inactividad por operación de socket, no plazo total
 ORGANIZATION = "el-rocho"
 APPLICATION = "qbt-elrocho"
 COLUMN_WIDTHS_GROUP = "column_widths"
+# Versión del orden de columnas de la revisión local. Los anchos guardados por
+# versiones anteriores a la 2 seguían el orden antiguo (Estado al final).
+LOCAL_LAYOUT_VERSION = 2
+LOCAL_LAYOUT_KEY = f"{COLUMN_WIDTHS_GROUP}/local_layout"
 DEFAULT_COLUMN_WIDTHS = {
-    "local": (300, 110, 260, 90, 100, 280, 70, 300, 150),
+    # Orden de columnas: Archivo, Tipo, Título, Temporada, Confianza, Destino,
+    # Estado, Incluir, Avisos.
+    "local": (300, 110, 260, 90, 100, 280, 150, 70, 300),
     "torrents": (360, 180, 100, 300),
     "directory": (540, 120, 140),
 }
@@ -540,7 +546,9 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
                         if editor is not None:
                             editor.setToolTip(note)
                 if sent is None and self._is_unrecorded(record):
-                    status_item = table.item(row, 8)
+                    # El estado es la columna 6 tras mover «Estado» antes de
+                    # «Incluir»; la 8 es «Avisos».
+                    status_item = table.item(row, 6)
                     if status_item is not None:
                         status_item.setToolTip(
                             "El servidor aceptó el envío, pero no se pudo guardar "
@@ -803,17 +811,46 @@ class MainWindow(QMainWindow):
         for name, tables in self._table_groups().items():
             defaults = DEFAULT_COLUMN_WIDTHS[name]
             raw = self._settings.value(f"{COLUMN_WIDTHS_GROUP}/{name}")
-            if name == "local" and isinstance(raw, (list, tuple)) and len(raw) < len(defaults):
-                # Conserva los anchos de versiones anteriores con menos
-                # columnas (5→9 y 8→9) y añade solo los nuevos. Una lista más
-                # larga no es una versión anterior: se descarta entera.
-                raw = list(_valid_stored_widths(raw, defaults[:len(raw)])) + list(
-                    defaults[len(raw):]
-                )
+            if name == "local":
+                raw = self._migrate_local_widths(raw, defaults)
             stored = _valid_stored_widths(raw, defaults)
             for table in tables:
                 for column, width in enumerate(stored):
                     table.setColumnWidth(column, width)
+
+    def _migrate_local_widths(self, raw, defaults) -> object:
+        """Adapta anchos de órdenes anteriores al orden actual.
+
+        Versiones previas tenían 5 columnas (sin Destino…Avisos), 8 (sin
+        Estado) o 9 con Estado al final. Ahora Estado va entre Destino e
+        Incluir; se reubica el ancho guardado en vez de descartarlo. La lista
+        más larga que la actual no es una versión anterior y se deja intacta
+        para que la validación la descarte.
+        """
+        if not isinstance(raw, (list, tuple)):
+            return raw
+        if len(raw) == 5:
+            # 5 columnas: Archivo…Confianza; el resto son columnas nuevas.
+            return list(raw) + list(defaults[5:])
+        if len(raw) == len(defaults) - 1:
+            # 8 columnas: Archivo…Avisos; falta Estado, que va antes de Incluir.
+            return list(raw[:6]) + [defaults[6]] + list(raw[6:])
+        if len(raw) == len(defaults):
+            version_value = self._settings.value(LOCAL_LAYOUT_KEY, 1)
+            if isinstance(version_value, str):
+                try:
+                    version = int(version_value.strip())
+                except ValueError:
+                    version = 1
+            elif isinstance(version_value, int):
+                version = version_value
+            else:
+                version = 1
+            if version < LOCAL_LAYOUT_VERSION:
+                # Orden antiguo: … Destino, Incluir, Avisos, Estado.
+                return [raw[0], raw[1], raw[2], raw[3], raw[4], raw[5],
+                        raw[8], raw[6], raw[7]]
+        return raw
 
     def _save_column_widths(self) -> bool:
         """Guarda los anchos de las tres tablas y hace visible cualquier fallo.
@@ -831,6 +868,7 @@ class MainWindow(QMainWindow):
                     f"{COLUMN_WIDTHS_GROUP}/{name}",
                     [header.sectionSize(column) for column in range(tables[0].columnCount())],
                 )
+            self._settings.setValue(LOCAL_LAYOUT_KEY, LOCAL_LAYOUT_VERSION)
             # sync() es quien escribe de verdad; el estado se consulta después.
             self._settings.sync()
             failed = self._settings.status() != QSettings.Status.NoError
@@ -1496,10 +1534,22 @@ class MainWindow(QMainWindow):
         details = "\n".join(
             f"• {record.title} → {record.destination}" for record in records
         )
+        hidden = self.local_group.included_outside_filters(records)
+        hidden_note = ""
+        if hidden:
+            stays = "queda" if hidden == 1 else "quedan"
+            sends = "se enviará" if hidden == 1 else "se enviarán"
+            hidden_note = (
+                f"\n{hidden} de las marcadas {stays} fuera de los filtros "
+                f"actuales y también {sends}."
+            )
         answer = QMessageBox.question(
             self,
             "Enviar torrents",
-            f"Se enviarán {len(records)} torrent(s) al servidor:\n\n{details}\n\n"
+            f"{'Se enviará' if len(records) == 1 else 'Se enviarán'} "
+            f"{len(records)} {'torrent' if len(records) == 1 else 'torrents'} "
+            f"al servidor:\n\n{details}\n"
+            f"{hidden_note}\n"
             "Solo se envían los marcados «Incluir». ¿Confirmar el envío?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -2071,10 +2121,12 @@ class MainWindow(QMainWindow):
             self._show_status(f"Conectado. Versión de qBittorrent: {payload}", context)
         elif context == "torrents":
             self._fill_torrents(payload)
+            noun = "torrent" if len(payload) == 1 else "torrents"
+            received = "recibido" if len(payload) == 1 else "recibidos"
             self._show_status(
-                f"{len(payload)} torrent(s) recibidos en modo solo lectura.", context
+                f"{len(payload)} {noun} {received} en modo solo lectura.", context
             )
-            self._record_batch_outcome(True, context, f"{len(payload)} torrent(s)")
+            self._record_batch_outcome(True, context, f"{len(payload)} {noun}")
         elif context.startswith("send:"):
             source = context.split(":", 1)[1]
             record = self._send_records.get(source)

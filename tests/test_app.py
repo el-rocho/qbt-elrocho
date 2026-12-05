@@ -28,6 +28,7 @@ from qbt.app import (
     DEFAULT_COLUMN_WIDTHS,
     IDLE_DIRECTORY_TEXT,
     IDLE_TORRENTS_TEXT,
+    LOCAL_LAYOUT_KEY,
     ORGANIZATION,
     ErrorDetailsDialog,
     MainWindow,
@@ -363,7 +364,7 @@ class MainWindowTests(unittest.TestCase):
         headers = [self.window.local_table.horizontalHeaderItem(i).text()
                    for i in range(self.window.local_table.columnCount())]
         self.assertEqual(headers, ["Archivo", "Tipo", "Título", "Temporada", "Confianza",
-                                   "Destino", "Incluir", "Avisos", "Estado"])
+                                   "Destino", "Estado", "Incluir", "Avisos"])
         self.assertNotEqual(self.window.local_table.editTriggers(), QAbstractItemView.NoEditTriggers)
         self.assertEqual(self.window.torrents_table.editTriggers(), QAbstractItemView.NoEditTriggers)
         self.assertEqual(next(iter(self.window.directory_tables.values())).editTriggers(),
@@ -389,8 +390,23 @@ class MainWindowTests(unittest.TestCase):
         window = MainWindow(settings=settings)
         try:
             self.assertEqual(len(DEFAULT_COLUMN_WIDTHS["local"]), 9)
+            self.assertEqual(
+                header_widths(window)["local"],
+                legacy[:6] + [DEFAULT_COLUMN_WIDTHS["local"][6]] + legacy[6:8],
+            )
+        finally:
+            window.close()
+            window.deleteLater()
+
+    def test_previous_nine_local_column_widths_move_status_before_include(self):
+        # Orden anterior: … Destino, Incluir, Avisos, Estado.
+        settings = _MemorySettings()
+        legacy = [301, 121, 281, 101, 102, 271, 71, 291, 133]
+        settings.setValue(f"{COLUMN_WIDTHS_GROUP}/local", legacy)
+        window = MainWindow(settings=settings)
+        try:
             self.assertEqual(header_widths(window)["local"],
-                             legacy + list(DEFAULT_COLUMN_WIDTHS["local"][8:]))
+                             [301, 121, 281, 101, 102, 271, 133, 71, 291])
         finally:
             window.close()
             window.deleteLater()
@@ -1256,7 +1272,7 @@ class MainWindowTests(unittest.TestCase):
 
     def test_send_posts_torrent_and_records_history(self):
         self._import_included()
-        self.assertEqual(self.window.local_table.item(0, 6).checkState(), Qt.Checked)
+        self.assertEqual(self.window.local_table.item(0, 7).checkState(), Qt.Checked)
         self.route("/api/v2/torrents/add", "Ok.")
         with mock.patch("qbt.app.QMessageBox.question",
                         return_value=QMessageBox.StandardButton.Yes):
@@ -1277,16 +1293,16 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(sends[0].server, self.base_url)
         self.info_mock.assert_called_once()
         # La fila queda desmarcada tras auditar el éxito, para no reenviarla.
-        self.assertEqual(self.window.local_table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertEqual(self.window.local_table.item(0, 7).checkState(), Qt.Unchecked)
         self.assertFalse(self.window.local_group._records[0].included)
         # Un «Ok.» del POST no prueba la identidad resultante en el servidor:
         # el estado no puede afirmar presencia hasta una consulta completa.
-        status = self.window.local_table.item(0, 8)
+        status = self.window.local_table.item(0, 6)
         assert status is not None
         self.assertEqual(status.text(), "Sin comprobar")
         self.assertFalse(status.flags() & Qt.ItemIsEditable)
         self.assertFalse(self.window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
-        self.assertFalse(self.window.local_table.item(0, 6).flags() & Qt.ItemIsEnabled)
+        self.assertFalse(self.window.local_table.item(0, 7).flags() & Qt.ItemIsEnabled)
 
     def test_sent_row_shows_history_destination_when_another_window_changes_it_during_post(self):
         # El POST viaja al destino aprobado. Otra ventana lo cambia mientras
@@ -1356,7 +1372,7 @@ class MainWindowTests(unittest.TestCase):
         self.window.query_torrents()
         self.assertTrue(wait_until(lambda: not self.window.busy))
 
-        status_item = self.window.local_table.item(0, 8)
+        status_item = self.window.local_table.item(0, 6)
         assert status_item is not None
         self.assertIn("presente", status_item.text().lower())
         self.assertIn("sin historial", status_item.text().lower())
@@ -1471,7 +1487,7 @@ class MainWindowTests(unittest.TestCase):
         identity = read_torrent(source)
 
         def status_text():
-            item = self.window.local_table.item(0, 8)
+            item = self.window.local_table.item(0, 6)
             assert item is not None
             return item.text()
 
@@ -1581,8 +1597,8 @@ class MainWindowTests(unittest.TestCase):
                           if record.source == str(source.resolve()))
             self.assertFalse(record.included)
             self.assertTrue(reopened.local_group._send_locked(record))
-            status_item = reopened.local_table.item(0, 8)
-            checkbox = reopened.local_table.item(0, 6)
+            status_item = reopened.local_table.item(0, 6)
+            checkbox = reopened.local_table.item(0, 7)
             assert status_item is not None and checkbox is not None
             self.assertEqual(status_item.text(), "Sin comprobar")
             self.assertFalse(checkbox.flags() & Qt.ItemFlag.ItemIsEnabled)
@@ -1609,8 +1625,8 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(record.included)
         self.assertTrue(self.window.local_group._send_locked(record))
         self.assertEqual(self.window.local_group.included_records(), [])
-        status_item = self.window.local_table.item(0, 8)
-        checkbox = self.window.local_table.item(0, 6)
+        status_item = self.window.local_table.item(0, 6)
+        checkbox = self.window.local_table.item(0, 7)
         assert status_item is not None and checkbox is not None
         self.assertIn("Sin comprobar", status_item.text())
         self.assertIn("sin historial", status_item.text().lower())
@@ -1859,13 +1875,13 @@ class MainWindowTests(unittest.TestCase):
         ]))
         self.window.query_torrents()
         self.assertTrue(wait_until(lambda: not self.window.busy))
-        self.assertEqual(self.window.local_table.item(0, 8).text(), "Enviado · presente")
+        self.assertEqual(self.window.local_table.item(0, 6).text(), "Enviado · presente")
 
         self.route(self.TORRENTS_PATH, b"", status=500)
         self.window.query_torrents()
         self.assertTrue(wait_until(lambda: not self.window.busy))
         # La consulta falló: no se puede afirmar que el torrent ya no esté.
-        self.assertEqual(self.window.local_table.item(0, 8).text(), "Sin comprobar")
+        self.assertEqual(self.window.local_table.item(0, 6).text(), "Sin comprobar")
 
     def test_send_cancelled_confirmation_sends_nothing(self):
         self._import_included()
@@ -2344,7 +2360,8 @@ class MainWindowTests(unittest.TestCase):
         settings = QSettings(path, QSettings.Format.IniFormat)
         self.assertEqual(
             sorted(settings.allKeys()),
-            sorted(f"{COLUMN_WIDTHS_GROUP}/{name}" for name in self.CUSTOM_WIDTHS),
+            sorted([f"{COLUMN_WIDTHS_GROUP}/{name}" for name in self.CUSTOM_WIDTHS]
+                   + [LOCAL_LAYOUT_KEY]),
         )
         text = read_text(path)
         for forbidden in (DEFAULT_URL, *DEFAULT_PATHS, "Pelicula A", "Serie B"):
@@ -2383,7 +2400,9 @@ class MainWindowTests(unittest.TestCase):
                 try:
                     widths = header_widths(window)
                     # La tabla válida se restaura aunque las otras estén corruptas.
-                    self.assertEqual(widths["local"], [301, 121, 281, 101, 102, 241, 72, 221, 133])
+                    # Sus anchos venían del orden anterior (Estado al final) y se
+                    # reubican al orden nuevo.
+                    self.assertEqual(widths["local"], [301, 121, 281, 101, 102, 241, 133, 72, 221])
                     self.assertEqual(
                         widths["torrents"], list(DEFAULT_COLUMN_WIDTHS["torrents"])
                     )
@@ -2496,7 +2515,8 @@ class MainWindowTests(unittest.TestCase):
         settings = QSettings(path, QSettings.Format.IniFormat)
         self.assertEqual(
             sorted(settings.allKeys()),
-            sorted(f"{COLUMN_WIDTHS_GROUP}/{name}" for name in self.CUSTOM_WIDTHS),
+            sorted([f"{COLUMN_WIDTHS_GROUP}/{name}" for name in self.CUSTOM_WIDTHS]
+                   + [LOCAL_LAYOUT_KEY]),
         )
 
 

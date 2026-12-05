@@ -1,15 +1,17 @@
 """Panel de revisión y catálogo local; el envío lo orquesta la ventana principal."""
 
 from dataclasses import asdict, replace
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path, PureWindowsPath
 import re
 import unicodedata
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
-    QLabel, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QLabel, QMessageBox, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate,
+    QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .catalog import Catalog, CatalogError, LocalRecord, SendRecord
@@ -29,6 +31,11 @@ from .torrent import TorrentError, read_torrent
 from .review import find_matches
 from .status import (
     MAX_REMOTE_TORRENTS,
+    PENDING,
+    PRESENT,
+    SENT_ABSENT,
+    SENT_PRESENT,
+    UNCHECKED,
     complete_hashes,
     identities_match,
     remote_has_identity,
@@ -39,6 +46,176 @@ from .status import (
 from .style import SEND_BUTTON_QSS, TABLE_SELECTION_QSS
 
 KINDS = ("Sin determinar", "Película", "Serie", "Libro", "Otros")
+
+# Filtros de solo vista. La opción «Todos…»/«Cualquier…» no restringe; el
+# resto de opciones se combina con «y».
+STATUS_FILTER_ALL = "Todos los estados"
+STATUS_FILTER_PENDING = "Pendiente"
+STATUS_FILTER_SENT_PRESENT = "Enviado · presente"
+STATUS_FILTER_SENT_ABSENT = "Enviado · ausente"
+STATUS_FILTER_SENT_UNCHECKED = "Sin comprobar"
+STATUS_FILTER_SENT_ALL = "Enviados (todos)"
+STATUS_FILTER_PRESENT = "En servidor"
+STATUS_FILTERS = (
+    STATUS_FILTER_ALL, STATUS_FILTER_PENDING, STATUS_FILTER_SENT_PRESENT,
+    STATUS_FILTER_SENT_ABSENT, STATUS_FILTER_SENT_UNCHECKED,
+    STATUS_FILTER_SENT_ALL, STATUS_FILTER_PRESENT,
+)
+TYPE_FILTER_ALL = "Todos los tipos"
+TYPE_FILTER_MOVIES = "Películas"
+TYPE_FILTER_SERIES = "Series"
+TYPE_FILTER_BOOKS = "Libros"
+TYPE_FILTER_OTHER = "Otros"
+TYPE_FILTERS = (
+    TYPE_FILTER_ALL, TYPE_FILTER_MOVIES, TYPE_FILTER_SERIES,
+    TYPE_FILTER_BOOKS, TYPE_FILTER_OTHER,
+)
+DATE_FILTER_ALL = "Cualquier fecha"
+DATE_FILTER_7 = "7 días"
+DATE_FILTER_30 = "30 días"
+DATE_FILTER_365 = "365 días"
+DATE_FILTERS = (DATE_FILTER_ALL, DATE_FILTER_7, DATE_FILTER_30, DATE_FILTER_365)
+# Días naturales, contando hoy; el día se interpreta en la zona local.
+DATE_FILTER_DAYS = {DATE_FILTER_7: 7, DATE_FILTER_30: 30, DATE_FILTER_365: 365}
+_TYPE_FILTER_KINDS = {
+    TYPE_FILTER_MOVIES: {"Película"},
+    TYPE_FILTER_SERIES: {"Serie"},
+    TYPE_FILTER_BOOKS: {"Libro"},
+    # El usuario agrupa aquí lo que no es película, serie ni libro: «Otros» y
+    # las revisiones que siguen «Sin determinar».
+    TYPE_FILTER_OTHER: {"Otros", "Sin determinar"},
+}
+
+
+class CenteredCheckDelegate(QStyledItemDelegate):
+    """Dibuja el indicador de la casilla centrado en la celda.
+
+    La casilla sigue siendo el estado del ``QTableWidgetItem`` y no un widget
+    por fila: al ordenar por cualquier columna, el valor viaja con el registro
+    y nunca queda una casilla marcada sobre otra fila.
+
+    Como el estilo nativo calcula su zona activa donde dibujaría el indicador
+    (a la izquierda), aquí se dibuja centrado y se acepta el clic únicamente
+    sobre esa casilla centrada: el área activa coincide con la visible.
+    """
+
+    # Tolerancia alrededor del indicador para que su borde pintado también
+    # responda; nunca alcanza el resto de la celda.
+    HIT_MARGIN = 2
+
+    def _indicator_rect(self, option) -> QRect:
+        widget = option.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        width = style.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth, None, widget)
+        height = style.pixelMetric(QStyle.PixelMetric.PM_IndicatorHeight, None, widget)
+        rect = QRect(0, 0, width, height)
+        rect.moveCenter(option.rect.center())
+        return rect
+
+    def paint(self, painter, option, index) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        if not (opt.features & QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator):
+            super().paint(painter, option, index)
+            return
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        base = QStyleOptionViewItem(opt)
+        base.features = (
+            base.features & ~QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator
+        )
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, base, painter, widget)
+        indicator = QStyleOptionViewItem(opt)
+        indicator.rect = self._indicator_rect(opt)
+        indicator.state = indicator.state & ~QStyle.StateFlag.State_HasFocus
+        # El estilo no lee ``checkState`` al pintar el indicador: decide entre
+        # marcada, desmarcada y parcial por los estados State_On/State_Off/
+        # State_NoChange. Sin esta conversión, Fusion pinta siempre la misma
+        # casilla (desmarcada) aunque el item esté marcado.
+        indicator.state = indicator.state & ~(
+            QStyle.StateFlag.State_On
+            | QStyle.StateFlag.State_Off
+            | QStyle.StateFlag.State_NoChange
+        )
+        if opt.checkState == Qt.CheckState.Checked:
+            indicator.state |= QStyle.StateFlag.State_On
+        elif opt.checkState == Qt.CheckState.PartiallyChecked:
+            indicator.state |= QStyle.StateFlag.State_NoChange
+        else:
+            indicator.state |= QStyle.StateFlag.State_Off
+        style.drawPrimitive(
+            QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck,
+            indicator, painter, widget,
+        )
+
+    def editorEvent(self, event, model, option, index) -> bool:
+        """Activa la casilla con el ratón donde se pinta y con Espacio.
+
+        El clic se acepta dentro del indicador centrado (más un margen mínimo
+        para su borde), no en la zona invisible de la izquierda donde el estilo
+        nativo lo colocaría. Fuera de la casilla, el evento sigue su curso y la
+        selección de la fila no cambia.
+        """
+        if event.type() in (QEvent.Type.MouseButtonRelease,
+                            QEvent.Type.MouseButtonDblClick):
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            target = self._indicator_rect(option).adjusted(
+                -self.HIT_MARGIN, -self.HIT_MARGIN,
+                self.HIT_MARGIN, self.HIT_MARGIN,
+            )
+            if not target.contains(event.position().toPoint()):
+                return False
+            return self._toggle(model, option, index)
+        # La barra espaciadora la resuelve la implementación base (comprueba
+        # que el item sea marcable y esté habilitado).
+        return super().editorEvent(event, model, option, index)
+
+    @staticmethod
+    def _toggle(model, option, index) -> bool:
+        flags = model.flags(index)
+        if (not (flags & Qt.ItemFlag.ItemIsUserCheckable)
+                or not (flags & Qt.ItemFlag.ItemIsEnabled)
+                or not (option.state & QStyle.StateFlag.State_Enabled)):
+            return False
+        value = model.data(index, Qt.ItemDataRole.CheckStateRole)
+        if value is None:
+            return False
+        state = Qt.CheckState(value)
+        new_state = (Qt.CheckState.Unchecked if state == Qt.CheckState.Checked
+                     else Qt.CheckState.Checked)
+        model.setData(index, new_state, Qt.ItemDataRole.CheckStateRole)
+        return True
+
+
+class IncludeSortItem(QTableWidgetItem):
+    """Item de «Incluir» que ordena por estado y no por su texto vacío.
+
+    La celda no muestra texto (solo la casilla), así que el criterio nativo
+    comparaba dos cadenas vacías y la columna no ordenaba nada. Con este item,
+    ascendente deja primero las filas sin marcar y descendente las marcadas.
+    """
+
+    def __lt__(self, other) -> bool:
+        if isinstance(other, QTableWidgetItem) and self.column() == 7 and other.column() == 7:
+            return self.checkState().value < other.checkState().value
+        return super().__lt__(other)
+
+
+
+def _parse_sent_at(value: str) -> datetime | None:
+    """Instante UTC del historial; ``None`` si no se puede interpretar."""
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
 _CATALOG_TITLE_TOKEN = re.compile(r"[a-z0-9]+")
 _FINAL_YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})[)\]]?\s*$")
 _BRACKETED_YEAR = re.compile(r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]\s*$")
@@ -269,22 +446,36 @@ class LocalReviewPanel(QGroupBox):
         self.send_button = QPushButton("Enviar torrents")
         self.send_button.setStyleSheet(SEND_BUTTON_QSS)
         self.send_button.clicked.connect(self._request_send)
-        button_row = QHBoxLayout()
-        button_row.addWidget(self.add_button)
-        button_row.addWidget(self.remove_button)
-        button_row.addWidget(self.clear_button)
-        button_row.addStretch(1)
-        button_row.addWidget(self.send_button)
-        layout.addLayout(button_row)
+        # Una sola fila: acciones a la izquierda, filtros centrados entre los
+        # dos grupos de controles y envío a la derecha. Los filtros son
+        # compactos para no ensanchar la ventana ni forzar un mínimo grande:
+        # entre los dos tramos elásticos quedan con el mismo hueco a cada lado.
+        self.button_row = QHBoxLayout()
+        self.button_row.addWidget(self.add_button)
+        self.button_row.addWidget(self.remove_button)
+        self.button_row.addWidget(self.clear_button)
+        self.button_row.addStretch(1)
+        self.button_row.addWidget(self._build_filters())
+        self.button_row.addStretch(1)
+        self.button_row.addWidget(self.send_button)
+        layout.addLayout(self.button_row)
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.status_label)
+        # El contador no ocupa sitio en la fila de filtros: va a la derecha de
+        # los mensajes, sobre la tabla, y se lee como resumen de la vista.
+        info_row = QHBoxLayout()
+        info_row.addWidget(self.status_label, 1)
+        info_row.addWidget(self.count_label)
+        layout.addLayout(info_row)
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
             ["Archivo", "Tipo", "Título", "Temporada", "Confianza", "Destino",
-             "Incluir", "Avisos", "Estado"]
+             "Estado", "Incluir", "Avisos"]
         )
+        # La casilla de «Incluir» se dibuja centrada sin sustituir el item: el
+        # estado sigue viajando con el registro al ordenar la tabla.
+        self.table.setItemDelegateForColumn(7, CenteredCheckDelegate(self.table))
         # Filas compactas: el texto de «Avisos» no debe inflar la altura; el
         # detalle completo sigue disponible en el tooltip.
         self.table.setWordWrap(False)
@@ -334,6 +525,186 @@ class LocalReviewPanel(QGroupBox):
             updated = replace(record, error=error, included=False if error else record.included)
             if updated != record and not self._save(updated):
                 break
+
+    # --- filtros de solo vista ------------------------------------------
+
+    def _build_filters(self) -> QWidget:
+        """Tres desplegables compactos en la fila de botones.
+
+        No consultan ni cambian el catálogo: solo deciden qué filas se dibujan.
+        El widget queda centrado entre el grupo de acciones y el de envío. Cada
+        desplegable usa el ancho de su opción más larga —no más— para no
+        recortar el texto ni ensanchar la ventana; si la ventana se estrecha,
+        puede reducirse hasta un mínimo y el tooltip conserva la selección.
+        """
+
+        def build(items, base_tooltip, accessible_name):
+            combo = QComboBox()
+            combo.addItems(items)
+            combo.setToolTip(base_tooltip)
+            combo.setAccessibleName(accessible_name)
+            # Ancho según las opciones reales (ya breves) y no un mínimo fijo
+            # grande: la fila completa cabe en la ventana y aún puede
+            # encogerse hasta 70 px.
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToContents
+            )
+            combo.setMinimumWidth(70)
+            combo.setSizePolicy(QSizePolicy.Policy.Preferred,
+                                QSizePolicy.Policy.Fixed)
+            return combo, base_tooltip
+
+        self.status_filter, status_tip = build(
+            STATUS_FILTERS,
+            "Estado: muestra solo las revisiones con el estado indicado.",
+            "Filtrar por estado",
+        )
+        self.type_filter, type_tip = build(
+            TYPE_FILTERS,
+            "Tipo: filtra por la columna Tipo de la revisión.",
+            "Filtrar por tipo",
+        )
+        other = TYPE_FILTERS.index(TYPE_FILTER_OTHER)
+        self.type_filter.setItemData(
+            other, "Incluye también las revisiones «Sin determinar».",
+            Qt.ItemDataRole.ToolTipRole,
+        )
+        # Dos nombres cortos en el filtro necesitan su nombre completo.
+        for option, full in (
+            (STATUS_FILTER_PRESENT, PRESENT),
+            (STATUS_FILTER_SENT_UNCHECKED, f"Enviado · {UNCHECKED}"),
+        ):
+            self.status_filter.setItemData(
+                STATUS_FILTERS.index(option), full, Qt.ItemDataRole.ToolTipRole,
+            )
+        self.date_filter, date_tip = build(
+            DATE_FILTERS,
+            "Fecha: último envío correcto de la misma identidad en este "
+            "servidor, por días naturales en la zona local.",
+            "Filtrar por fecha del último envío",
+        )
+        self._filter_tips = {
+            self.status_filter: status_tip,
+            self.type_filter: type_tip,
+            self.date_filter: date_tip,
+        }
+        self.count_label = QLabel()
+        self.count_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.filters_widget = QWidget()
+        self.filters_widget.setSizePolicy(QSizePolicy.Policy.Maximum,
+                                          QSizePolicy.Policy.Fixed)
+        row = QHBoxLayout(self.filters_widget)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        for combo in (self.status_filter, self.type_filter, self.date_filter):
+            row.addWidget(combo)
+            self._refresh_filter_tooltip(combo)
+            combo.currentIndexChanged.connect(self._on_filters_changed)
+        return self.filters_widget
+
+    def _refresh_filter_tooltip(self, combo) -> None:
+        """Añade al tooltip el texto completo de la opción activa.
+
+        El ancho compacto recorta la opción larga; el tooltip evita que la
+        selección quede ambigua.
+        """
+        base = self._filter_tips.get(combo, "")
+        combo.setToolTip(f"{base} Seleccionado: {combo.currentText()}")
+
+    def _on_filters_changed(self, _index: int = 0) -> None:
+        sender = self.sender()
+        if isinstance(sender, QComboBox):
+            self._refresh_filter_tooltip(sender)
+        self._render()
+
+    def _last_successful_send(
+        self, record: LocalRecord,
+    ) -> tuple[SendRecord, datetime] | None:
+        """Envío correcto más reciente de la misma identidad en su servidor.
+
+        Solo cuenta ``result == "ok"``. Un intento fallido, un envío sin
+        historial o el de otro servidor no aportan fecha. La fecha se toma del
+        campo ``sent_at`` (UTC) y se devuelve también como instante UTC.
+        """
+        latest: tuple[SendRecord, datetime] | None = None
+        for send in self._sends:
+            if (
+                send.result != "ok"
+                or send.server != record.server
+                or not identities_match(
+                    record.info_hash_v1, record.info_hash_v2,
+                    send.info_hash_v1, send.info_hash_v2,
+                )
+            ):
+                continue
+            sent_at = _parse_sent_at(send.sent_at)
+            if sent_at is None:
+                continue
+            if latest is None or sent_at > latest[1]:
+                latest = (send, sent_at)
+        return latest
+
+    def _date_filter_start(self, days: int) -> date:
+        """Primer día natural local incluido en «últimos N días»."""
+        today = datetime.now().astimezone().date()
+        return today - timedelta(days=days - 1)
+
+    def _matches_status_filter(self, record: LocalRecord) -> bool:
+        option = self.status_filter.currentText()
+        if option == STATUS_FILTER_ALL:
+            return True
+        status = self._status_value(record)
+        if option == STATUS_FILTER_PENDING:
+            return status == PENDING
+        if option == STATUS_FILTER_SENT_PRESENT:
+            return status == SENT_PRESENT
+        if option == STATUS_FILTER_SENT_ABSENT:
+            return status == SENT_ABSENT
+        if option == STATUS_FILTER_SENT_UNCHECKED:
+            return status == UNCHECKED
+        if option == STATUS_FILTER_SENT_ALL:
+            return self._is_sent(record)
+        if option == STATUS_FILTER_PRESENT:
+            return status == PRESENT
+        return True
+
+    def _matches_type_filter(self, record: LocalRecord) -> bool:
+        option = self.type_filter.currentText()
+        if option == TYPE_FILTER_ALL:
+            return True
+        return record.kind in _TYPE_FILTER_KINDS.get(option, set())
+
+    def _matches_date_filter(self, record: LocalRecord) -> bool:
+        days = DATE_FILTER_DAYS.get(self.date_filter.currentText())
+        if days is None:
+            return True
+        send = self._last_successful_send(record)
+        if send is None:
+            return False
+        # La fecha guardada está en UTC; el día se interpreta en hora local y
+        # el intervalo incluye ambos extremos (hoy cuenta como día 1).
+        return send[1].astimezone().date() >= self._date_filter_start(days)
+
+    def _matches_filters(self, record: LocalRecord) -> bool:
+        return (
+            self._matches_status_filter(record)
+            and self._matches_type_filter(record)
+            and self._matches_date_filter(record)
+        )
+
+    def _filtered_records(self) -> list[LocalRecord]:
+        """Revisiones del servidor activo que cumplen los tres filtros."""
+        return [record for record in self._visible_records()
+                if self._matches_filters(record)]
+
+    def included_outside_filters(self, records: list[LocalRecord]) -> int:
+        """Cuántas de ``records`` no cumplen los filtros actuales.
+
+        Sirve para que la confirmación de envío diga expresamente cuántas
+        filas marcadas quedan fuera de la vista; nunca se omiten en silencio.
+        """
+        visible = {record.source for record in self._filtered_records()}
+        return sum(1 for record in records if record.source not in visible)
 
     # --- estado e identidad ---------------------------------------------
 
@@ -470,9 +841,19 @@ class LocalReviewPanel(QGroupBox):
             return False
         return None
 
+    def _status_value(self, record: LocalRecord) -> str:
+        """Estado canónico, sin los matices que añade la presentación.
+
+        Los filtros comparan este valor: una fila enviada sin historial se
+        muestra como «Enviado · presente (sin historial)», pero su estado
+        canónico sigue siendo «Enviado · presente» y debe coincidir con ese
+        filtro.
+        """
+        return status_for(self._is_sent(record), self._remote_present(record))
+
     def status(self, record: LocalRecord) -> str:
         """Estado visible de una revisión del servidor activo."""
-        return status_for(self._is_sent(record), self._remote_present(record))
+        return self._status_value(record)
 
     def _edit_locked(self, record: LocalRecord) -> bool:
         """Un envío correcto bloquea toda edición, aunque ya no esté presente."""
@@ -788,6 +1169,7 @@ class LocalReviewPanel(QGroupBox):
         if not self._reload_records() or not self._reload_sends():
             self._render()
             return
+        imported: list[str] = []
         for filename in files:
             source = str(Path(filename).expanduser().resolve())
             previous = next((r for r in self._records if r.source == source), None)
@@ -864,9 +1246,37 @@ class LocalReviewPanel(QGroupBox):
                 record = replace(record, included=False)
             if not self._save(record):
                 break
+            imported.append(source)
         self._reload_sends()
         self._reconcile_locks()
         self._render()
+        if imported and not self._last_save_error:
+            self._report_hidden_imports(imported)
+
+    def _report_hidden_imports(self, imported: list[str]) -> None:
+        """Avisa de los archivos incorporados que los filtros dejan ocultos.
+
+        Sin este aviso, añadir un archivo que no cumple los filtros activos
+        parecería una incorporación fallida. Solo informa; no cambia filtros ni
+        descarta los registros.
+        """
+        by_source = {record.source: record for record in self._records}
+        hidden = sum(
+            1 for source in imported
+            if (record := by_source.get(source)) is not None
+            and not self._matches_filters(record)
+        )
+        if not hidden:
+            return
+        self.status_label.setStyleSheet("")
+        noun = "archivo" if len(imported) == 1 else "archivos"
+        added = "Se incorporó" if len(imported) == 1 else "Se incorporaron"
+        self.status_label.setText(
+            f"{added} {len(imported)} {noun}; {hidden} no cumple"
+            f"{'n' if hidden != 1 else ''} los filtros actuales y queda"
+            f"{'n' if hidden != 1 else ''} oculto{'s' if hidden != 1 else ''}. "
+            f"Quite los filtros para verlo{'s' if hidden != 1 else ''}."
+        )
 
     def _set_import_state(self, record: LocalRecord, error: str) -> bool:
         """Marca o limpia el error de una fila sin reescribir el resto.
@@ -968,7 +1378,16 @@ class LocalReviewPanel(QGroupBox):
         self.table.setSortingEnabled(False)
         self.table.blockSignals(True)
         try:
-            records = self._visible_records()
+            all_records = self._visible_records()
+            records = [record for record in all_records if self._matches_filters(record)]
+            # El contador va fuera de la fila de filtros; puede explicarse.
+            self.count_label.setText(
+                f"Mostrando {len(records)} de {len(all_records)}"
+            )
+            self.count_label.setToolTip(
+                f"Mostrando {len(records)} de {len(all_records)} revisiones "
+                "del servidor activo."
+            )
             self.table.setRowCount(len(records))
             for row, record in enumerate(records):
                 edit_locked = self._edit_locked(record)
@@ -976,17 +1395,19 @@ class LocalReviewPanel(QGroupBox):
                 status = self.status(record)
                 values = [Path(record.source).name, record.kind, record.title,
                           f"{record.season:02d}" if record.season is not None else "—",
-                          record.confidence, record.destination, "",
-                          self._warnings(record), status]
+                          record.confidence, record.destination, status, "",
+                          self._warnings(record)]
                 for column, value in enumerate(values):
                     # Las celdas con desplegable (1 y 5) no duplican el texto en
                     # el item: lo dibuja el propio desplegable. Evita el texto
                     # fantasma por superposición.
-                    item = QTableWidgetItem("" if column in (1, 5) else value)
+                    item = (IncludeSortItem("")
+                            if column == 7 else
+                            QTableWidgetItem("" if column in (1, 5) else value))
                     item.setData(Qt.ItemDataRole.UserRole, record.source)
                     if column not in (2, 3) or edit_locked:
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                    if column == 6:
+                    if column == 7:
                         item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                         if send_locked:
                             # Bloqueado: ni reenvío ni una casilla que sugiera
@@ -1153,7 +1574,7 @@ class LocalReviewPanel(QGroupBox):
                 self._render()
                 return
             changes = {"season": season}
-        elif column == 6:
+        elif column == 7:
             changes = {"included": item.checkState() == Qt.Checked and not record.error}
         if changes:
             self._change(record.source, **changes)
@@ -1223,10 +1644,22 @@ class LocalReviewPanel(QGroupBox):
         if not sources:
             return
         scope = f" del servidor «{server}»" if server else " (sin servidor)"
+        filtered = {record.source for record in self._filtered_records()}
+        hidden = sum(1 for source in sources if source not in filtered)
+        hidden_note = (
+            f" Incluye {hidden} oculta{'s' if hidden != 1 else ''} por los "
+            "filtros actuales: se quitarán también."
+            if hidden else ""
+        )
+        removed = (
+            f"Se quitará la revisión guardada{scope}."
+            if len(sources) == 1 else
+            f"Se quitarán las {len(sources)} revisiones guardadas{scope}."
+        )
         answer = QMessageBox.question(
             self,
             "Limpiar el catálogo",
-            f"Se quitarán todas las revisiones guardadas{scope}. "
+            f"{removed}{hidden_note} "
             "Las de otros servidores se conservan. "
             "Los archivos .torrent del disco no se borran.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

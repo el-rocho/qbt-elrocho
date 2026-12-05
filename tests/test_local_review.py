@@ -65,11 +65,11 @@ class LocalReviewTests(unittest.TestCase):
         window = self.window()
         window.import_files([str(first), str(duplicate), str(different)])
         table = window.local_table
-        self.assertEqual(table.item(0, 6).checkState(), Qt.Checked)
-        self.assertEqual(table.item(1, 6).checkState(), Qt.Unchecked)
-        self.assertIn("idéntico", table.item(1, 7).text())
-        self.assertEqual(table.item(2, 6).checkState(), Qt.Checked)
-        self.assertIn("parecido", table.item(2, 7).text())
+        self.assertEqual(table.item(0, 7).checkState(), Qt.Checked)
+        self.assertEqual(table.item(1, 7).checkState(), Qt.Unchecked)
+        self.assertIn("idéntico", table.item(1, 8).text())
+        self.assertEqual(table.item(2, 7).checkState(), Qt.Checked)
+        self.assertIn("parecido", table.item(2, 8).text())
         self.assertTrue(first.exists())
         self.assertTrue(duplicate.exists())
 
@@ -645,8 +645,8 @@ class LocalReviewTests(unittest.TestCase):
         window.import_files([str(source)])
         identity = read_torrent(source)
         window._fill_torrents([{"name": "Servidor DEMO", "hash": identity.info_hash_v1}])
-        self.assertEqual(window.local_table.item(0, 6).checkState(), Qt.Unchecked)
-        self.assertIn("remoto", window.local_table.item(0, 7).text())
+        self.assertEqual(window.local_table.item(0, 7).checkState(), Qt.Unchecked)
+        self.assertIn("remoto", window.local_table.item(0, 8).text())
         # Cambiar de servidor descarta los datos remotos y oculta el registro anterior.
         window.url_edit.setText("http://servidor-b")
         self.assertEqual(window.local_table.rowCount(), 0)
@@ -671,7 +671,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual({combo.itemText(i) for i in range(combo.count())},
                          {DEFAULT_PATHS[1], "/archivo/series"})
         self.assertEqual(window.local_table.item(1, 4).text(), "baja")
-        self.assertNotIn("Elegir destino", window.local_table.item(1, 7).text())
+        self.assertNotIn("Elegir destino", window.local_table.item(1, 8).text())
         window.local_table.cellWidget(1, 1).setCurrentText("Película")
         self.assertEqual(window.local_table.cellWidget(1, 5).currentText(), DEFAULT_PATHS[0])
 
@@ -774,18 +774,18 @@ class LocalReviewTests(unittest.TestCase):
         window.close()
         make_torrent(source, byte=b"b")
         restored = self.window()
-        self.assertIn("cambiado", restored.local_table.item(0, 7).text())
-        self.assertEqual(restored.local_table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertIn("cambiado", restored.local_table.item(0, 8).text())
+        self.assertEqual(restored.local_table.item(0, 7).checkState(), Qt.Unchecked)
         restored.import_files([str(source)])
-        self.assertNotIn("cambiado", restored.local_table.item(0, 7).text())
+        self.assertNotIn("cambiado", restored.local_table.item(0, 8).text())
         self.assertEqual(restored.local_table.rowCount(), 1)
         restored.close()
         source.unlink()
         missing = self.window()
-        self.assertEqual(missing.local_table.item(0, 6).checkState(), Qt.Unchecked)
-        self.assertIn("No se pudo leer", missing.local_table.item(0, 7).text())
-        missing.local_table.item(0, 6).setCheckState(Qt.Checked)
-        self.assertEqual(missing.local_table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertEqual(missing.local_table.item(0, 7).checkState(), Qt.Unchecked)
+        self.assertIn("No se pudo leer", missing.local_table.item(0, 8).text())
+        missing.local_table.item(0, 7).setCheckState(Qt.Checked)
+        self.assertEqual(missing.local_table.item(0, 7).checkState(), Qt.Unchecked)
 
     def test_failed_save_reverts_visible_edit_without_claiming_it_was_saved(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
@@ -806,8 +806,8 @@ class LocalReviewTests(unittest.TestCase):
         window = self.window()
         window.import_files([str(source)])
         self.assertEqual(window.local_table.rowCount(), 1)
-        self.assertEqual(window.local_table.item(0, 6).checkState(), Qt.Unchecked)
-        self.assertTrue(window.local_table.item(0, 7).text())
+        self.assertEqual(window.local_table.item(0, 7).checkState(), Qt.Unchecked)
+        self.assertTrue(window.local_table.item(0, 8).text())
         self.assertEqual(source.read_bytes(), b"no es metainformacion")
 
     def test_unreadable_catalog_does_not_block_remote_controls_or_get_overwritten(self):
@@ -1011,7 +1011,7 @@ class LocalReviewTests(unittest.TestCase):
         # El texto largo no debe inflar la fila: se recorta y el detalle completo
         # sigue disponible en el tooltip.
         self.assertLessEqual(table.rowHeight(1), table.verticalHeader().defaultSectionSize())
-        self.assertEqual(table.item(1, 7).toolTip(), table.item(1, 7).text())
+        self.assertEqual(table.item(1, 8).toolTip(), table.item(1, 8).text())
 
     def test_remove_selected_deletes_rows_without_deleting_torrent_files(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
@@ -1141,7 +1141,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(table.rowCount(), 1)
         self.assertEqual(table.item(0, 2).text(), "Mi correccion")
         self.assertEqual(table.cellWidget(0, 5).currentText(), "/elegido/a/mano")
-        self.assertEqual(table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertEqual(table.item(0, 7).checkState(), Qt.Unchecked)
         self.assertEqual((record.info_hash_v1, record.info_hash_v2),
                          (corrected.info_hash_v1, corrected.info_hash_v2))
         self.assertIn("No se pudo leer", record.error)
@@ -1171,7 +1171,7 @@ class LocalReviewTests(unittest.TestCase):
                          (corrected.info_hash_v1, corrected.info_hash_v2))
         self.assertFalse(record.included)
         self.assertIn("Byte inesperado", record.error)
-        self.assertIn("Byte inesperado", window.local_table.item(0, 7).text())
+        self.assertIn("Byte inesperado", window.local_table.item(0, 8).text())
         window.close()
         restored = self.window()
         self.assertEqual(restored.local_table.item(0, 2).text(), "Serie corregida")
@@ -1257,7 +1257,7 @@ class LocalReviewTests(unittest.TestCase):
         window._fill_torrents([{"name": "Remoto DEMO", "hash": identity.info_hash_v1}])
         self.assertIn("título no puede estar vacío", window.local_status_label.text())
         self.assertEqual(window.local_table.item(0, 2).text(), "DEMO Serie")
-        self.assertEqual(window.local_table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertEqual(window.local_table.item(0, 7).checkState(), Qt.Unchecked)
 
     def test_import_corrections_and_destination_survive_reopening_without_remote_results(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
@@ -1401,7 +1401,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(record.title, "CON")
         self.assertEqual(record.destination, "")
         self.assertEqual(record.confidence, "baja")
-        self.assertIn("Elegir destino", window.local_table.item(0, 7).text())
+        self.assertIn("Elegir destino", window.local_table.item(0, 8).text())
 
     def test_movie_year_and_quality_produce_a_coherent_title_and_destination(self):
         # El año entre paréntesis es la señal explícita que separa el metadato
@@ -1581,13 +1581,13 @@ class LocalReviewTests(unittest.TestCase):
         record = window.local_group._records[0]
         self.assertEqual(record.destination, "")
         self.assertEqual(record.confidence, "manual")
-        warnings_item = window.local_table.item(0, 7)
+        warnings_item = window.local_table.item(0, 8)
         assert warnings_item is not None
         self.assertIn("Elegir destino", warnings_item.text())
 
     # --- estado, bloqueo de edición y reenvío --------------------------
 
-    STATUS_COLUMN = 8
+    STATUS_COLUMN = 6
 
     def _status_text(self, window, row=0):
         item = window.local_table.item(row, self.STATUS_COLUMN)
@@ -1611,8 +1611,8 @@ class LocalReviewTests(unittest.TestCase):
         _source, window, _record = self._sent_window()
         table = window.local_table
         self.assertEqual(self._status_text(window), "Sin comprobar")
-        self.assertEqual(table.item(0, 6).checkState(), Qt.Unchecked)
-        self.assertFalse(table.item(0, 6).flags() & Qt.ItemIsEnabled)
+        self.assertEqual(table.item(0, 7).checkState(), Qt.Unchecked)
+        self.assertFalse(table.item(0, 7).flags() & Qt.ItemIsEnabled)
         self.assertFalse(table.item(0, 2).flags() & Qt.ItemIsEditable)
         self.assertFalse(table.item(0, 3).flags() & Qt.ItemIsEditable)
         self.assertFalse(table.cellWidget(0, 1).isEnabled())
@@ -1628,7 +1628,7 @@ class LocalReviewTests(unittest.TestCase):
         group._choose_destination(record.source, "/otra/ruta")
         # La interfaz tampoco deja abrir una edición ni marcar la casilla.
         window.local_table.item(0, 2).setText("Intento por tabla")
-        window.local_table.item(0, 6).setCheckState(Qt.Checked)
+        window.local_table.item(0, 7).setCheckState(Qt.Checked)
         saved = next(r for r in group._records if r.source == record.source)
         self.assertEqual(saved.title, record.title)
         self.assertEqual(saved.season, record.season)
@@ -1636,7 +1636,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertFalse(saved.included)
         self.assertIn("se envió", group.status_label.text().lower())
         self.assertEqual(window.local_table.item(0, 2).text(), record.title)
-        self.assertEqual(window.local_table.item(0, 6).checkState(), Qt.Unchecked)
+        self.assertEqual(window.local_table.item(0, 7).checkState(), Qt.Unchecked)
 
     def test_sent_record_refreshes_present_absent_and_unreliable(self):
         source, window, record = self._sent_window()
@@ -1645,12 +1645,12 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(self._status_text(window), "Enviado · presente")
         window._fill_torrents([])
         self.assertEqual(self._status_text(window), "Enviado · ausente")
-        self.assertNotIn("ausente", window.local_table.item(0, 7).text().lower())
+        self.assertNotIn("ausente", window.local_table.item(0, 8).text().lower())
         # Ausente no significa desbloqueado: el historial sigue impidiendo
         # editar y reenviar.
         self.assertTrue(window.local_group._send_locked(record))
         title_item = window.local_table.item(0, 2)
-        checkbox = window.local_table.item(0, 6)
+        checkbox = window.local_table.item(0, 7)
         assert title_item is not None and checkbox is not None
         self.assertFalse(title_item.flags() & Qt.ItemFlag.ItemIsEditable)
         self.assertFalse(checkbox.flags() & Qt.ItemFlag.ItemIsEnabled)
@@ -1985,8 +1985,8 @@ class LocalReviewTests(unittest.TestCase):
         window._fill_torrents([{"name": "Servidor DEMO", "hash": identity.info_hash_v1}])
         table = window.local_table
         self.assertEqual(self._status_text(window), "Presente en servidor")
-        self.assertEqual(table.item(0, 6).checkState(), Qt.Unchecked)
-        self.assertFalse(table.item(0, 6).flags() & Qt.ItemIsEnabled)
+        self.assertEqual(table.item(0, 7).checkState(), Qt.Unchecked)
+        self.assertFalse(table.item(0, 7).flags() & Qt.ItemIsEnabled)
         self.assertTrue(table.item(0, 2).flags() & Qt.ItemIsEditable)
         self.assertTrue(table.cellWidget(0, 1).isEnabled())
         self.assertTrue(table.cellWidget(0, 5).isEnabled())
@@ -2084,7 +2084,7 @@ class LocalReviewTests(unittest.TestCase):
         # Reimportar la misma identidad no permite saltarse el bloqueo.
         window.import_files([str(source)])
         self.assertEqual(self._status_text(window), "Sin comprobar")
-        self.assertFalse(window.local_table.item(0, 6).flags() & Qt.ItemIsEnabled)
+        self.assertFalse(window.local_table.item(0, 7).flags() & Qt.ItemIsEnabled)
 
 
 if __name__ == "__main__":

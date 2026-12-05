@@ -6,14 +6,24 @@ Aplicación de escritorio para Windows y Linux que organiza los archivos
 `.torrent` descargados a mano y los envía a una instancia local o remota de
 qBittorrent, con revisión y aprobación previas.
 
+**Alcance de la gestión local:** la aplicación solo gestiona los `.torrent`
+que se incorporan expresamente con «Añadir archivos .torrent…». No enumera,
+vigila ni importa automáticamente todos los `.torrent` de una carpeta local,
+aunque sea la carpeta de descargas del equipo; tampoco los mueve,
+renombra ni borra. Un archivo presente en el disco pero no incorporado no
+forma parte del catálogo: no aparece, no se clasifica, no se envía y no
+interviene en el estado, los filtros ni las acciones. Consultar qBittorrent o
+las carpetas del servidor tampoco incorpora torrents a la lista local.
+
 **Estado: prototipo en desarrollo.** La interfaz mantiene la revisión local de
 `.torrent`, las consultas de solo lectura a la Web API (versión, lista de
 torrents, contenido del nivel inmediato de los directorios configurados y un
 índice recursivo temporal de hasta tres niveles) y el envío de torrents
-aprobados por lote. Conserva en SQLite la revisión local, sus
-correcciones, destinos elegidos y el historial de envíos, y en un JSON aparte la
-URL y los directorios de descarga. No hay vigilancia; las consultas del servidor
-siguen siendo temporales.
+aprobados por lote. La revisión local puede filtrarse por estado, tipo y fecha
+del último envío correcto sin alterar sus datos. Conserva en SQLite la revisión
+local, sus correcciones, destinos elegidos y el historial de envíos, y en un
+JSON aparte la URL y los directorios de descarga. No hay vigilancia; las
+consultas del servidor siguen siendo temporales.
 
 **Subcarpeta por directorio:** «Configurar carpetas» incluye una casilla
 **Subcarpeta** en cada fila: la opción pertenece al directorio, así que dos
@@ -85,7 +95,9 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
 
 - **Archivos locales (superior):** selección y lectura de `.torrent`, clasificación
   heurística y catálogo SQLite. Permite corregir tipo, título y temporada,
-  elegir un destino y marcar Incluir. La lista muestra solo las revisiones
+  elegir un destino y marcar Incluir. La lista contiene solo las incorporaciones
+  manuales, no un inventario de carpetas: un `.torrent` no añadido no aparece
+  aunque esté en el disco. Muestra solo las revisiones
   asociadas al servidor conectado; al cambiar de URL se ocultan las de otros
   servidores (que se conservan). Botones «Quitar selección» y «Limpiar
   todo» eliminan revisiones del servidor activo del catálogo local **sin borrar
@@ -216,9 +228,12 @@ Los anchos elegidos se conservan al consultar de nuevo y al cambiar el tamaño d
 la ventana, y también se guardan al cerrar la aplicación para restaurarlos la
 próxima vez que se abra. Si el fichero de preferencias estuviera corrupto se usan
 los anchos de fábrica, y si no se puede escribir al cerrar se avisa con un diálogo
-sin impedir la salida.
+sin impedir la salida. En **Archivos locales**, un fichero de una versión
+anterior se adapta al orden actual —«Estado» entre «Destino» e «Incluir»— y
+reasigna los anchos guardados en vez de descartarlos.
 
-En las preferencias INI solo se persisten los anchos, por tabla. En Linux el
+En las preferencias INI se persisten los anchos de cada tabla y la versión del
+orden de columnas de **Archivos locales**. En Linux el
 fichero es `~/.config/el-rocho/qbt-elrocho.ini`; en Windows, la ubicación INI de
 QSettings para el usuario. La URL y los directorios configurados se guardan
 aparte, en `qbt-elrocho.json` junto al INI. Las credenciales y las consultas
@@ -323,7 +338,9 @@ los destinos de las filas revisadas.
   cual. Películas, series y libros usan el título como carpeta cuando la raíz lo
   indica; no se usa el autor ni se crean subcarpetas de temporada.
 
-  El tipo «Otros» agrupa lo que no es película, serie ni libro. Un directorio
+  El tipo «Otros» reúne lo que no es película, serie ni libro. Una revisión que
+  la clasificación no determina permanece como «Sin determinar»; el filtro
+  «Otros» de la lista local agrupa ambas categorías. Un directorio
   «Sin determinar» sirve de respaldo en la propuesta cuando no hay uno del tipo
   concreto, y su casilla de subcarpeta se aplica a cualquier tipo que use esa
   ruta como respaldo.
@@ -396,6 +413,92 @@ los destinos de las filas revisadas.
   registra en la misma base, como auditoría de cada envío (origen, identidad,
   título, destino, servidor, fecha y resultado). Queda pendiente caducidad
   automática y auditoría de cada cambio de revisión.
+
+### Filtros de la revisión local
+
+**Implementados en el árbol de trabajo; sin publicar y sin validación manual en
+Windows.** La fila de botones de **Archivos locales** incluye, centrados entre
+las acciones de la izquierda y «Enviar torrents», tres desplegables compactos
+que limitan la vista por **Estado**, **Tipo** y **fecha del último envío
+correcto**. La tabla se actualiza al elegir una opción; no hay botón «Aplicar».
+Sobre la tabla, «Mostrando N de M» indica cuántas revisiones se ven de las del
+servidor activo.
+
+- **Solo la lista local.** Los filtros actúan sobre las revisiones
+  incorporadas manualmente del servidor activo. No filtran la tabla de
+  torrents del servidor ni la convierten en una lista local: un torrent que
+  exista en qBittorrent y no se haya incorporado no aparece por activar un
+  filtro. La presencia se calcula únicamente para esos registros, comparando
+  su identidad completa con una consulta remota completa y fiable.
+- **Tipo.** Desplegable con «Todos los tipos», «Películas», «Series», «Libros»
+  y «Otros»; una sola opción a la vez y «Todos los tipos» por defecto. Filtra
+  por el valor de la columna Tipo de la revisión, no por el tipo del directorio
+  de destino. «Otros» agrupa las revisiones clasificadas como Otros y las que
+  siguen «Sin determinar», es decir, todo lo que no es película, serie ni
+  libro; «Todos los tipos» las incluye todas.
+- **Estado.** Siete opciones: «Todos los estados», «Pendiente», «Enviado ·
+  presente», «Enviado · ausente», «Sin comprobar», «Enviados (todos)» y «En
+  servidor». «Enviados (todos)» agrupa los tres estados de envío; «Sin
+  comprobar» es el estado del mismo nombre (envío sin consulta posterior
+  fiable) y «En servidor» corresponde a «Presente en servidor». El filtro no
+  altera el cálculo: una consulta fallida, cancelada, con más de 2 000 entradas
+  o con identidades incompletas nunca produce «Enviado · ausente»; esos
+  registros siguen en «Sin comprobar». «Enviado · ausente» exige un envío propio
+  correcto y una consulta posterior completa que no encuentre la identidad.
+  Una fila cuyo envío se aceptó pero no quedó auditado se muestra con el
+  matiz «(sin historial)»; el filtro compara su estado canónico, sin ese matiz.
+- **Fecha del último envío correcto.** Desplegable con «Cualquier fecha», «7
+  días», «30 días» y «365 días». Toma la fecha del último envío con resultado
+  correcto del historial para la misma identidad completa y el servidor activo;
+  no es la fecha de incorporación, la del último intento fallido ni la de la
+  última consulta remota. Un registro que nunca se envió correctamente
+  —incluidos los que solo tienen intentos fallidos o cuyo registro de envío
+  falló— no tiene fecha y queda fuera cuando el filtro de fecha está activo; no
+  se le atribuye la fecha de otro envío. El historial guarda el instante en
+  UTC; para filtrar se convierte a la fecha de la zona local del usuario y se
+  cuentan días naturales incluyendo hoy: «7 días» abarca hoy y los seis días
+  anteriores, «30 días» los 29 anteriores y «365 días» los 364 anteriores, con
+  ambos extremos inclusive. Un envío correcto sigue contando aunque el torrent
+  ya no esté presente.
+- **Combinación y vista.** Los tres filtros se combinan con «y»: se muestran
+  las filas que cumplen todos los activos. Para recuperar todas las revisiones
+  del servidor activo basta devolver cada desplegable a «Todos los estados»,
+  «Todos los tipos» y «Cualquier fecha». Filtrar es solo una vista: no cambia
+  la clasificación, el destino, «Incluir», los bloqueos, el historial ni el
+  catálogo, y no lanza consultas al servidor. «Mostrando N de M» se refiere a
+  las revisiones del servidor activo.
+- **Alcance de las acciones con filtros activos.**
+  - **Añadir archivos .torrent…** incorpora solo los archivos elegidos en el
+    diálogo. Si alguno no cumple los filtros activos, el panel avisa de cuántos
+    quedaron ocultos y pide quitar los filtros para verlos; no parece que no se
+    hayan añadido.
+  - **Editar e «Incluir»** se aplican a las filas visibles seleccionadas. El
+    estado de «Incluir» de una fila oculta se conserva y no cambia por
+    filtrar. Corregir el Tipo guarda el cambio aunque la fila deje de cumplir
+    el filtro de tipo y desaparezca de la vista: sigue en el catálogo y no se
+    borra.
+  - **Enviar torrents** recoge todas las filas marcadas «Incluir» del servidor
+    activo, visibles u ocultas. La confirmación lista los envíos e indica
+    cuántas marcadas quedan fuera del filtro y que también se enviarán. Un
+    filtro nunca aprueba, envía ni excluye en silencio una fila marcada.
+  - **Quitar selección** actúa solo sobre las filas visibles seleccionadas;
+    no elimina filas ocultas por el filtro.
+  - **Limpiar todo** mantiene su alcance: todas las revisiones del servidor
+    activo, también las ocultas. La confirmación muestra el número total y
+    cuántas están ocultas; no se reinterpreta como «solo lo visible».
+  - **Actualizar/Consultar torrents**, la consulta inicial y las consultas de
+    carpetas no se filtran: la instantánea remota y los estados se calculan
+    para todas las revisiones. El filtro solo decide qué se muestra después.
+  - **Cambiar de servidor** recalcula la vista con las revisiones del nuevo
+    servidor; la presencia y la fecha de un servidor no se mezclan con las de
+    otro.
+- **Orden de columnas.** «Estado» está entre «Destino» e «Incluir», y la
+  casilla de «Incluir» se dibuja centrada en su celda. Se activa con un clic
+  sobre la propia casilla o con la barra espaciadora cuando esa celda está
+  activa; un clic en el resto de la celda solo selecciona la fila. Al ordenar
+  por «Incluir», ascendente deja primero las filas sin marcar y descendente las
+  marcadas. Al abrir, los anchos guardados con el orden anterior se reasignan al
+  orden nuevo; no se descartan.
 
 ### Capturas
 

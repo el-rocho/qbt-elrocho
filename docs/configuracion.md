@@ -449,8 +449,12 @@ de envíos del servidor activo y de la última consulta remota completa. No se
 guarda en SQLite: quitar una fila o volver a añadir el mismo `.torrent` no
 reinicia el estado ni borra el historial. Consultar qBittorrent no incorpora sus
 torrents a la lista local; solo aparecen los archivos añadidos manualmente. La
-consulta remota se descarta al cambiar de servidor o cerrar; al reabrir, una
-fila enviada vuelve a «Sin comprobar» hasta que se consulte de nuevo.
+aplicación tampoco vigila ni importa automáticamente carpetas locales de
+`.torrent`: un archivo que no se haya elegido con **Añadir archivos .torrent…**
+no forma parte del catálogo, no se clasifica, no se envía y no cuenta para el
+estado ni los filtros. La consulta remota se descarta al cambiar de servidor o
+cerrar; al reabrir, una fila enviada vuelve a «Sin comprobar» hasta que se
+consulte de nuevo.
 
 | Estado | Significado |
 |---|---|
@@ -488,6 +492,62 @@ registro en el historial falla, la fila queda bloqueada solo en esa sesión y el
 estado indica «sin historial». Al reabrir, la falta de auditoría impide demostrar
 el envío. La validación manual en Windows está pendiente.
 
+## Filtros de la revisión local
+
+**Implementados en el árbol de trabajo, pendientes de publicación y de validación
+manual en Windows.** La fila de botones de **Archivos locales** incluye tres
+desplegables compactos centrados entre las acciones de la izquierda y «Enviar
+torrents». Al cambiar una opción, la tabla se redibuja; sobre ella, «Mostrando
+N de M» resume cuántas revisiones del servidor activo se ven.
+
+- **Tipo:** «Todos los tipos» (por defecto), «Películas», «Series», «Libros» y
+  «Otros». Filtra por la columna Tipo de la revisión, no por el tipo del
+  directorio de destino. «Otros» incluye las filas clasificadas como Otros y las
+  que siguen «Sin determinar»; «Todos los tipos» las incluye todas.
+- **Estado:** siete opciones: «Todos los estados» (por defecto), «Pendiente»,
+  «Enviado · presente», «Enviado · ausente», «Sin comprobar», «Enviados
+  (todos)» y «En servidor». «Enviados (todos)» reúne los tres estados de envío;
+  «Sin comprobar» es el estado homónimo y «En servidor» equivale a «Presente en
+  servidor». No cambia el cálculo: una consulta fallida, cancelada, incompleta
+  o con más de 2 000 entradas deja «Sin comprobar», nunca «Enviado · ausente».
+  La presencia se refiere solo a registros incorporados y a la coincidencia
+  exacta de su identidad con la consulta remota; no convierte los torrents del
+  servidor en filas locales. Si un envío quedó sin historial, la columna añade
+  «(sin historial)», pero el filtro compara el estado canónico.
+- **Fecha del último envío correcto:** «Cualquier fecha» (por defecto), «7
+  días», «30 días» y «365 días». Usa el último envío con resultado correcto del
+  historial para la misma identidad completa y el servidor activo; no la fecha
+  de incorporación, la de un intento fallido ni la de la consulta remota. El
+  instante se guarda en UTC y se compara por días naturales en la zona local del
+  usuario, contando hoy y con ambos extremos inclusive: «7 días» abarca hoy y
+  los seis días anteriores. Un registro nunca enviado correctamente no tiene
+  fecha y no coincide cuando el filtro está activo.
+
+Los tres filtros se combinan con «y». Para recuperar todas las revisiones del
+servidor activo, devuelva cada desplegable a «Todos los estados», «Todos los
+tipos» y «Cualquier fecha». Filtrar no modifica el catálogo, el historial,
+«Incluir», los destinos ni los bloqueos, y no lanza consultas al servidor.
+
+**Alcance de las acciones con filtros activos.** Añadir archivos incorpora solo
+los elegidos y el panel avisa de cuántos quedaron ocultos si no cumplen los
+filtros. Editar e «Incluir» se aplican a las filas visibles seleccionadas; un
+cambio de Tipo se guarda aunque la fila deje de cumplir el filtro y desaparezca
+de la vista. **Enviar torrents** considera todas las filas marcadas del servidor
+activo, visibles u ocultas, y la confirmación indica cuántas quedan fuera del
+filtro y que también se enviarán. **Quitar selección** solo afecta a lo visible
+seleccionado, mientras que **Limpiar todo** afecta a todas las revisiones del
+servidor, también las ocultas, y su confirmación lo dice y muestra el total. Las
+consultas remotas y la consulta inicial no se filtran: calculan los estados de
+todas las revisiones. Al cambiar de servidor, la presencia y la fecha no se
+mezclan entre servidores.
+
+**Orden de columnas.** «Estado» va entre «Destino» e «Incluir», y la casilla de
+«Incluir» se dibuja centrada. Se activa con un clic sobre la casilla o con la
+barra espaciadora cuando esa celda está activa; el clic fuera de ella solo
+selecciona la fila. Ordenar por «Incluir» agrupa las filas: ascendente deja
+primero las no marcadas. Los anchos guardados con el orden anterior se reasignan
+al abrir.
+
 ## Qué se conserva y cómo actualizar
 
 Se mantienen tres archivos separados del perfil del usuario:
@@ -498,7 +558,8 @@ Se mantienen tres archivos separados del perfil del usuario:
   contiene secretos.
 - `qbt-elrocho.sqlite3`: catálogo local, correcciones e historial de envíos; no
   contiene resultados de consultas remotas ni credenciales.
-- `qbt-elrocho.ini`: anchos de columnas.
+- `qbt-elrocho.ini`: anchos de columnas de cada tabla y versión del orden de la
+  tabla local.
 
 La ubicación sigue siendo la de QSettings para el usuario. En Linux normalmente
 es `~/.config/el-rocho/`; puede variar con el entorno. La ayuda emergente del botón **Configuración** muestra la ruta efectiva del JSON y la del estado local
