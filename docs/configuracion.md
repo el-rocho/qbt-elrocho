@@ -463,6 +463,15 @@ consulte de nuevo.
 | Enviado · ausente | Consta un envío correcto y una consulta posterior completa no encuentra la identidad. |
 | Presente en servidor | La consulta encuentra una coincidencia exacta, aunque no conste un envío propio. |
 | Sin comprobar | No hay una consulta remota completa y fiable posterior al envío, o la identidad no permite confirmarla. |
+| Enviado · presente (no registrado) | El servidor aceptó el envío y una consulta posterior completa encuentra la identidad, pero el envío no quedó auditado en el historial; el bloqueo solo dura la sesión. |
+| Enviado · ausente (no registrado) | El servidor aceptó el envío y una consulta posterior completa no encuentra la identidad, pero el envío no quedó auditado en el historial; el bloqueo solo dura la sesión. |
+| Sin comprobar (no registrado) | El servidor aceptó el envío, pero no quedó auditado en el historial y no hay una consulta posterior completa y fiable que confirme presencia o ausencia. |
+
+Estos ocho textos son los únicos posibles de la columna **Estado** y se
+conservan literalmente. El matiz « (no registrado)» solo se añade a los tres
+estados de envío cuando el `POST` fue aceptado pero su registro en el historial
+falló; «Presente en servidor» nunca lo lleva porque implica que no consta un
+envío propio.
 
 Un envío correcto deja la fila en **Sin comprobar** hasta que se consulte de
 nuevo: el `POST` no demuestra por sí solo que el torrent esté presente ni cuál
@@ -489,7 +498,7 @@ varias ventanas no es completamente atómica. Si el historial no se puede leer,
 la edición falla cerrada y solo se permite desmarcar «Incluir»; no se debe
 suponer que el torrent no se envió. Si el servidor acepta un envío pero su
 registro en el historial falla, la fila queda bloqueada solo en esa sesión y el
-estado indica «sin historial». Al reabrir, la falta de auditoría impide demostrar
+estado indica «(no registrado)». Al reabrir, la falta de auditoría impide demostrar
 el envío. La validación manual en Windows está pendiente.
 
 ## Filtros de la revisión local
@@ -497,23 +506,27 @@ el envío. La validación manual en Windows está pendiente.
 **Implementados en el árbol de trabajo, pendientes de publicación y de validación
 manual en Windows.** La fila de botones de **Archivos locales** incluye tres
 desplegables compactos centrados entre las acciones de la izquierda y «Enviar
-torrents». Al cambiar una opción, la tabla se redibuja; sobre ella, «Mostrando
-N de M» resume cuántas revisiones del servidor activo se ven.
+torrents». Al cambiar una opción, la tabla se redibuja; a la izquierda de los
+mensajes de estado y sobre la tabla, «Mostrando N de M» resume cuántas
+revisiones del servidor activo se ven. El contador ocupa su propio espacio y no
+se superpone a esos mensajes.
 
 - **Tipo:** «Todos los tipos» (por defecto), «Películas», «Series», «Libros» y
   «Otros». Filtra por la columna Tipo de la revisión, no por el tipo del
   directorio de destino. «Otros» incluye las filas clasificadas como Otros y las
   que siguen «Sin determinar»; «Todos los tipos» las incluye todas.
-- **Estado:** siete opciones: «Todos los estados» (por defecto), «Pendiente»,
-  «Enviado · presente», «Enviado · ausente», «Sin comprobar», «Enviados
-  (todos)» y «En servidor». «Enviados (todos)» reúne los tres estados de envío;
-  «Sin comprobar» es el estado homónimo y «En servidor» equivale a «Presente en
+- **Estado:** siete opciones, en este orden: «Todos los estados» (por defecto),
+  «Pendiente», «Enviado (todos)», «Enviado presente», «Enviado ausente»,
+  «Enviado sin comprobar» y «En servidor (no enviado)». «Enviado (todos)» reúne
+  los tres estados de envío; «Enviado presente», «Enviado ausente» y «Enviado
+  sin comprobar» corresponden a «Enviado · presente», «Enviado · ausente» y
+  «Sin comprobar», y «En servidor (no enviado)» equivale a «Presente en
   servidor». No cambia el cálculo: una consulta fallida, cancelada, incompleta
   o con más de 2 000 entradas deja «Sin comprobar», nunca «Enviado · ausente».
   La presencia se refiere solo a registros incorporados y a la coincidencia
   exacta de su identidad con la consulta remota; no convierte los torrents del
   servidor en filas locales. Si un envío quedó sin historial, la columna añade
-  «(sin historial)», pero el filtro compara el estado canónico.
+  «(no registrado)», pero el filtro compara el estado canónico.
 - **Fecha del último envío correcto:** «Cualquier fecha» (por defecto), «7
   días», «30 días» y «365 días». Usa el último envío con resultado correcto del
   historial para la misma identidad completa y el servidor activo; no la fecha

@@ -386,9 +386,9 @@ class LocalFilterTests(unittest.TestCase):
 
     def test_status_filter_options_cover_every_state(self):
         self.assertEqual(STATUS_FILTERS, (
-            STATUS_FILTER_ALL, STATUS_FILTER_PENDING, STATUS_FILTER_SENT_PRESENT,
-            STATUS_FILTER_SENT_ABSENT, STATUS_FILTER_SENT_UNCHECKED,
-            STATUS_FILTER_SENT_ALL, STATUS_FILTER_PRESENT,
+            STATUS_FILTER_ALL, STATUS_FILTER_PENDING, STATUS_FILTER_SENT_ALL,
+            STATUS_FILTER_SENT_PRESENT, STATUS_FILTER_SENT_ABSENT,
+            STATUS_FILTER_SENT_UNCHECKED, STATUS_FILTER_PRESENT,
         ))
         self.assertEqual(TYPE_FILTERS, (
             TYPE_FILTER_ALL, TYPE_FILTER_MOVIES, TYPE_FILTER_SERIES,
@@ -404,6 +404,38 @@ class LocalFilterTests(unittest.TestCase):
         self.assertEqual(window.local_group.status_filter.currentText(), STATUS_FILTER_ALL)
         self.assertEqual(window.local_group.type_filter.currentText(), TYPE_FILTER_ALL)
         self.assertEqual(window.local_group.date_filter.currentText(), DATE_FILTER_ALL)
+
+    def test_status_filter_uses_the_exact_labels_in_the_requested_order(self):
+        window = self.window()
+        combo = window.local_group.status_filter
+        self.assertEqual(
+            [combo.itemText(index) for index in range(combo.count())],
+            [
+                "Todos los estados",
+                "Pendiente",
+                "Enviado (todos)",
+                "Enviado presente",
+                "Enviado ausente",
+                "Enviado sin comprobar",
+                "En servidor (no enviado)",
+            ],
+        )
+
+    def test_status_filter_labels_match_every_visible_state(self):
+        window, _records, names = self.five_state_window()
+        group = window.local_group
+        expected = {
+            "Pendiente": [names[0]],
+            "Enviado (todos)": [names[2], names[3], names[4]],
+            "Enviado presente": [names[2]],
+            "Enviado ausente": [names[3]],
+            "Enviado sin comprobar": [names[4]],
+            "En servidor (no enviado)": [names[1]],
+        }
+        for label, visible in expected.items():
+            self.assertIn(label, STATUS_FILTERS)
+            group.status_filter.setCurrentText(label)
+            self.assertEqual(sorted(self.visible_names(window)), sorted(visible), label)
 
     def test_status_filter_shows_only_the_selected_state(self):
         window, _records, names = self.five_state_window()
@@ -434,7 +466,7 @@ class LocalFilterTests(unittest.TestCase):
         self.assertEqual(len(names), 5)
 
     def test_status_filter_matches_canonical_state_of_unrecorded_send(self):
-        # Un envío aceptado sin historial se muestra «… (sin historial)»; el
+        # Un envío aceptado sin historial se muestra «… (no registrado)»; el
         # filtro debe comparar el estado canónico, no el texto presentado.
         path = self.root / "sin_historial.torrent"
         make_torrent(path, "DEMO Serie S01E01")
@@ -448,11 +480,65 @@ class LocalFilterTests(unittest.TestCase):
         window._fill_torrents([
             {"name": "DEMO 1", "hash": record.info_hash_v1},
         ])
-        self.assertIn("sin historial", group.status(record).lower())
+        self.assertEqual(group.status(record), "Enviado · presente (no registrado)")
         group.status_filter.setCurrentText(STATUS_FILTER_SENT_PRESENT)
         self.assertEqual(self.visible_names(window), [path.name])
         group.status_filter.setCurrentText(STATUS_FILTER_SENT_UNCHECKED)
         self.assertEqual(self.visible_names(window), [])
+
+    def test_status_column_keeps_the_exact_five_state_texts(self):
+        window, records, names = self.five_state_window()
+        group = window.local_group
+        expected = {
+            names[0]: "Pendiente",
+            names[1]: "Presente en servidor",
+            names[2]: "Enviado · presente",
+            names[3]: "Enviado · ausente",
+            names[4]: "Sin comprobar",
+        }
+        for name, text in expected.items():
+            self.assertEqual(group.status(records[name]), text, name)
+        table = window.local_table
+        shown = {
+            Path(table.item(row, 0).data(Qt.ItemDataRole.UserRole)).name:
+                table.item(row, 6).text()
+            for row in range(table.rowCount())
+        }
+        self.assertEqual(shown, expected)
+
+    def test_status_column_appends_no_registrado_to_every_unrecorded_state(self):
+        labels = ["a_no_registrado_presente", "b_no_registrado_ausente",
+                  "c_no_registrado_sin_comprobar"]
+        names = [f"{label}.S01E01.torrent" for label in labels]
+        paths = []
+        for index, name in enumerate(names):
+            path = self.root / name
+            make_torrent(path, f"DEMO Serie S0{index + 1}E01", byte=bytes([100 + index]))
+            paths.append(path)
+        window = self.window()
+        window.import_files([str(path) for path in paths])
+        group = window.local_group
+        records = {Path(record.source).name: record for record in group._records}
+        for name in names:
+            record = records[name]
+            group._unrecorded_sends.append(
+                (record.server, record.info_hash_v1, record.info_hash_v2)
+            )
+        # Sin consulta remota fiable: envío aceptado pero sin comprobar.
+        for name in names:
+            self.assertEqual(group.status(records[name]),
+                             "Sin comprobar (no registrado)", name)
+        # Con foto completa: una identidad presente y dos ausentes.
+        window._fill_torrents([
+            {"name": "DEMO presente", "hash": records[names[0]].info_hash_v1},
+        ])
+        expected = {
+            names[0]: "Enviado · presente (no registrado)",
+            names[1]: "Enviado · ausente (no registrado)",
+            names[2]: "Enviado · ausente (no registrado)",
+        }
+        for name, text in expected.items():
+            self.assertEqual(group.status(records[name]), text, name)
 
     # --- filtro de tipo ---------------------------------------------------
 
@@ -692,6 +778,25 @@ class LocalFilterTests(unittest.TestCase):
         group = window.local_group
         self.assertNotIn(group.count_label, group.filters_widget.children())
         self.assertEqual(group.count_label.text(), "Mostrando 0 de 0")
+
+    def test_counter_sits_left_of_the_messages_without_overlapping_them(self):
+        path = self.root / "contador.torrent"
+        make_torrent(path, "DEMO Serie S01E01")
+        window = self.window()
+        window.import_files([str(path)])
+        window.show()
+        QApplication.processEvents()
+        group = window.local_group
+        info_row = group.layout().itemAt(1).layout()
+        self.assertIs(info_row.itemAt(0).widget(), group.count_label)
+        self.assertIs(info_row.itemAt(1).widget(), group.status_label)
+        group.status_label.setText("Mensaje de estado largo. " * 20)
+        QApplication.processEvents()
+        counter = group.count_label.geometry()
+        messages = group.status_label.geometry()
+        self.assertLess(counter.left(), messages.left())
+        self.assertLessEqual(counter.right(), messages.left(),
+                             f"el contador se solapa: {counter} y {messages}")
 
     # --- pluralización de los mensajes ------------------------------------
 

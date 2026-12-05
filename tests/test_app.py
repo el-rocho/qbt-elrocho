@@ -1374,9 +1374,7 @@ class MainWindowTests(unittest.TestCase):
 
         status_item = self.window.local_table.item(0, 6)
         assert status_item is not None
-        self.assertIn("presente", status_item.text().lower())
-        self.assertIn("sin historial", status_item.text().lower())
-        self.assertNotEqual(status_item.text(), "Enviado · presente")
+        self.assertEqual(status_item.text(), "Enviado · presente (no registrado)")
         self.assertIn("no se pudo guardar", status_item.toolTip().lower())
 
     def test_batch_reports_send_blocked_after_confirmation_instead_of_skipping_silently(self):
@@ -1628,8 +1626,7 @@ class MainWindowTests(unittest.TestCase):
         status_item = self.window.local_table.item(0, 6)
         checkbox = self.window.local_table.item(0, 7)
         assert status_item is not None and checkbox is not None
-        self.assertIn("Sin comprobar", status_item.text())
-        self.assertIn("sin historial", status_item.text().lower())
+        self.assertEqual(status_item.text(), "Sin comprobar (no registrado)")
         self.assertFalse(checkbox.flags() & Qt.ItemFlag.ItemIsEnabled)
 
     def test_batch_with_two_rows_of_the_same_identity_posts_only_once(self):

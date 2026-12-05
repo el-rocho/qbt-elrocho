@@ -51,15 +51,15 @@ KINDS = ("Sin determinar", "Película", "Serie", "Libro", "Otros")
 # resto de opciones se combina con «y».
 STATUS_FILTER_ALL = "Todos los estados"
 STATUS_FILTER_PENDING = "Pendiente"
-STATUS_FILTER_SENT_PRESENT = "Enviado · presente"
-STATUS_FILTER_SENT_ABSENT = "Enviado · ausente"
-STATUS_FILTER_SENT_UNCHECKED = "Sin comprobar"
-STATUS_FILTER_SENT_ALL = "Enviados (todos)"
-STATUS_FILTER_PRESENT = "En servidor"
+STATUS_FILTER_SENT_ALL = "Enviado (todos)"
+STATUS_FILTER_SENT_PRESENT = "Enviado presente"
+STATUS_FILTER_SENT_ABSENT = "Enviado ausente"
+STATUS_FILTER_SENT_UNCHECKED = "Enviado sin comprobar"
+STATUS_FILTER_PRESENT = "En servidor (no enviado)"
 STATUS_FILTERS = (
-    STATUS_FILTER_ALL, STATUS_FILTER_PENDING, STATUS_FILTER_SENT_PRESENT,
-    STATUS_FILTER_SENT_ABSENT, STATUS_FILTER_SENT_UNCHECKED,
-    STATUS_FILTER_SENT_ALL, STATUS_FILTER_PRESENT,
+    STATUS_FILTER_ALL, STATUS_FILTER_PENDING, STATUS_FILTER_SENT_ALL,
+    STATUS_FILTER_SENT_PRESENT, STATUS_FILTER_SENT_ABSENT,
+    STATUS_FILTER_SENT_UNCHECKED, STATUS_FILTER_PRESENT,
 )
 TYPE_FILTER_ALL = "Todos los tipos"
 TYPE_FILTER_MOVIES = "Películas"
@@ -462,11 +462,12 @@ class LocalReviewPanel(QGroupBox):
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-        # El contador no ocupa sitio en la fila de filtros: va a la derecha de
-        # los mensajes, sobre la tabla, y se lee como resumen de la vista.
+        # El contador va a la izquierda de los mensajes, sobre la tabla: se lee
+        # como resumen de la vista y el texto de estado conserva el resto de la
+        # fila para envolver sin quedar debajo ni solaparse con el contador.
         info_row = QHBoxLayout()
-        info_row.addWidget(self.status_label, 1)
         info_row.addWidget(self.count_label)
+        info_row.addWidget(self.status_label, 1)
         layout.addLayout(info_row)
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
@@ -569,7 +570,8 @@ class LocalReviewPanel(QGroupBox):
             other, "Incluye también las revisiones «Sin determinar».",
             Qt.ItemDataRole.ToolTipRole,
         )
-        # Dos nombres cortos en el filtro necesitan su nombre completo.
+        # El filtro usa nombres breves; el tooltip aclara el estado exacto que
+        # representa cada opción ambigua.
         for option, full in (
             (STATUS_FILTER_PRESENT, PRESENT),
             (STATUS_FILTER_SENT_UNCHECKED, f"Enviado · {UNCHECKED}"),
@@ -590,6 +592,9 @@ class LocalReviewPanel(QGroupBox):
         }
         self.count_label = QLabel()
         self.count_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.count_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
         self.filters_widget = QWidget()
         self.filters_widget.setSizePolicy(QSizePolicy.Policy.Maximum,
                                           QSizePolicy.Policy.Fixed)
@@ -845,7 +850,7 @@ class LocalReviewPanel(QGroupBox):
         """Estado canónico, sin los matices que añade la presentación.
 
         Los filtros comparan este valor: una fila enviada sin historial se
-        muestra como «Enviado · presente (sin historial)», pero su estado
+        muestra como «Enviado · presente (no registrado)», pero su estado
         canónico sigue siendo «Enviado · presente» y debe coincidir con ese
         filtro.
         """

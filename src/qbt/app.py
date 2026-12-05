@@ -489,7 +489,7 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
     La fila ya bloqueada debe enseñar el destino que consta en el historial (lo
     realmente enviado), no el valor ajeno que quedó guardado después. Un envío
     aceptado cuyo historial no se pudo escribir tampoco debe presentarse como
-    un envío auditado: se marca «(sin historial)».
+    un envío auditado: se marca «(no registrado)».
 
     Es una capa de presentación: no escribe en el catálogo ni revierte cambios
     ajenos. Se mantiene aquí, y no en ``local_review.py``, porque ese módulo se
@@ -506,7 +506,7 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
     def status(self, record: LocalRecord) -> str:
         text = super().status(record)
         if self._is_unrecorded(record) and self._sent_identity(record) is None:
-            return f"{text} (sin historial)"
+            return f"{text} (no registrado)"
         return text
 
     def _render(self) -> None:

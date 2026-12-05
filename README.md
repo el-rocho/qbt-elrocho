@@ -367,8 +367,13 @@ los destinos de las filas revisadas.
   manualmente Incluir en la copia válida.
 - **Servidor y estado:** la lista local contiene únicamente archivos añadidos
   manualmente, no incorpora automáticamente los torrents del servidor. La columna
-  «Estado» distingue «Pendiente», «Enviado · presente», «Enviado · ausente»,
-  «Presente en servidor» y «Sin comprobar». Solo una consulta remota completa y
+  «Estado» usa exactamente estos textos: «Pendiente», «Enviado · presente»,
+  «Enviado · ausente», «Presente en servidor» y «Sin comprobar». Un envío
+  aceptado cuyo historial no quedó auditado añade « (no registrado)» a los tres
+  estados de envío, por lo que también puede mostrar «Enviado · presente (no
+  registrado)», «Enviado · ausente (no registrado)» y «Sin comprobar (no
+  registrado)»; «Presente en servidor» nunca lleva ese matiz porque implica
+  que no consta un envío propio. Solo una consulta remota completa y
   fiable permite establecer la presencia o ausencia de una revisión enviada;
   tras un envío hay que actualizar para comprobarla. En una revisión enviada,
   si la consulta falla, se cancela o supera las 2 000 entradas, el estado queda
@@ -421,8 +426,9 @@ Windows.** La fila de botones de **Archivos locales** incluye, centrados entre
 las acciones de la izquierda y «Enviar torrents», tres desplegables compactos
 que limitan la vista por **Estado**, **Tipo** y **fecha del último envío
 correcto**. La tabla se actualiza al elegir una opción; no hay botón «Aplicar».
-Sobre la tabla, «Mostrando N de M» indica cuántas revisiones se ven de las del
-servidor activo.
+A la izquierda de los mensajes de estado y sobre la tabla, «Mostrando N de M»
+indica cuántas revisiones se ven de las del servidor activo; el contador ocupa
+su propio espacio y no se superpone a esos mensajes.
 
 - **Solo la lista local.** Los filtros actúan sobre las revisiones
   incorporadas manualmente del servidor activo. No filtran la tabla de
@@ -436,17 +442,19 @@ servidor activo.
   de destino. «Otros» agrupa las revisiones clasificadas como Otros y las que
   siguen «Sin determinar», es decir, todo lo que no es película, serie ni
   libro; «Todos los tipos» las incluye todas.
-- **Estado.** Siete opciones: «Todos los estados», «Pendiente», «Enviado ·
-  presente», «Enviado · ausente», «Sin comprobar», «Enviados (todos)» y «En
-  servidor». «Enviados (todos)» agrupa los tres estados de envío; «Sin
-  comprobar» es el estado del mismo nombre (envío sin consulta posterior
-  fiable) y «En servidor» corresponde a «Presente en servidor». El filtro no
+- **Estado.** Siete opciones, en este orden: «Todos los estados», «Pendiente»,
+  «Enviado (todos)», «Enviado presente», «Enviado ausente», «Enviado sin
+  comprobar» y «En servidor (no enviado)». «Enviado (todos)» agrupa los tres
+  estados de envío; «Enviado presente», «Enviado ausente» y «Enviado sin
+  comprobar» corresponden a los textos de columna «Enviado · presente»,
+  «Enviado · ausente» y «Sin comprobar», y «En servidor (no enviado)»
+  corresponde a «Presente en servidor». El filtro no
   altera el cálculo: una consulta fallida, cancelada, con más de 2 000 entradas
   o con identidades incompletas nunca produce «Enviado · ausente»; esos
   registros siguen en «Sin comprobar». «Enviado · ausente» exige un envío propio
   correcto y una consulta posterior completa que no encuentre la identidad.
   Una fila cuyo envío se aceptó pero no quedó auditado se muestra con el
-  matiz «(sin historial)»; el filtro compara su estado canónico, sin ese matiz.
+  matiz «(no registrado)»; el filtro compara su estado canónico, sin ese matiz.
 - **Fecha del último envío correcto.** Desplegable con «Cualquier fecha», «7
   días», «30 días» y «365 días». Toma la fecha del último envío con resultado
   correcto del historial para la misma identidad completa y el servidor activo;
