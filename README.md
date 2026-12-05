@@ -89,9 +89,9 @@ asocian al servidor donde se definieron y no se mezclan entre instalaciones.
 ## Interfaz
 
 La ventana mantiene dos secciones verticales: arriba **Archivos locales** y
-abajo **Archivos qBittorrent**, que se organiza en dos pestañas. El panel remoto
-tiene un marco propio, títulos de pestaña ampliados y mayor separación respecto
-a la cabecera de conexión; Archivos locales conserva su estilo.
+abajo **Servidor qBitTorrent**, que se organiza en dos pestañas. Ambas tablas
+amplían su altura al aumentar la ventana. El panel remoto tiene un marco propio,
+títulos de pestaña ampliados y mayor separación respecto a la cabecera de conexión.
 
 - **Archivos locales (superior):** selección y lectura de `.torrent`, clasificación
   heurística y catálogo SQLite. Permite corregir tipo, título y temporada,
@@ -103,7 +103,9 @@ a la cabecera de conexión; Archivos locales conserva su estilo.
   todo» eliminan revisiones del servidor activo del catálogo local **sin borrar
   los archivos .torrent del disco**; «Limpiar todo» pide confirmación. Los archivos
   originales no se modifican y marcar una fila **no envía ni aprueba un lote**.
-  Las tablas remotas continúan sin permitir edición.
+  Las tablas remotas continúan sin permitir edición. La columna **Orden** permite
+  ordenar por incorporación, de más antiguos a más recientes o al contrario;
+  su numeración puede cambiar si se quitan registros.
 - **Envío por lote:** el botón «Enviar torrents» recoge únicamente las filas
   marcadas «Incluir» y sin error, exige que todas tengan destino elegido y pide
   una confirmación explícita con la lista de títulos y destinos antes de enviar

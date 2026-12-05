@@ -170,7 +170,7 @@ class LocalFilterTests(unittest.TestCase):
         headers = [window.local_table.horizontalHeaderItem(i).text()
                    for i in range(window.local_table.columnCount())]
         self.assertEqual(headers, ["Archivo", "Tipo", "Título", "Temporada", "Confianza",
-                                   "Destino", "Estado", "Incluir", "Avisos"])
+                                   "Destino", "Estado", "Incluir", "Avisos", "Orden"])
         self.assertEqual(window.local_table.itemDelegateForColumn(7).__class__,
                          CenteredCheckDelegate)
 

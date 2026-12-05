@@ -355,16 +355,27 @@ class MainWindowTests(unittest.TestCase):
 
     # Anchos distintos de los de fábrica para cada columna de cada tabla.
     CUSTOM_WIDTHS = {
-        "local": [171, 92, 233, 61, 118, 241, 72, 221, 133],
+        "local": [171, 92, 233, 61, 118, 241, 72, 221, 133, 87],
         "torrents": [251, 133, 87, 209],
         "directory": [311, 99, 123],
     }
+
+    def test_both_tables_grow_when_window_height_increases(self):
+        self.window.resize(1500, 900)
+        QApplication.processEvents()
+        local_height = self.window.local_table.height()
+        remote_height = self.window.torrents_table.height()
+        self.window.resize(1500, 1300)
+        QApplication.processEvents()
+        self.assertGreater(self.window.local_table.height(), local_height)
+        self.assertGreater(self.window.torrents_table.height(), remote_height)
+        self.assertEqual(self.window.remote_group.title(), "Servidor qBitTorrent")
 
     def test_local_review_exposes_destination_inclusion_and_warnings(self):
         headers = [self.window.local_table.horizontalHeaderItem(i).text()
                    for i in range(self.window.local_table.columnCount())]
         self.assertEqual(headers, ["Archivo", "Tipo", "Título", "Temporada", "Confianza",
-                                   "Destino", "Estado", "Incluir", "Avisos"])
+                                   "Destino", "Estado", "Incluir", "Avisos", "Orden"])
         self.assertNotEqual(self.window.local_table.editTriggers(), QAbstractItemView.NoEditTriggers)
         self.assertEqual(self.window.torrents_table.editTriggers(), QAbstractItemView.NoEditTriggers)
         self.assertEqual(next(iter(self.window.directory_tables.values())).editTriggers(),
@@ -376,7 +387,7 @@ class MainWindowTests(unittest.TestCase):
         settings.setValue(f"{COLUMN_WIDTHS_GROUP}/local", legacy)
         window = MainWindow(settings=settings)
         try:
-            self.assertEqual(len(DEFAULT_COLUMN_WIDTHS["local"]), 9)
+            self.assertEqual(len(DEFAULT_COLUMN_WIDTHS["local"]), 10)
             self.assertEqual(header_widths(window)["local"],
                              legacy + list(DEFAULT_COLUMN_WIDTHS["local"][5:]))
         finally:
@@ -389,10 +400,11 @@ class MainWindowTests(unittest.TestCase):
         settings.setValue(f"{COLUMN_WIDTHS_GROUP}/local", legacy)
         window = MainWindow(settings=settings)
         try:
-            self.assertEqual(len(DEFAULT_COLUMN_WIDTHS["local"]), 9)
+            self.assertEqual(len(DEFAULT_COLUMN_WIDTHS["local"]), 10)
             self.assertEqual(
                 header_widths(window)["local"],
-                legacy[:6] + [DEFAULT_COLUMN_WIDTHS["local"][6]] + legacy[6:8],
+                legacy[:6] + [DEFAULT_COLUMN_WIDTHS["local"][6]] + legacy[6:8]
+                + [DEFAULT_COLUMN_WIDTHS["local"][9]],
             )
         finally:
             window.close()
@@ -406,7 +418,19 @@ class MainWindowTests(unittest.TestCase):
         window = MainWindow(settings=settings)
         try:
             self.assertEqual(header_widths(window)["local"],
-                             [301, 121, 281, 101, 102, 271, 133, 71, 291])
+                             [301, 121, 281, 101, 102, 271, 133, 71, 291, 70])
+        finally:
+            window.close()
+            window.deleteLater()
+
+    def test_nine_current_widths_survive_new_order_column(self):
+        settings = _MemorySettings()
+        legacy = [301, 121, 281, 101, 102, 271, 133, 71, 291]
+        settings.setValue(f"{COLUMN_WIDTHS_GROUP}/local", legacy)
+        settings.setValue(LOCAL_LAYOUT_KEY, 2)
+        window = MainWindow(settings=settings)
+        try:
+            self.assertEqual(header_widths(window)["local"], legacy + [70])
         finally:
             window.close()
             window.deleteLater()
@@ -416,7 +440,7 @@ class MainWindowTests(unittest.TestCase):
         # anterior: no se recorta ni se mezcla con los anchos de fábrica.
         settings = _MemorySettings()
         settings.setValue(f"{COLUMN_WIDTHS_GROUP}/local",
-                          [111, 112, 113, 114, 115, 116, 117, 118, 119, 120])
+                          [111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121])
         window = MainWindow(settings=settings)
         try:
             self.assertEqual(header_widths(window)["local"],
@@ -496,7 +520,7 @@ class MainWindowTests(unittest.TestCase):
                 [directory.path for directory in window._app_config.directories],
                 list(DEFAULT_PATHS),
             )
-            self.assertEqual(window.local_table.columnCount(), 9)
+            self.assertEqual(window.local_table.columnCount(), 10)
             self.assertEqual(window.local_table.rowCount(), 0)
             self.assertEqual(window.torrents_table.rowCount(), 0)
         finally:
@@ -2399,7 +2423,7 @@ class MainWindowTests(unittest.TestCase):
                     # La tabla válida se restaura aunque las otras estén corruptas.
                     # Sus anchos venían del orden anterior (Estado al final) y se
                     # reubican al orden nuevo.
-                    self.assertEqual(widths["local"], [301, 121, 281, 101, 102, 241, 133, 72, 221])
+                    self.assertEqual(widths["local"], [301, 121, 281, 101, 102, 241, 133, 72, 221, 70])
                     self.assertEqual(
                         widths["torrents"], list(DEFAULT_COLUMN_WIDTHS["torrents"])
                     )

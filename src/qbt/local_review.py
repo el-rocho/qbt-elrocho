@@ -202,6 +202,31 @@ class IncludeSortItem(QTableWidgetItem):
         return super().__lt__(other)
 
 
+_ORDER_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class OrderSortItem(QTableWidgetItem):
+    """Número de incorporación que ordena como entero, no como texto.
+
+    Con el texto por defecto, «10» quedaría antes que «9». El valor numérico
+    vive en un rol propio y la identidad del registro sigue en ``UserRole``,
+    que ``_render`` asigna a todas las columnas de la fila.
+    """
+
+    def __init__(self, order: int) -> None:
+        super().__init__(str(order))
+        self.setData(_ORDER_ROLE, order)
+        self.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                              | Qt.AlignmentFlag.AlignVCenter)
+
+    def __lt__(self, other) -> bool:
+        if isinstance(other, QTableWidgetItem):
+            left = self.data(_ORDER_ROLE)
+            right = other.data(_ORDER_ROLE)
+            if isinstance(left, int) and isinstance(right, int):
+                return left < right
+        return super().__lt__(other)
+
 
 def _parse_sent_at(value: str) -> datetime | None:
     """Instante UTC del historial; ``None`` si no se puede interpretar."""
@@ -469,11 +494,20 @@ class LocalReviewPanel(QGroupBox):
         info_row.addWidget(self.count_label)
         info_row.addWidget(self.status_label, 1)
         layout.addLayout(info_row)
-        self.table = QTableWidget(0, 9)
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
             ["Archivo", "Tipo", "Título", "Temporada", "Confianza", "Destino",
-             "Estado", "Incluir", "Avisos"]
+             "Estado", "Incluir", "Avisos", "Orden"]
         )
+        # «Orden» es numérico y solo de vista: permite recuperar el orden de
+        # incorporación después de ordenar por otra columna. El número no se
+        # guarda en el registro ni se deduce del texto de la celda.
+        self.table.setColumnWidth(9, 70)
+        order_header = self.table.horizontalHeaderItem(9)
+        if order_header is not None:
+            order_header.setToolTip(
+                "Orden de incorporación en el catálogo: 1 = primero añadido."
+            )
         # La casilla de «Incluir» se dibuja centrada sin sustituir el item: el
         # estado sigue viajando con el registro al ordenar la tabla.
         self.table.setItemDelegateForColumn(7, CenteredCheckDelegate(self.table))
@@ -1394,6 +1428,11 @@ class LocalReviewPanel(QGroupBox):
                 "del servidor activo."
             )
             self.table.setRowCount(len(records))
+            # El número identifica la incorporación en el catálogo del servidor
+            # activo, antes de aplicar los filtros de vista: ocultar filas no
+            # renumera las visibles ni cambia su orden de alta.
+            orders = {record.source: position
+                      for position, record in enumerate(all_records, 1)}
             for row, record in enumerate(records):
                 edit_locked = self._edit_locked(record)
                 send_locked = self._send_locked(record)
@@ -1401,14 +1440,17 @@ class LocalReviewPanel(QGroupBox):
                 values = [Path(record.source).name, record.kind, record.title,
                           f"{record.season:02d}" if record.season is not None else "—",
                           record.confidence, record.destination, status, "",
-                          self._warnings(record)]
+                          self._warnings(record), orders[record.source]]
                 for column, value in enumerate(values):
                     # Las celdas con desplegable (1 y 5) no duplican el texto en
                     # el item: lo dibuja el propio desplegable. Evita el texto
                     # fantasma por superposición.
-                    item = (IncludeSortItem("")
-                            if column == 7 else
-                            QTableWidgetItem("" if column in (1, 5) else value))
+                    if column == 7:
+                        item = IncludeSortItem("")
+                    elif column == 9:
+                        item = OrderSortItem(value)
+                    else:
+                        item = QTableWidgetItem("" if column in (1, 5) else value)
                     item.setData(Qt.ItemDataRole.UserRole, record.source)
                     if column not in (2, 3) or edit_locked:
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
@@ -1421,7 +1463,13 @@ class LocalReviewPanel(QGroupBox):
                             item.setCheckState(Qt.Unchecked)
                         else:
                             item.setCheckState(Qt.Checked if record.included else Qt.Unchecked)
-                    item.setToolTip(value if column else record.source)
+                    item.setToolTip(
+                        record.source if column == 0 else str(value)
+                    )
+                    if column == 9:
+                        item.setToolTip(
+                            f"Orden de incorporación: {value} (1 = primero)"
+                        )
                     self.table.setItem(row, column, item)
                 kind = QComboBox()
                 kind.addItems(KINDS)

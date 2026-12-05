@@ -75,12 +75,12 @@ APPLICATION = "qbt-elrocho"
 COLUMN_WIDTHS_GROUP = "column_widths"
 # Versión del orden de columnas de la revisión local. Los anchos guardados por
 # versiones anteriores a la 2 seguían el orden antiguo (Estado al final).
-LOCAL_LAYOUT_VERSION = 2
+LOCAL_LAYOUT_VERSION = 3
 LOCAL_LAYOUT_KEY = f"{COLUMN_WIDTHS_GROUP}/local_layout"
 DEFAULT_COLUMN_WIDTHS = {
     # Orden de columnas: Archivo, Tipo, Título, Temporada, Confianza, Destino,
-    # Estado, Incluir, Avisos.
-    "local": (300, 110, 260, 90, 100, 280, 150, 70, 300),
+    # Estado, Incluir, Avisos, Orden.
+    "local": (300, 110, 260, 90, 100, 280, 150, 70, 300, 70),
     "torrents": (360, 180, 100, 300),
     "directory": (540, 120, 140),
 }
@@ -642,9 +642,9 @@ class MainWindow(QMainWindow):
         self.local_table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         for column, width in enumerate(DEFAULT_COLUMN_WIDTHS["local"]):
             self.local_table.setColumnWidth(column, width)
-        root.addWidget(local_group)
+        root.addWidget(local_group, 1)
 
-        remote_group = QGroupBox("Archivos qBittorrent")
+        remote_group = QGroupBox("Servidor qBitTorrent")
         self.remote_group = remote_group
         remote_layout = QVBoxLayout(remote_group)
 
@@ -832,10 +832,10 @@ class MainWindow(QMainWindow):
         if len(raw) == 5:
             # 5 columnas: Archivo…Confianza; el resto son columnas nuevas.
             return list(raw) + list(defaults[5:])
-        if len(raw) == len(defaults) - 1:
-            # 8 columnas: Archivo…Avisos; falta Estado, que va antes de Incluir.
-            return list(raw[:6]) + [defaults[6]] + list(raw[6:])
-        if len(raw) == len(defaults):
+        if len(raw) == 8:
+            # Falta Estado y la nueva columna Orden.
+            return list(raw[:6]) + [defaults[6]] + list(raw[6:]) + [defaults[9]]
+        if len(raw) == 9:
             version_value = self._settings.value(LOCAL_LAYOUT_KEY, 1)
             if isinstance(version_value, str):
                 try:
@@ -846,10 +846,11 @@ class MainWindow(QMainWindow):
                 version = version_value
             else:
                 version = 1
-            if version < LOCAL_LAYOUT_VERSION:
+            if version < 2:
                 # Orden antiguo: … Destino, Incluir, Avisos, Estado.
                 return [raw[0], raw[1], raw[2], raw[3], raw[4], raw[5],
-                        raw[8], raw[6], raw[7]]
+                        raw[8], raw[6], raw[7], defaults[9]]
+            return list(raw) + [defaults[9]]
         return raw
 
     def _save_column_widths(self) -> bool:
