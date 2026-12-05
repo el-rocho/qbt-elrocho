@@ -1439,7 +1439,7 @@ class LocalReviewTests(unittest.TestCase):
 
     def test_catalog_title_does_not_hide_an_ambiguous_destination_confidence(self):
         first = self.root / "Mi.Serie.S01E01.torrent"
-        second = self.root / "MI.SERIE.S01E01.torrent"
+        second = self.root / "MI_SERIE_S01E01.torrent"
         make_torrent(first)
         make_torrent(second, byte=b"b")
         window = self.window()

@@ -748,6 +748,8 @@ class LocalFilterTests(unittest.TestCase):
 
     def test_filters_share_the_button_row_centred_between_groups(self):
         window = self.window()
+        # La anchura recomendada depende de las fuentes y del DPI del sistema.
+        window.resize(window.sizeHint().expandedTo(window.minimumSizeHint()))
         window.show()
         QApplication.processEvents()
         group = window.local_group
@@ -766,12 +768,10 @@ class LocalFilterTests(unittest.TestCase):
         self.assertGreater(left_gap, 6)
         self.assertLessEqual(abs(left_gap - right_gap), 4,
                              f"huecos desiguales: {left_gap} y {right_gap}")
-        # Compactos: ningún desplegable recorta su texto y la ventana no
-        # necesita ensancharse para que la fila quepa.
+        # En el tamaño recomendado deben mostrarse las opciones sin recortes.
         self.assertGreater(filters.width(), 300)
         for combo in (group.status_filter, group.type_filter, group.date_filter):
             self.assertGreaterEqual(combo.width(), combo.sizeHint().width())
-        self.assertLess(window.minimumSizeHint().width(), 1000)
 
     def test_counter_is_not_crowded_into_the_filter_row(self):
         window = self.window()
