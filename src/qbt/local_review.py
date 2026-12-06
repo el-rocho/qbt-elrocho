@@ -462,7 +462,7 @@ class LocalReviewPanel(QGroupBox):
         self._unrecorded_sends: list[tuple[str, str | None, str | None]] = []
         self._catalog = None
         layout = QVBoxLayout(self)
-        self.add_button = QPushButton("Añadir archivos .torrent…")
+        self.add_button = QPushButton("Añadir archivos .torrent")
         self.add_button.clicked.connect(self.choose_files)
         self.remove_button = QPushButton("Quitar selección")
         self.remove_button.clicked.connect(self.remove_selected)

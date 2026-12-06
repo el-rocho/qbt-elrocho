@@ -68,6 +68,36 @@ def _load_app_icon() -> QIcon:
         return QIcon(str(APP_ICON_PATH))
     return QIcon()
 
+def _hide_windows_caption_icon(window: QWidget) -> None:
+    """Oculta solo el icono del marco nativo, conservando controles e icono Qt."""
+    if sys.platform != "win32" or QApplication.platformName() != "windows":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = ctypes.c_long
+    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    user32.SetWindowLongW.restype = ctypes.c_long
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    handle = int(window.winId())
+    g_wl_exstyle, ws_ex_dlgmodalframe = -20, 0x00000001
+    ctypes.set_last_error(0)
+    style = user32.GetWindowLongW(handle, g_wl_exstyle)
+    if style == 0 and ctypes.get_last_error():
+        raise ctypes.WinError(ctypes.get_last_error())
+    ctypes.set_last_error(0)
+    previous = user32.SetWindowLongW(handle, g_wl_exstyle, style | ws_ex_dlgmodalframe)
+    if previous == 0 and ctypes.get_last_error():
+        raise ctypes.WinError(ctypes.get_last_error())
+    # SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    if not user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 QUERY_TIMEOUT = 6.0  # inactividad por operación de socket, no plazo total
 # Persistencia de anchos de columna: solo geometría de la interfaz local.
 ORGANIZATION = "el-rocho"
@@ -585,7 +615,7 @@ class MainWindow(QMainWindow):
             except ValueError as exc:
                 self._config_load_error = str(exc)
                 self._app_config = AppConfig()
-        self.setWindowTitle(f"Gestor archivos qBittorrent -- v{__version__}")
+        self.setWindowTitle("")
         self.setWindowIcon(_load_app_icon())
         self.resize(1000, 780)
         self.busy = False
@@ -633,7 +663,7 @@ class MainWindow(QMainWindow):
         self.header_logo.setPixmap(_load_app_icon().pixmap(40, 40))
         self.header_logo.setAccessibleName("Logo de la aplicación")
         header.addWidget(self.header_logo)
-        self.header_title = QLabel(f"Gestor archivos qBittorrent -- v{__version__}")
+        self.header_title = QLabel(f"Gestor archivos qBitTorrent — v{__version__}")
         header_font = self.header_title.font()
         header_font.setPointSizeF(header_font.pointSizeF() + 2)
         header_font.setBold(True)
@@ -811,6 +841,7 @@ class MainWindow(QMainWindow):
         self.table = self.local_table  # compatibilidad con la etapa anterior
         self._restore_column_widths()
         self._set_busy(False)
+        _hide_windows_caption_icon(self)
 
     # --- anchos de columna persistidos ----------------------------------
 

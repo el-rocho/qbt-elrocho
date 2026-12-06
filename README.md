@@ -7,7 +7,7 @@ Aplicación de escritorio para Windows y Linux que organiza los archivos
 qBittorrent, con revisión y aprobación previas.
 
 **Alcance de la gestión local:** la aplicación solo gestiona los `.torrent`
-que se incorporan expresamente con «Añadir archivos .torrent…». No enumera,
+que se incorporan expresamente con «Añadir archivos .torrent». No enumera,
 vigila ni importa automáticamente todos los `.torrent` de una carpeta local,
 aunque sea la carpeta de descargas del equipo; tampoco los mueve,
 renombra ni borra. Un archivo presente en el disco pero no incorporado no
@@ -15,7 +15,7 @@ forma parte del catálogo: no aparece, no se clasifica, no se envía y no
 interviene en el estado, los filtros ni las acciones. Consultar qBittorrent o
 las carpetas del servidor tampoco incorpora torrents a la lista local.
 
-**Versión 0.2.0.** La interfaz mantiene la revisión local de
+**Versión 0.2.1.** La interfaz mantiene la revisión local de
 `.torrent`, las consultas de solo lectura a la Web API (versión, lista de
 torrents, contenido del nivel inmediato de los directorios configurados y un
 índice recursivo temporal de hasta tres niveles) y el envío de torrents
@@ -481,7 +481,7 @@ su propio espacio y no se superpone a esos mensajes.
   catálogo, y no lanza consultas al servidor. «Mostrando N de M» se refiere a
   las revisiones del servidor activo.
 - **Alcance de las acciones con filtros activos.**
-  - **Añadir archivos .torrent…** incorpora solo los archivos elegidos en el
+  - **Añadir archivos .torrent** incorpora solo los archivos elegidos en el
     diálogo. Si alguno no cumple los filtros activos, el panel avisa de cuántos
     quedaron ocultos y pide quitar los filtros para verlos; no parece que no se
     hayan añadido.

@@ -462,7 +462,7 @@ guarda en SQLite: quitar una fila o volver a añadir el mismo `.torrent` no
 reinicia el estado ni borra el historial. Consultar qBittorrent no incorpora sus
 torrents a la lista local; solo aparecen los archivos añadidos manualmente. La
 aplicación tampoco vigila ni importa automáticamente carpetas locales de
-`.torrent`: un archivo que no se haya elegido con **Añadir archivos .torrent…**
+`.torrent`: un archivo que no se haya elegido con **Añadir archivos .torrent**
 no forma parte del catálogo, no se clasifica, no se envía y no cuenta para el
 estado ni los filtros. La consulta remota se descarta al cambiar de servidor o
 cerrar; al reabrir, una fila enviada vuelve a «Sin comprobar» hasta que se

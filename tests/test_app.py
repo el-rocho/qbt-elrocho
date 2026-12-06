@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QHeaderView, QMessageBox,
 )
 
+from qbt import __version__
 from qbt.app import (
     APPLICATION,
     APP_ICON_PATH,
@@ -587,10 +588,42 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(self.window.directory_tabs.tabBar().isMovable())
         self.assertGreaterEqual(self.window.directory_tabs.count(), 1)
 
+    def test_add_button_label_has_no_ellipsis(self):
+        self.assertEqual(self.window.local_group.add_button.text(), "Añadir archivos .torrent")
+
     def test_app_icon_is_packaged_and_loads(self):
         self.assertTrue(APP_ICON_PATH.is_file())
         self.assertFalse(_load_app_icon().isNull())
         self.assertFalse(self.window.windowIcon().isNull())
+
+    def test_native_title_bar_does_not_repeat_the_header(self):
+        self.assertEqual(self.window.windowTitle(), "")
+        self.assertFalse(self.window.windowIcon().isNull())
+        for hint in (Qt.WindowType.WindowMinimizeButtonHint,
+                     Qt.WindowType.WindowMaximizeButtonHint,
+                     Qt.WindowType.WindowCloseButtonHint):
+            self.assertTrue(self.window.windowFlags() & hint)
+
+    @unittest.skipUnless(sys.platform == "win32", "Requiere Win32")
+    def test_native_title_bar_windows_keeps_controls_without_icon(self):
+        if QApplication.platformName() != "windows":
+            self.skipTest("Requiere el backend gráfico Windows de Qt")
+        import ctypes
+        from ctypes import wintypes
+
+        self.window.show()
+        QApplication.processEvents()
+        user32 = ctypes.windll.user32
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        handle = int(self.window.winId())
+        exstyle = user32.GetWindowLongW(handle, -20)
+        style = user32.GetWindowLongW(handle, -16)
+        self.assertTrue(exstyle & 0x00000001)  # WS_EX_DLGMODALFRAME
+        self.assertEqual(style & 0x000B0000, 0x000B0000)  # menú, minimizar, maximizar
+        self.assertEqual(user32.GetWindowTextLengthW(handle), 0)
 
     def test_header_shows_packaged_logo_and_enlarged_title(self):
         self.window.show()
@@ -600,8 +633,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertIsNotNone(logo.pixmap())
         self.assertFalse(logo.pixmap().isNull())
         self.assertGreaterEqual(logo.pixmap().width(), 36)
-        self.assertIn("Gestor archivos qBittorrent", title.text())
-        self.assertIn(self.window.windowTitle(), title.text())
+        self.assertEqual(title.text(), f"Gestor archivos qBitTorrent — v{__version__}")
         self.assertGreater(title.font().pointSizeF(), self.window.font().pointSizeF())
         self.assertTrue(logo.isVisible())
         self.assertTrue(title.isVisible())
