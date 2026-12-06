@@ -15,7 +15,7 @@ forma parte del catálogo: no aparece, no se clasifica, no se envía y no
 interviene en el estado, los filtros ni las acciones. Consultar qBittorrent o
 las carpetas del servidor tampoco incorpora torrents a la lista local.
 
-**Versión 0.2.1.** La interfaz mantiene la revisión local de
+**Versión 0.2.2.** La interfaz mantiene la revisión local de
 `.torrent`, las consultas de solo lectura a la Web API (versión, lista de
 torrents, contenido del nivel inmediato de los directorios configurados y un
 índice recursivo temporal de hasta tres niveles) y el envío de torrents
@@ -100,11 +100,16 @@ títulos de pestaña ampliados y mayor separación respecto a la cabecera de con
   heurística y catálogo SQLite. Permite corregir tipo, título y temporada,
   elegir un destino y marcar Incluir. La lista contiene solo las incorporaciones
   manuales, no un inventario de carpetas: un `.torrent` no añadido no aparece
-  aunque esté en el disco. Muestra solo las revisiones
-  asociadas al servidor conectado; al cambiar de URL se ocultan las de otros
-  servidores (que se conservan). Botones «Quitar selección» y «Limpiar
-  todo» eliminan revisiones del servidor activo del catálogo local **sin borrar
-  los archivos .torrent del disco**; «Limpiar todo» pide confirmación. Los archivos
+  aunque esté en el disco. Muestra solo las revisiones asociadas al servidor
+  conectado; al cambiar de URL se ocultan las de otros
+  servidores (que se conservan) y el contador indica cuántas quedan fuera de la
+  vista. Volver a añadir un archivo que ya está en el catálogo con otro servidor
+  no lo mueve ni modifica esa revisión: el mensaje de estado dice en qué
+  servidor está. Añadir un archivo que los filtros activos ocultan también se
+  avisa. El botón «Diagnóstico» abre el registro de importaciones. Botones
+  «Quitar selección» y «Limpiar todo» eliminan revisiones del servidor activo
+  del catálogo local **sin borrar los archivos .torrent del disco**; «Limpiar
+  todo» pide confirmación. Los archivos
   originales no se modifican y marcar una fila **no envía ni aprueba un lote**.
   Las tablas remotas continúan sin permitir edición. La columna **Nº** permite
   ordenar por incorporación, de más antiguos a más recientes o al contrario;
@@ -252,6 +257,15 @@ los destinos de las filas revisadas.
   `qbt-elrocho.sqlite3` está junto al INI; su ruta aparece en la ayuda emergente
   del mensaje del panel local. No contiene el archivo torrent ni sus trackers,
   claves o credenciales; sí rutas de origen, identidades y metadatos revisados.
+- **Registro de importaciones:** junto al catálogo se anexa
+  `qbt-elrocho.importaciones.log`, una línea por archivo pedido con la fecha, el
+  nombre del archivo (sin su carpeta), una huella corta de la ruta, el resultado
+  y el motivo. Distingue incorporado, ya estaba, oculto por los filtros,
+  asociado a otro servidor, error de lectura y error de guardado. No contiene
+  URL, credenciales, contenido del torrent, destino ni rutas completas; se crea
+  con permisos del usuario y se anexa con bloqueo entre ventanas. El botón
+  «Diagnóstico» lo muestra y el tooltip del mensaje local indica su ruta
+  efectiva. Esta versión no lo rota ni lo borra automáticamente.
 - **Correcciones:** Tipo es un selector; Título y Temporada se editan con doble
   clic o F2. La clasificación parte del nombre del archivo y es conservadora:
   no decide que un nombre desconocido sea una película. Reconoce una serie por
@@ -433,7 +447,10 @@ que limitan la vista por **Estado**, **Tipo** y **fecha del último envío
 correcto**. La tabla se actualiza al elegir una opción; no hay botón «Aplicar».
 A la izquierda de los mensajes de estado y sobre la tabla, «Mostrando N de M»
 indica cuántas revisiones se ven de las del servidor activo; el contador ocupa
-su propio espacio y no se superpone a esos mensajes.
+su propio espacio y no se superpone a esos mensajes. Si el catálogo guarda
+revisiones de otros servidores —o de antes de configurar la URL—, el contador
+añade «· K de otro servidor» y su tooltip detalla a qué servidor pertenecen:
+no se han perdido, solo no se listan aquí.
 
 - **Solo la lista local.** Los filtros actúan sobre las revisiones
   incorporadas manualmente del servidor activo. No filtran la tabla de

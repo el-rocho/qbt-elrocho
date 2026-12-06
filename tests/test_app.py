@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import subprocess
@@ -18,10 +19,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QHeaderView, QMessageBox,
+    QAbstractItemView, QApplication, QComboBox, QHeaderView, QMessageBox, QWidget,
 )
 
 from qbt import __version__
+from qbt import app as app_module
 from qbt.app import (
     APPLICATION,
     APP_ICON_PATH,
@@ -268,6 +270,139 @@ _READ_WIDTHS_SCRIPT = textwrap.dedent(
     window.close()
     """
 )
+
+
+class _FakeNativeFunction:
+    """Sustituto de una función de DLL: registra la llamada y devuelve resultado."""
+
+    def __init__(self, name, result, calls):
+        self.name = name
+        self.result = result
+        self.calls = calls
+        self.argtypes = None
+        self.restype = None
+
+    def __call__(self, *args):
+        self.calls.append((self.name, args))
+        return self.result
+
+
+class _FakeWindowsDll:
+    """DLL falsa; cualquier función no declarada se considera un fallo."""
+
+    def __init__(self, **results):
+        self.calls = []
+        for name, result in results.items():
+            object.__setattr__(self, name, _FakeNativeFunction(name, result, self.calls))
+
+    def called(self, name):
+        return [args for called, args in self.calls if called == name]
+
+    def names(self):
+        return [name for name, _ in self.calls]
+
+    def __getattr__(self, name):
+        raise AssertionError(f"llamada nativa inesperada: {name}")
+
+
+class WindowsCaptionTests(unittest.TestCase):
+    """Contrato Win32 para ocultar el icono del marco sin perder el de la tarea."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.window = QWidget()
+        self.window.setWindowIcon(_load_app_icon())
+        self.addCleanup(self.window.deleteLater)
+        self.handle = int(self.window.winId())
+        self.icon_key = self.window.windowIcon().cacheKey()
+
+    def _run(self, uxtheme, user32):
+        def fake_win_dll(name, use_last_error=False):
+            return {"uxtheme": uxtheme, "user32": user32}[name]
+
+        with mock.patch.object(app_module, "_windows_caption_supported",
+                               return_value=True), \
+                mock.patch.object(ctypes, "WinDLL", fake_win_dll, create=True):
+            return app_module._hide_windows_caption_icon(self.window)
+
+    def test_wta_options_is_two_dwords(self):
+        self.assertEqual(ctypes.sizeof(app_module._WtaOptions), 8)
+
+    def test_theme_attribute_removes_only_the_caption_icon(self):
+        options_size = ctypes.sizeof(app_module._WtaOptions)
+        uxtheme = _FakeWindowsDll(SetWindowThemeAttribute=0)
+        user32 = _FakeWindowsDll(SetWindowTextW=1)
+
+        self.assertTrue(self._run(uxtheme, user32))
+
+        calls = uxtheme.called("SetWindowThemeAttribute")
+        self.assertEqual(len(calls), 1)
+        handle, attribute, pointer, size = calls[0]
+        self.assertEqual(handle, self.handle)
+        self.assertEqual(attribute, app_module.WTA_NONCLIENT)
+        self.assertEqual(size, options_size)
+        options = ctypes.cast(pointer,
+                              ctypes.POINTER(app_module._WtaOptions)).contents
+        self.assertEqual(options.dwFlags, app_module.WTNCA_NODRAWICON)
+        self.assertEqual(options.dwMask, app_module.WTNCA_NODRAWICON)
+        # No hay que tocar el marco ni los iconos: WTNCA_NODRAWICON basta.
+        self.assertEqual(user32.names(), ["SetWindowTextW"])
+        self.assertEqual(user32.called("SetWindowTextW"), [(self.handle, "")])
+        self.assertFalse(self.window.windowIcon().isNull())
+        self.assertEqual(self.window.windowIcon().cacheKey(), self.icon_key)
+
+    def test_fallback_uses_modal_frame_without_touching_window_icons(self):
+        uxtheme = _FakeWindowsDll(SetWindowThemeAttribute=-2147024809)
+        user32 = _FakeWindowsDll(GetWindowLongW=0x00000100,
+                                 SetWindowLongW=0x00000100,
+                                 SetWindowPos=1,
+                                 SetWindowTextW=1)
+
+        self.assertTrue(self._run(uxtheme, user32))
+
+        self.assertEqual(user32.called("SetWindowLongW"),
+                         [(self.handle, app_module.GWL_EXSTYLE,
+                           0x00000100 | app_module.WS_EX_DLGMODALFRAME)])
+        self.assertEqual(user32.called("SetWindowPos"),
+                         [(self.handle, None, 0, 0, 0, 0,
+                           app_module.CAPTION_FRAME_FLAGS)])
+        self.assertEqual(user32.called("SetWindowTextW"), [(self.handle, "")])
+        self.assertEqual(self.window.windowIcon().cacheKey(), self.icon_key)
+
+    def test_never_sends_wm_seticon(self):
+        # WM_SETICON alteraría ICON_BIG, que alimenta la barra de tareas y
+        # Alt+Tab. La implementación no debe usar SendMessage ni SetClassLong.
+        for results in (0, -2147024809):
+            uxtheme = _FakeWindowsDll(SetWindowThemeAttribute=results)
+            user32 = _FakeWindowsDll(GetWindowLongW=0, SetWindowLongW=0,
+                                     SetWindowPos=1, SetWindowTextW=1)
+            with self.subTest(result=results):
+                self._run(uxtheme, user32)
+                used = set(uxtheme.names()) | set(user32.names())
+                self.assertFalse(
+                    used & {"SendMessageW", "SendMessageA",
+                            "SetClassLongW", "SetClassLongPtrW"},
+                    f"toca los iconos de la ventana: {used}")
+
+    def test_missing_windows_libraries_is_not_fatal(self):
+        with mock.patch.object(app_module, "_windows_caption_supported",
+                               return_value=True), \
+                mock.patch.object(ctypes, "WinDLL", side_effect=OSError,
+                                  create=True):
+            self.assertFalse(app_module._hide_windows_caption_icon(self.window))
+        self.assertEqual(self.window.windowIcon().cacheKey(), self.icon_key)
+
+    def test_cleanup_is_skipped_without_the_windows_backend(self):
+        def unexpected(name, use_last_error=False):
+            raise AssertionError(f"no debe cargar {name}")
+
+        with mock.patch.object(app_module, "_windows_caption_supported",
+                               return_value=False), \
+                mock.patch.object(ctypes, "WinDLL", unexpected, create=True):
+            self.assertFalse(app_module._hide_windows_caption_icon(self.window))
 
 
 class MainWindowTests(unittest.TestCase):
@@ -618,12 +753,16 @@ class MainWindowTests(unittest.TestCase):
         user32.GetWindowLongW.restype = ctypes.c_long
         user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
         user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                        wintypes.WPARAM, wintypes.LPARAM]
+        user32.SendMessageW.restype = wintypes.LPARAM
         handle = int(self.window.winId())
-        exstyle = user32.GetWindowLongW(handle, -20)
         style = user32.GetWindowLongW(handle, -16)
-        self.assertTrue(exstyle & 0x00000001)  # WS_EX_DLGMODALFRAME
         self.assertEqual(style & 0x000B0000, 0x000B0000)  # menú, minimizar, maximizar
         self.assertEqual(user32.GetWindowTextLengthW(handle), 0)
+        # WM_GETICON(ICON_BIG): el icono grande sigue asociado a la ventana, así
+        # que la barra de tareas y Alt+Tab no lo pierden.
+        self.assertTrue(user32.SendMessageW(handle, 0x007F, 1, 0))
 
     def test_header_shows_packaged_logo_and_enlarged_title(self):
         self.window.show()

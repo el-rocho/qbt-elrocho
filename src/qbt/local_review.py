@@ -9,9 +9,10 @@ import unicodedata
 
 from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
-    QLabel, QMessageBox, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate,
-    QStyleOptionViewItem, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QGroupBox,
+    QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .catalog import Catalog, CatalogError, LocalRecord, SendRecord
@@ -26,6 +27,16 @@ from .destinations import (
     candidate_destinations,
     propose_destination,
     propose_destination_with_confidence,
+)
+from .import_diagnostics import (
+    EVENT_ERROR,
+    EVENT_HIDDEN_FILTERS,
+    EVENT_HIDDEN_SERVER,
+    EVENT_IMPORTED,
+    EVENT_SKIPPED,
+    EVENT_UNCHANGED,
+    ImportLog,
+    log_path_for_catalog,
 )
 from .torrent import TorrentError, read_torrent
 from .review import find_matches
@@ -85,6 +96,75 @@ _TYPE_FILTER_KINDS = {
     # las revisiones que siguen «Sin determinar».
     TYPE_FILTER_OTHER: {"Otros", "Sin determinar"},
 }
+
+
+# Etiquetas del registro diagnóstico. Solo presentación: los códigos guardados
+# son cerrados y no incluyen texto libre.
+_LOG_EVENT_LABELS = {
+    "imported": "incorporado",
+    "unchanged": "ya estaba",
+    "hidden_filters": "oculto por filtros",
+    "hidden_server": "oculto por otro servidor",
+    "error": "error",
+    "skipped": "omitido",
+    "other": "otro",
+}
+_LOG_REASON_LABELS = {
+    "active_filters": "los filtros de la vista no lo muestran",
+    "other_server": "pertenece a otro servidor",
+    "torrent_unreadable": "no se pudo leer el torrent",
+    "catalog_write_failed": "no se pudo guardar en el catálogo",
+    "catalog_unavailable": "el catálogo local no está disponible",
+    "catalog_read_failed": "no se pudo leer el catálogo",
+    "history_read_failed": "no se pudo leer el historial de envíos",
+    "aborted": "se detuvo la importación anterior",
+    "other": "sin detalle",
+}
+
+
+class ImportLogDialog(QDialog):
+    """Vista de solo lectura del registro diagnóstico de importaciones."""
+
+    def __init__(self, path, entries: list[dict[str, str]], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Registro de importaciones")
+        self.resize(720, 420)
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Últimas importaciones locales. No contiene credenciales, URL ni el "
+            "contenido de los torrents."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.path_label = QLabel(str(path) if path is not None else "")
+        self.path_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.path_label.setWordWrap(True)
+        layout.addWidget(self.path_label)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.text.setPlainText(
+            "\n".join(self._format(entry) for entry in entries)
+            if entries else "Todavía no hay importaciones registradas."
+        )
+        layout.addWidget(self.text, 1)
+        close_button = QPushButton("Cerrar")
+        close_button.clicked.connect(self.accept)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(close_button)
+        layout.addLayout(row)
+
+    @staticmethod
+    def _format(entry: dict[str, str]) -> str:
+        event = _LOG_EVENT_LABELS.get(entry.get("event", ""), entry.get("event", ""))
+        reason = _LOG_REASON_LABELS.get(entry.get("reason", ""), "")
+        parts = [entry.get("ts", ""), event, f"«{entry.get('file', '?')}»"]
+        if reason:
+            parts.append(reason)
+        return " · ".join(part for part in parts if part)
 
 
 class CenteredCheckDelegate(QStyledItemDelegate):
@@ -314,6 +394,27 @@ def _valid_destination(value: str) -> bool:
     ))
 
 
+def _server_label(server: str) -> str:
+    """Nombre legible del servidor; la cadena vacía es «sin servidor»."""
+    return f"«{server}»" if server else "sin servidor"
+
+
+def _server_counts(records: list[LocalRecord]) -> list[tuple[str, int]]:
+    """Cuenta revisiones por servidor conservando el orden de aparición."""
+    counts: dict[str, int] = {}
+    for record in records:
+        counts[record.server] = counts.get(record.server, 0) + 1
+    return list(counts.items())
+
+
+def _quoted_names(records: list[LocalRecord], limit: int = 3) -> str:
+    """Nombres de archivo entre comillas; resume una lista larga sin rutas."""
+    names = [f"«{Path(record.source).name}»" for record in records]
+    if len(names) > limit:
+        return f"{', '.join(names[:limit])} y {len(names) - limit} más"
+    return ", ".join(names)
+
+
 # Extensiones habituales de un torrent de un solo archivo. qBittorrent da el
 # nombre del torrent, no una ruta; la extensión no forma parte del título.
 _MEDIA_SUFFIXES = frozenset(
@@ -493,6 +594,12 @@ class LocalReviewPanel(QGroupBox):
         info_row = QHBoxLayout()
         info_row.addWidget(self.count_label)
         info_row.addWidget(self.status_label, 1)
+        # El registro explica por qué un archivo pedido no aparece en la tabla.
+        # Es de solo lectura y no contiene credenciales ni contenido.
+        self.log_button = QPushButton("Diagnóstico")
+        self.log_button.setAccessibleName("Ver registro de importaciones")
+        self.log_button.clicked.connect(self._show_import_log)
+        info_row.addWidget(self.log_button)
         layout.addLayout(info_row)
         self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
@@ -532,6 +639,14 @@ class LocalReviewPanel(QGroupBox):
         if catalog_path is None:
             catalog_path = (Path(settings.fileName()).with_suffix(".sqlite3")
                             if hasattr(settings, "fileName") else ":memory:")
+        # El registro vive junto al catálogo. Si el catálogo es en memoria no
+        # hay archivo que consultar y el botón lo explica.
+        self.import_log_path = log_path_for_catalog(catalog_path)
+        self._import_log = ImportLog(self.import_log_path)
+        self.log_button.setToolTip(
+            f"Ver el registro de importaciones: "
+            f"{self.import_log_path or 'no disponible sin catálogo en disco'}"
+        )
         try:
             self._catalog = Catalog(catalog_path)
             self._records = self._catalog.list_records()
@@ -543,7 +658,9 @@ class LocalReviewPanel(QGroupBox):
             self.send_button.setEnabled(False)
             self._error(f"No se pudo abrir el catálogo. No se sobrescribe: {exc}")
         else:
-            self.status_label.setToolTip(str(catalog_path))
+            self.status_label.setToolTip(
+                f"Catálogo: {catalog_path}\nRegistro: {self.import_log_path or 'no disponible'}"
+            )
             self._reload_sends()
             self._summary()
             self._verify_sources()
@@ -1096,6 +1213,25 @@ class LocalReviewPanel(QGroupBox):
         )
         self.import_files(files)
 
+    def _show_import_log(self) -> None:
+        """Abre el registro diagnóstico; solo lectura y sin datos sensibles."""
+        if self.import_log_path is None:
+            self._error(
+                "No hay registro de importaciones: el catálogo no está en disco."
+            )
+            return
+        entries = self._import_log.entries(200)
+        ImportLogDialog(self.import_log_path, entries, self).exec()
+
+    def _log_import(self, source: str, event: str, reason: str = "") -> None:
+        """Anota un resultado; un fallo del registro no afecta a la importación."""
+        if self._import_log is not None:
+            self._import_log.record(event, source, reason)
+
+    def _log_imports(self, files: list[str], event: str, reason: str = "") -> None:
+        for filename in files:
+            self._log_import(str(Path(filename).expanduser().resolve()), event, reason)
+
     def _destination_options(self, kind: str) -> list[str]:
         options = candidate_destinations(kind, self._directories(), self._records, self._server())
         return [option for option in options if _valid_destination(option)]
@@ -1207,11 +1343,22 @@ class LocalReviewPanel(QGroupBox):
         # intervalo puede perderse. Las escrituras dirigidas de abajo reducen
         # el daño, pero no prometen atomicidad entre ventanas.
         if self._catalog is None:
+            self._log_imports(files, EVENT_SKIPPED, "catalog_unavailable")
             return
-        if not self._reload_records() or not self._reload_sends():
+        if not self._reload_records():
+            self._log_imports(files, EVENT_SKIPPED, "catalog_read_failed")
+            self._render()
+            return
+        if not self._reload_sends():
+            self._log_imports(files, EVENT_SKIPPED, "history_read_failed")
             self._render()
             return
         imported: list[str] = []
+        unchanged: list[str] = []
+        # Resultado por archivo pedido, para el mensaje y el registro. La
+        # ocultación real (filtros o servidor) se decide al final, sobre las
+        # filas ya guardadas; aquí solo consta el hecho de la importación.
+        outcomes: dict[str, tuple[str, str]] = {}
         for filename in files:
             source = str(Path(filename).expanduser().resolve())
             previous = next((r for r in self._records if r.source == source), None)
@@ -1224,7 +1371,10 @@ class LocalReviewPanel(QGroupBox):
                     # error y se excluye. No se recalcula la propuesta hasta
                     # volver a leer un torrent válido.
                     if not self._set_import_state(previous, str(exc)):
+                        outcomes[source] = (EVENT_ERROR, "catalog_write_failed")
                         break
+                    unchanged.append(source)
+                    outcomes[source] = (EVENT_ERROR, "torrent_unreadable")
                     continue
                 proposal = classify(source)
                 v1, v2, error = None, None, str(exc)
@@ -1232,9 +1382,20 @@ class LocalReviewPanel(QGroupBox):
                 if previous is not None and (identity.info_hash_v1, identity.info_hash_v2) == (
                     previous.info_hash_v1, previous.info_hash_v2
                 ):
+                    # Reimportar la misma identidad conserva las correcciones.
+                    if previous.server != self._server():
+                        # La fila pertenece a otro servidor y aquí no se lista.
+                        # No se traslada ni se reescribe: el mensaje final dirá
+                        # en cuál está.
+                        unchanged.append(source)
+                        outcomes[source] = (EVENT_UNCHANGED, "other_server")
+                        continue
                     if previous.error and not self._set_import_state(previous, ""):
+                        outcomes[source] = (EVENT_ERROR, "catalog_write_failed")
                         break
-                    continue  # Reimportar la misma identidad conserva las correcciones.
+                    unchanged.append(source)
+                    outcomes[source] = (EVENT_UNCHANGED, "")
+                    continue
                 proposal = classify(source)
                 v1, v2, error = identity.info_hash_v1, identity.info_hash_v2, ""
                 matches, _ = find_matches(v1, v2, proposal.title, [
@@ -1286,39 +1447,120 @@ class LocalReviewPanel(QGroupBox):
                                             + remote_candidates)
             if exact:
                 record = replace(record, included=False)
+            outcomes[source] = (
+                (EVENT_ERROR, "torrent_unreadable") if error
+                else (EVENT_IMPORTED, "")
+            )
             if not self._save(record):
+                outcomes[source] = (EVENT_ERROR, "catalog_write_failed")
                 break
             imported.append(source)
+        # Un corte por fallo deja sin intentar los archivos restantes; se
+        # registran como omitidos en vez de desaparecer del diagnóstico.
+        for filename in files:
+            source = str(Path(filename).expanduser().resolve())
+            outcomes.setdefault(source, (EVENT_SKIPPED, "aborted"))
         self._reload_sends()
         self._reconcile_locks()
         self._render()
-        if imported and not self._last_save_error:
-            self._report_hidden_imports(imported)
+        self._report_import_outcome(imported, unchanged, outcomes)
 
-    def _report_hidden_imports(self, imported: list[str]) -> None:
-        """Avisa de los archivos incorporados que los filtros dejan ocultos.
+    def _report_import_outcome(
+        self, imported: list[str], unchanged: list[str],
+        outcomes: dict[str, tuple[str, str]],
+    ) -> None:
+        """Explica por qué una incorporación pedida no aparece en la tabla.
 
-        Sin este aviso, añadir un archivo que no cumple los filtros activos
-        parecería una incorporación fallida. Solo informa; no cambia filtros ni
-        descarta los registros.
+        Dos vistas pueden dejarla invisible: los filtros activos (la fila es
+        del servidor activo pero no cumple los criterios) y la asociación a otro
+        servidor (la fila existe con ese servidor y aquí no se lista). Sin este
+        aviso, volver a añadir un archivo parecía una incorporación fallida.
+        Solo informa; no cambia filtros, servidores ni revisiones ajenas.
+
+        Cada archivo pedido deja además una entrada en el registro diagnóstico,
+        con la ocultación real ya decidida sobre las filas guardadas.
         """
         by_source = {record.source: record for record in self._records}
-        hidden = sum(
-            1 for source in imported
-            if (record := by_source.get(source)) is not None
-            and not self._matches_filters(record)
-        )
-        if not hidden:
+        server = self._server()
+        hidden_by_filters: list[LocalRecord] = []
+        hidden_by_server: list[LocalRecord] = []
+        for source in imported + unchanged:
+            record = by_source.get(source)
+            if record is None:
+                continue
+            if record.server != server:
+                hidden_by_server.append(record)
+            elif not self._matches_filters(record):
+                hidden_by_filters.append(record)
+        for source, (event, reason) in outcomes.items():
+            record = by_source.get(source)
+            if event != EVENT_ERROR and record is not None:
+                if record.server != server:
+                    event, reason = EVENT_HIDDEN_SERVER, "other_server"
+                elif not self._matches_filters(record):
+                    event, reason = EVENT_HIDDEN_FILTERS, "active_filters"
+            self._log_import(source, event, reason)
+        if self._last_save_error:
+            # El fallo de guardado ya ocupa el mensaje de estado.
+            return
+        if not hidden_by_filters and not hidden_by_server:
             return
         self.status_label.setStyleSheet("")
-        noun = "archivo" if len(imported) == 1 else "archivos"
-        added = "Se incorporó" if len(imported) == 1 else "Se incorporaron"
-        self.status_label.setText(
-            f"{added} {len(imported)} {noun}; {hidden} no cumple"
-            f"{'n' if hidden != 1 else ''} los filtros actuales y queda"
-            f"{'n' if hidden != 1 else ''} oculto{'s' if hidden != 1 else ''}. "
-            f"Quite los filtros para verlo{'s' if hidden != 1 else ''}."
-        )
+        notes: list[str] = []
+        if imported:
+            noun = "archivo" if len(imported) == 1 else "archivos"
+            added = "Se incorporó" if len(imported) == 1 else "Se incorporaron"
+            notes.append(f"{added} {len(imported)} {noun}.")
+        if hidden_by_filters:
+            count = len(hidden_by_filters)
+            plural = count != 1
+            names = _quoted_names(hidden_by_filters)
+            if imported:
+                if count == 1:
+                    notes.append(
+                        f"«{Path(hidden_by_filters[0].source).name}» no cumple "
+                        "los filtros actuales y queda oculto."
+                    )
+                else:
+                    notes.append(
+                        f"{count} no cumplen los filtros actuales y quedan "
+                        f"ocultos: {names}."
+                    )
+            elif plural:
+                notes.append(
+                    f"{count} archivos ya estaban en la revisión, pero los "
+                    f"filtros actuales los ocultan: {names}."
+                )
+            else:
+                notes.append(
+                    f"«{Path(hidden_by_filters[0].source).name}» ya estaba en la "
+                    "revisión, pero los filtros actuales lo ocultan."
+                )
+            notes.append(f"Quite los filtros para verlo{'s' if plural else ''}.")
+        if hidden_by_server:
+            count = len(hidden_by_server)
+            if count == 1:
+                record = hidden_by_server[0]
+                notes.append(
+                    f"«{Path(record.source).name}» ya está en la revisión del "
+                    f"servidor {_server_label(record.server)} y no se lista "
+                    "aquí. Cambie a ese servidor para verlo."
+                )
+            else:
+                servers = ", ".join(
+                    f"{_server_label(name)} ({occurrences})"
+                    for name, occurrences in _server_counts(hidden_by_server)
+                )
+                notes.append(
+                    f"{count} archivos ya están en la revisión de otros "
+                    f"servidores y no se listan aquí: "
+                    f"{_quoted_names(hidden_by_server)}."
+                )
+                notes.append(
+                    f"Corresponden a {servers}. Cambie al servidor "
+                    "correspondiente para verlos."
+                )
+        self.status_label.setText(" ".join(notes))
 
     def _set_import_state(self, record: LocalRecord, error: str) -> bool:
         """Marca o limpia el error de una fila sin reescribir el resto.
@@ -1422,14 +1664,27 @@ class LocalReviewPanel(QGroupBox):
         try:
             all_records = self._visible_records()
             records = [record for record in all_records if self._matches_filters(record)]
-            # El contador va fuera de la fila de filtros; puede explicarse.
-            self.count_label.setText(
-                f"Mostrando {len(records)} de {len(all_records)}"
-            )
-            self.count_label.setToolTip(
-                f"Mostrando {len(records)} de {len(all_records)} revisiones "
-                "del servidor activo."
-            )
+            # Los registros de otros servidores no se listan aquí, pero el
+            # contador los nombra: sin ese dato, cambiar de servidor (o abrir
+            # sin conexión) parecía haber perdido las incorporaciones.
+            others = [record for record in self._records
+                      if record.server != self._server()]
+            counter = f"Mostrando {len(records)} de {len(all_records)}"
+            if others:
+                counter += (f" · {len(others)} de otro servidor"
+                            if len(others) == 1
+                            else f" · {len(others)} de otros servidores")
+            self.count_label.setText(counter)
+            tip = (f"Mostrando {len(records)} de {len(all_records)} revisiones "
+                   "del servidor activo.")
+            if others:
+                detail = ", ".join(
+                    f"{_server_label(name)} ({occurrences})"
+                    for name, occurrences in _server_counts(others)
+                )
+                tip += (f" Fuera de la vista: {detail}. Cambie la URL para "
+                        "consultarlas.")
+            self.count_label.setToolTip(tip)
             self.table.setRowCount(len(records))
             # El número identifica la incorporación en el catálogo del servidor
             # activo, antes de aplicar los filtros de vista: ocultar filas no

@@ -836,7 +836,9 @@ class LocalFilterTests(unittest.TestCase):
         window.import_files([str(one)])
         text = group.status_label.text()
         self.assertIn("Se incorporó 1 archivo", text)
-        self.assertIn("1 no cumple los filtros actuales y queda oculto", text)
+        self.assertIn(
+            f"«{one.name}» no cumple los filtros actuales y queda oculto", text
+        )
         self.assertIn("Quite los filtros para verlo.", text)
 
         others = [self.root / f"Peli Otros {year} 1080p.torrent"

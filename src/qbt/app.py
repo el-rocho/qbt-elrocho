@@ -1,5 +1,6 @@
 """Interfaz de revisión local, consulta y envío a qBittorrent."""
 
+import ctypes
 import sys
 import threading
 from dataclasses import replace
@@ -68,38 +69,124 @@ def _load_app_icon() -> QIcon:
         return QIcon(str(APP_ICON_PATH))
     return QIcon()
 
-def _hide_windows_caption_icon(window: QWidget) -> None:
-    """Oculta solo el icono del marco nativo, conservando controles e icono Qt."""
-    if sys.platform != "win32" or QApplication.platformName() != "windows":
-        return
-    import ctypes
+# Estilos y atributos nativos para limpiar el marco de Windows.
+WTA_NONCLIENT = 1  # WINDOWTHEMEATTRIBUTETYPE
+WTNCA_NODRAWICON = 0x00000002  # uxtheme: no pintar el icono del marco
+GWL_EXSTYLE = -20
+WS_EX_DLGMODALFRAME = 0x00000001
+# SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+CAPTION_FRAME_FLAGS = 0x0037
+
+
+class _WtaOptions(ctypes.Structure):
+    """WTA_OPTIONS con dos DWORD.
+
+    Se usan c_uint32 explícitos porque wintypes.DWORD es c_ulong y fuera de
+    Windows ocupa 8 bytes; la estructura debe medir 8 bytes en toda plataforma.
+    """
+
+    _fields_ = [("dwFlags", ctypes.c_uint32), ("dwMask", ctypes.c_uint32)]
+
+
+def _windows_caption_supported() -> bool:
+    """True solo con Win32 y el backend gráfico nativo de Qt."""
+    return sys.platform == "win32" and QApplication.platformName() == "windows"
+
+
+def _load_windows_api(library: str):
+    """Carga una DLL de Windows; None si no existe (otra plataforma o error)."""
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        return None
+    try:
+        return win_dll(library, use_last_error=True)
+    except OSError:
+        return None
+
+
+def _remove_caption_icon_with_theme(handle: int) -> bool:
+    """Pide a uxtheme que deje de dibujar el icono del marco nativo.
+
+    WTNCA_NODRAWICON actúa sobre el dibujo del área no cliente, no sobre los
+    iconos de la ventana: ICON_BIG queda intacto y la barra de tareas y
+    Alt+Tab conservan el icono de la aplicación.
+    """
     from ctypes import wintypes
 
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-    user32.GetWindowLongW.restype = ctypes.c_long
-    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
-    user32.SetWindowLongW.restype = ctypes.c_long
-    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
-                                   ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
-    user32.SetWindowPos.restype = wintypes.BOOL
-    user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
-    user32.SetWindowTextW.restype = wintypes.BOOL
+    uxtheme = _load_windows_api("uxtheme")
+    if uxtheme is None:
+        return False
+    try:
+        set_attribute = uxtheme.SetWindowThemeAttribute
+        set_attribute.argtypes = (wintypes.HWND, ctypes.c_uint,
+                                  ctypes.POINTER(_WtaOptions), ctypes.c_uint)
+        set_attribute.restype = ctypes.c_long
+        options = _WtaOptions(WTNCA_NODRAWICON, WTNCA_NODRAWICON)
+        return set_attribute(handle, WTA_NONCLIENT, ctypes.byref(options),
+                             ctypes.sizeof(options)) == 0
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _remove_caption_icon_with_modal_frame(handle: int) -> bool:
+    """Respaldo sin temas: quita el hueco del icono con WS_EX_DLGMODALFRAME."""
+    from ctypes import wintypes
+
+    user32 = _load_windows_api("user32")
+    if user32 is None:
+        return False
+    try:
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int,
+                                          ctypes.c_long]
+        user32.SetWindowLongW.restype = ctypes.c_long
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND,
+                                       ctypes.c_int, ctypes.c_int,
+                                       ctypes.c_int, ctypes.c_int,
+                                       wintypes.UINT]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        style = user32.GetWindowLongW(handle, GWL_EXSTYLE) or 0
+        user32.SetWindowLongW(handle, GWL_EXSTYLE,
+                              style | WS_EX_DLGMODALFRAME)
+        return bool(user32.SetWindowPos(handle, None, 0, 0, 0, 0,
+                                        CAPTION_FRAME_FLAGS))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _clear_windows_caption_text(handle: int) -> bool:
+    """Vacía el texto del marco nativo; la cabecera interna ya lo muestra."""
+    from ctypes import wintypes
+
+    user32 = _load_windows_api("user32")
+    if user32 is None:
+        return False
+    try:
+        set_text = user32.SetWindowTextW
+        set_text.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+        set_text.restype = wintypes.BOOL
+        return bool(set_text(handle, ""))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _hide_windows_caption_icon(window: QWidget) -> bool:
+    """Deja el marco nativo sin icono y sin texto.
+
+    No envía WM_SETICON en ningún caso: los iconos de la ventana se conservan,
+    de modo que la barra de tareas mantiene el icono de la aplicación.
+    """
+    if not _windows_caption_supported():
+        return False
     handle = int(window.winId())
-    g_wl_exstyle, ws_ex_dlgmodalframe = -20, 0x00000001
-    ctypes.set_last_error(0)
-    style = user32.GetWindowLongW(handle, g_wl_exstyle)
-    if style == 0 and ctypes.get_last_error():
-        raise ctypes.WinError(ctypes.get_last_error())
-    ctypes.set_last_error(0)
-    previous = user32.SetWindowLongW(handle, g_wl_exstyle, style | ws_ex_dlgmodalframe)
-    if previous == 0 and ctypes.get_last_error():
-        raise ctypes.WinError(ctypes.get_last_error())
-    if not user32.SetWindowTextW(handle, ""):
-        raise ctypes.WinError(ctypes.get_last_error())
-    # SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-    if not user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037):
-        raise ctypes.WinError(ctypes.get_last_error())
+    # Primero se solicita al tema que no dibuje el icono; si la API falla,
+    # se intenta el estilo de marco alternativo. Ambos requieren prueba visual.
+    removed = _remove_caption_icon_with_theme(handle)
+    if not removed:
+        removed = _remove_caption_icon_with_modal_frame(handle)
+    _clear_windows_caption_text(handle)
+    return removed
 
 
 QUERY_TIMEOUT = 6.0  # inactividad por operación de socket, no plazo total
@@ -849,8 +936,9 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
-        # Qt puede sustituir un título vacío por el nombre del proceso al mostrar.
-        if sys.platform == "win32" and QApplication.platformName() == "windows":
+        # Qt reaplica su icono al mostrar; el marco se vuelve a limpiar para
+        # que no reaparezca el icono del título. La barra de tareas no cambia.
+        if _windows_caption_supported():
             QTimer.singleShot(0, self._refresh_windows_caption)
 
     def _refresh_windows_caption(self):

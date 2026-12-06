@@ -575,7 +575,7 @@ al abrir.
 
 ## Qué se conserva y cómo actualizar
 
-Se mantienen tres archivos separados del perfil del usuario:
+Se mantienen cuatro archivos separados del perfil del usuario:
 
 - `qbt-elrocho.json`: URL, directorios, modo, confirmación de configuración,
   preferencia de consulta inicial, las URL por defecto recordadas para cada
@@ -583,6 +583,13 @@ Se mantienen tres archivos separados del perfil del usuario:
   contiene secretos.
 - `qbt-elrocho.sqlite3`: catálogo local, correcciones e historial de envíos; no
   contiene resultados de consultas remotas ni credenciales.
+- `qbt-elrocho.importaciones.log`: registro diagnóstico de importaciones, junto
+  al catálogo. Una línea por archivo pedido: fecha, nombre sin carpeta, huella
+  corta de la ruta, resultado y motivo. No contiene URL, credenciales,
+  contenido del torrent, destino ni rutas completas. El botón **Diagnóstico**
+  del panel local lo muestra en solo lectura y el tooltip del mensaje indica su
+  ruta efectiva. Se anexa con bloqueo entre ventanas y permisos del usuario; no
+  se rota ni se borra automáticamente.
 - `qbt-elrocho.ini`: anchos de columnas de cada tabla y versión del orden de la
   tabla local.
 
