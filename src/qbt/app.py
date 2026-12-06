@@ -627,6 +627,21 @@ class MainWindow(QMainWindow):
         central = QWidget()
         root = QVBoxLayout(central)
 
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        self.header_logo = QLabel()
+        self.header_logo.setPixmap(_load_app_icon().pixmap(40, 40))
+        self.header_logo.setAccessibleName("Logo de la aplicación")
+        header.addWidget(self.header_logo)
+        self.header_title = QLabel(f"Gestor archivos qBittorrent -- v{__version__}")
+        header_font = self.header_title.font()
+        header_font.setPointSizeF(header_font.pointSizeF() + 2)
+        header_font.setBold(True)
+        self.header_title.setFont(header_font)
+        header.addWidget(self.header_title)
+        header.addStretch(1)
+        root.addLayout(header)
+
         local_group = _HistoryAwareReviewPanel(
             self._settings, self._directories, self._dir_cache, catalog_path,
             self._current_server, browser_opener=self._open_directory_browser,

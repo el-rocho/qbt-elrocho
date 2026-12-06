@@ -592,6 +592,21 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(_load_app_icon().isNull())
         self.assertFalse(self.window.windowIcon().isNull())
 
+    def test_header_shows_packaged_logo_and_enlarged_title(self):
+        self.window.show()
+        QApplication.processEvents()
+        logo = self.window.header_logo
+        title = self.window.header_title
+        self.assertIsNotNone(logo.pixmap())
+        self.assertFalse(logo.pixmap().isNull())
+        self.assertGreaterEqual(logo.pixmap().width(), 36)
+        self.assertIn("Gestor archivos qBittorrent", title.text())
+        self.assertIn(self.window.windowTitle(), title.text())
+        self.assertGreater(title.font().pointSizeF(), self.window.font().pointSizeF())
+        self.assertTrue(logo.isVisible())
+        self.assertTrue(title.isVisible())
+        self.assertLess(logo.geometry().right(), title.geometry().left())
+
     def test_torrents_messages_stay_in_torrents_tab_when_user_switches_tab(self):
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY, delay=0.2)
         directory_before = self.window.directory_status_label.text()

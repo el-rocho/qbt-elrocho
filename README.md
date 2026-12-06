@@ -90,6 +90,7 @@ asocian al servidor donde se definieron y no se mezclan entre instalaciones.
 
 ## Interfaz
 
+La cabecera de la aplicación muestra el logo y el nombre con su versión.
 La ventana mantiene dos secciones verticales: arriba **Archivos locales** y
 abajo **Servidor qBitTorrent**, que se organiza en dos pestañas. Ambas tablas
 amplían su altura al aumentar la ventana. El panel remoto tiene un marco propio,

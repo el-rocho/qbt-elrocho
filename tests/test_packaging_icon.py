@@ -17,6 +17,15 @@ class PackagingIconTests(unittest.TestCase):
             value = size % 256
             self.assertIn((value, value), sizes)
 
+    def test_shortcuts_reference_an_installed_icon(self):
+        installer = (ROOT / "packaging/qbt-elrocho.iss").read_text(encoding="utf-8")
+        self.assertIn('Source: "qbt-elrocho.ico"; DestDir: "{app}"', installer)
+        shortcuts = [line for line in installer.splitlines()
+                     if line.startswith('Name: "{autoprograms}') or line.startswith('Name: "{autodesktop}')]
+        self.assertEqual(len(shortcuts), 2)
+        for shortcut in shortcuts:
+            self.assertIn('IconFilename: "{app}\\qbt-elrocho.ico"', shortcut)
+
     def test_build_uses_icon_for_executable_and_installer(self):
         workflow = (ROOT / ".github/workflows/windows-installer.yml").read_text(encoding="utf-8")
         installer = (ROOT / "packaging/qbt-elrocho.iss").read_text(encoding="utf-8")

@@ -55,6 +55,36 @@ jobs:
           & $iscc "/DMyAppVersion=$env:APP_VERSION" packaging/qbt-elrocho.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "dist-installer/qbt-elrocho-v$env:APP_VERSION-windows-x64.exe")) { throw 'No se generó el instalador' }
+      - name: Verificar instalación y accesos directos
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $installer = Join-Path $PWD "dist-installer/qbt-elrocho-v$env:APP_VERSION-windows-x64.exe"
+          $appDir = Join-Path $env:LOCALAPPDATA 'Programs\qbt-elrocho'
+          $icon = Join-Path $appDir 'qbt-elrocho.ico'
+          $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+          $programs = [Environment]::GetFolderPath('Programs')
+          $links = @((Join-Path $desktop 'Gestión qBittorrent.lnk'), (Join-Path $programs 'Gestión qBittorrent.lnk'))
+          if (Test-Path $appDir) { throw 'El directorio de prueba ya existe' }
+          try {
+            $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=desktopicon' -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Instalación fallida: $($process.ExitCode)" }
+            if (-not (Test-Path $icon)) { throw 'Falta el icono instalado' }
+            if ((Get-FileHash $icon).Hash -ne (Get-FileHash 'packaging/qbt-elrocho.ico').Hash) { throw 'El icono instalado no coincide' }
+            $shell = New-Object -ComObject WScript.Shell
+            foreach ($link in $links) {
+              if (-not (Test-Path $link)) { throw "Falta acceso directo: $link" }
+              $shortcut = $shell.CreateShortcut($link)
+              if ($shortcut.TargetPath -ne (Join-Path $appDir 'qbt-elrocho.exe')) { throw "Destino incorrecto: $link" }
+              if ($shortcut.IconLocation -ne "$icon,0") { throw "Icono incorrecto: $($shortcut.IconLocation)" }
+            }
+          } finally {
+            $uninstaller = Join-Path $appDir 'unins000.exe'
+            if (Test-Path $uninstaller) {
+              $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+              if ($uninstall.ExitCode -ne 0) { throw "Desinstalación fallida: $($uninstall.ExitCode)" }
+            }
+          }
       - name: Guardar instalador como artefacto
         uses: actions/upload-artifact@v4
         with:
