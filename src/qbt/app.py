@@ -83,6 +83,8 @@ def _hide_windows_caption_icon(window: QWidget) -> None:
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
     user32.SetWindowPos.restype = wintypes.BOOL
+    user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+    user32.SetWindowTextW.restype = wintypes.BOOL
     handle = int(window.winId())
     g_wl_exstyle, ws_ex_dlgmodalframe = -20, 0x00000001
     ctypes.set_last_error(0)
@@ -92,6 +94,8 @@ def _hide_windows_caption_icon(window: QWidget) -> None:
     ctypes.set_last_error(0)
     previous = user32.SetWindowLongW(handle, g_wl_exstyle, style | ws_ex_dlgmodalframe)
     if previous == 0 and ctypes.get_last_error():
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not user32.SetWindowTextW(handle, ""):
         raise ctypes.WinError(ctypes.get_last_error())
     # SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
     if not user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037):
@@ -842,6 +846,16 @@ class MainWindow(QMainWindow):
         self._restore_column_widths()
         self._set_busy(False)
         _hide_windows_caption_icon(self)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Qt puede sustituir un título vacío por el nombre del proceso al mostrar.
+        if sys.platform == "win32" and QApplication.platformName() == "windows":
+            QTimer.singleShot(0, self._refresh_windows_caption)
+
+    def _refresh_windows_caption(self):
+        if self.isVisible():
+            _hide_windows_caption_icon(self)
 
     # --- anchos de columna persistidos ----------------------------------
 
