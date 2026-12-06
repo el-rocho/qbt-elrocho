@@ -71,11 +71,10 @@ deshabilitados hasta que confirme una conexión.
    sugerencias: no son direcciones detectadas ni garantizan que el servicio esté
    disponible. En otro equipo, sustituya la X de `192.168.0.X` por la dirección
    real del ordenador o contenedor.
-3. **Probar conexión** consulta únicamente la versión, sin guardar el borrador
-   ni consultar torrents o directorios. Un resultado correcto comprueba ese
-   endpoint, no todas las funciones ni los permisos sobre las carpetas.
-4. Active o desactive **Consultar automáticamente al iniciar**.
-5. Pulse **Guardar**. Se conserva la configuración, sin lanzar el lote inicial en
+3. Active o desactive **Consultar automáticamente al iniciar**. El botón
+   **Diagnóstico** abre el registro local de importaciones: no consulta la red,
+   no guarda el borrador y sigue disponible en modo sin conexión.
+4. Pulse **Guardar**. Se conserva la configuración, sin lanzar el lote inicial en
    ese momento. Puede consultar desde las pestañas o reabrir la aplicación.
 
 **Configurar más tarde**, Esc y el aspa cierran el diálogo sin guardar. Puede
@@ -109,6 +108,17 @@ En qBittorrent debe estar habilitada la WebUI y su dirección debe ser accesible
 para la aplicación. Compruebe sus ajustes y pruebe la dirección en su navegador.
 **La sesión del navegador no se comparte con esta aplicación.**
 
+**Una sola URL por instalación.** La aplicación identifica el servidor por la
+URL guardada: solo se ignoran los espacios exteriores y la barra final. Dos
+formas de la misma instalación —`http://localhost:8080` frente a
+`http://127.0.0.1:8080`, el nombre DNS frente a la IP, o mayúsculas distintas en
+el host— son servidores distintos para el catálogo. Si alterna entre alias, sus
+revisiones, directorios e historial quedarán separados y el mismo `.torrent`
+podría revisarse y enviarse dos veces. Elija una dirección y úsela siempre; para
+unificar alias, muestre el antiguo, quite sus revisiones del catálogo (los
+archivos `.torrent` del disco no se tocan) y vuelva a añadirlas con la URL
+definitiva.
+
 ### Iniciar sesión y comprobar funciones
 
 1. Abra **Configuración** y compruebe la URL.
@@ -118,12 +128,13 @@ para la aplicación. Compruebe sus ajustes y pruebe la dirección en su navegado
    se leen las versiones de qBittorrent y Web API. La contraseña desaparece del
    campo al lanzar la petición; para reintentar, vuelva a introducirla.
 4. Revise el resultado y pulse **Guardar** para aplicar la conexión y su sesión.
-   Probar no guarda ni sustituye la conexión activa. Cancelar descarta el borrador;
-   cambiar URL, usuario, contraseña o modo invalida su comprobación anterior.
+   Comprobar no guarda ni sustituye la conexión activa. Cancelar descarta el
+   borrador; cambiar URL, usuario, contraseña o modo invalida su comprobación
+   anterior.
 
-**Probar conexión** es una prueba distinta: solo consulta la versión y no inicia
-sesión con las credenciales del formulario. Para un servidor protegido, use
-**Comprobar acceso y funciones**.
+**Diagnóstico** abre el registro local de importaciones; no inicia sesión ni
+consulta el servidor. Para un servidor protegido, use **Comprobar acceso y
+funciones**.
 
 No necesita activar **Eludir autenticación para clientes en localhost** para
 conectar mediante usuario y contraseña. El cliente admite la respuesta antigua
@@ -242,9 +253,29 @@ Sin directorios configurados puede consultar torrents y revisar archivos. Los
 destinos del catálogo anterior siguen siendo candidatos; eliminar una raíz no
 borra los destinos de las filas. Cada directorio y cada destino se asocian a la
 URL con la que se definieron: al cambiar de servidor solo se ofrecen y consultan
-los del servidor activo. Las revisiones y destinos guardados con una versión
-anterior quedaban «sin servidor»; al abrir esta versión se eliminan del catálogo
-local (los archivos `.torrent` del disco no se tocan).
+los del servidor activo. Las revisiones guardadas con un catálogo v1 o v2 no
+tenían servidor asociado y quedaban «sin servidor»; al abrir esta versión se
+eliminan esas filas del catálogo local (los archivos `.torrent` del disco no se
+tocan). Las filas «sin servidor» de un catálogo v3 o v4 se conservan: solo se
+muestran en modo sin conexión y, con un servidor activo, quedan fuera de la
+vista igual que las de otro servidor.
+
+**Una revisión por servidor.** La identidad de una revisión es la pareja
+(servidor, ruta), no la ruta sola: añadir el mismo `.torrent` desde dos
+servidores crea dos revisiones independientes, cada una con su título, destino,
+historial de envío e «Incluir». Volver a añadirlo en un servidor no traslada ni
+modifica la revisión del otro, y quitarla o desmarcarla tampoco lo afecta. Las
+filas de otros servidores se conservan y solo se ocultan al cambiar de URL.
+
+**Migración del catálogo.** Un catálogo anterior pasa al esquema 5 al abrir esta
+versión, en una única transacción: la tabla `records` se recrea con clave
+primaria (servidor, ruta), se conserva el orden visible de las filas y el
+historial de envíos no se toca. Si otra ventana mantiene bloqueado el catálogo
+—al leer la versión o al migrar—, se espera hasta 30 s; un fallo deshace la
+transacción y deja el catálogo en su versión anterior.
+No hay vuelta atrás: una versión anterior no abre un catálogo v5. Cierre la
+aplicación y copie `qbt-elrocho.sqlite3` antes de actualizar o de volver a una
+versión previa.
 
 ### Consultar carpetas e índice recursivo
 
@@ -584,14 +615,25 @@ Se mantienen cuatro archivos separados del perfil del usuario:
 - `qbt-elrocho.sqlite3`: catálogo local, correcciones e historial de envíos; no
   contiene resultados de consultas remotas ni credenciales.
 - `qbt-elrocho.importaciones.log`: registro diagnóstico de importaciones, junto
-  al catálogo. Una línea por archivo pedido: fecha, nombre sin carpeta, huella
-  corta de la ruta, resultado y motivo. No contiene URL, credenciales,
-  contenido del torrent, destino ni rutas completas. El botón **Diagnóstico**
-  del panel local lo muestra en solo lectura y el tooltip del mensaje indica su
-  ruta efectiva. Se anexa con bloqueo entre ventanas y permisos del usuario; no
-  se rota ni se borra automáticamente.
+  al catálogo. Una línea JSON por archivo pedido: fecha, nombre sin carpeta,
+  huella corta de la ruta, resultado y motivo. No contiene URL, credenciales,
+  contenido del torrent, destino ni rutas completas. Se anexa con bloqueo entre
+  ventanas y permisos del usuario; no se rota ni se borra automáticamente.
 - `qbt-elrocho.ini`: anchos de columnas de cada tabla y versión del orden de la
   tabla local.
+
+### Consultar el registro de importaciones
+
+1. Abra **Configuración** desde la cabecera o desde el diálogo del primer inicio.
+2. Pulse **Diagnóstico**.
+3. El visor muestra la ruta efectiva y las últimas 200 entradas en solo lectura
+   y orden cronológico: fecha, archivo, huella, resultado y motivo.
+
+El botón sigue disponible en modo sin conexión y mientras hay una consulta en
+curso: solo lee el archivo local, no contacta con el servidor, no usa
+credenciales y no modifica el borrador. Si el catálogo no está en disco, el
+visor lo indica. El registro no sustituye a **Comprobar acceso y funciones**:
+los errores de conexión, autenticación o permisos no se anotan aquí.
 
 La ubicación sigue siendo la de QSettings para el usuario. En Linux normalmente
 es `~/.config/el-rocho/`; puede variar con el entorno. La ayuda emergente del botón **Configuración** muestra la ruta efectiva del JSON y la del estado local
@@ -612,10 +654,13 @@ la versión 6 de forma atómica, con la casilla dentro de cada directorio y sin 
 lista `subfolders`. Si la versión anterior no tenía URL, se solicita
 configuración: no se reconstruye una IP a partir de antiguos valores embebidos.
 
-Antes de actualizar o volver a una versión anterior, haga una copia de los tres
-archivos con la aplicación cerrada. El formato versión 6 no es compatible con
-versiones anteriores: para volver a ellas restaure la copia compatible en lugar de cambiar el número de
-versión a mano. No comparta su catálogo sin revisar rutas y metadatos personales.
+Antes de actualizar o volver a una versión anterior, cierre la aplicación y haga
+una copia del JSON, del catálogo y del INI; copie aparte el registro de
+importaciones si desea conservarlo. El formato de configuración versión 6 y el
+esquema de catálogo 5 no son compatibles con versiones anteriores: para volver a
+ellas restaure la copia compatible en lugar de cambiar el número de versión o el
+esquema a mano. Un catálogo v5 no se abre con una versión anterior. No comparta
+su catálogo sin revisar rutas y metadatos personales.
 
 ## Si algo falla
 
@@ -645,14 +690,19 @@ versión a mano. No comparta su catálogo sin revisar rutas y metadatos personal
   ya incluye su propia carpeta, qBittorrent puede crear dos niveles anidados. La
   aplicación no mueve los datos ya descargados; desmarque la casilla si no la
   necesita y elija el destino antes de enviar.
+- **Catálogo incompatible:** si el aviso indica una versión de esquema
+  desconocida, el archivo lo escribió una versión más reciente y no se modifica.
+  Cierre la aplicación y restaure la copia previa o vuelva a la versión que lo
+  creó; no cambie `user_version` a mano.
 
 En esta fase los lotes usan progreso modal y un modal de detalle de errores con
 copia. El progreso no modal y el almacén seguro opcional de credenciales son
 fases posteriores. El aislamiento de destinos por servidor, la importación de la
-carpeta del servidor, el envío con aprobación por lote y la casilla de
-subcarpeta por directorio (JSON versión 6 y migración desde la versión 5) están
-implementados y cubiertos por pruebas automáticas; no se ha repetido una
-comprobación manual completa en Windows.
+carpeta del servidor, el envío con aprobación por lote, la casilla de
+subcarpeta por directorio (JSON versión 6 y migración desde la versión 5) y el
+catálogo con esquema 5 e identidad (servidor, ruta) están implementados y
+cubiertos por pruebas automáticas; no se ha repetido una comprobación manual
+completa en Windows.
 
 El presupuesto global de 60 s del índice recursivo —comprobado entre peticiones
 y sin tope específico de carpetas— está pendiente de validación manual en

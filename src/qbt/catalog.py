@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
-_SCHEMA = """
-CREATE TABLE records (
-    source        TEXT PRIMARY KEY,
+# La identidad de una fila es la pareja (servidor, ruta): dos servidores pueden
+# ofrecer la misma ruta de origen sin pisarse. El orden de columnas se conserva
+# respecto a v4 para no romper lecturas ni pruebas de contrato.
+_RECORDS_SCHEMA = """
+CREATE TABLE {table} (
+    source        TEXT NOT NULL,
     info_hash_v1  TEXT,
     info_hash_v2  TEXT,
     kind          TEXT NOT NULL,
@@ -21,12 +25,15 @@ CREATE TABLE records (
     destination   TEXT NOT NULL,
     included      INTEGER NOT NULL CHECK (included IN (0, 1)),
     error         TEXT NOT NULL DEFAULT '',
-    server        TEXT NOT NULL DEFAULT ''
+    server        TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (server, source)
 )
 """
 
+_SCHEMA = _RECORDS_SCHEMA.format(table="records")
+
 _SEND_HISTORY_SCHEMA = """
-CREATE TABLE send_history (
+CREATE TABLE IF NOT EXISTS send_history (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     source       TEXT NOT NULL,
     info_hash_v1 TEXT,
@@ -57,7 +64,9 @@ _COLUMN_LIST = (
 _COLUMNS = ", ".join(_COLUMN_LIST)
 _PLACEHOLDERS = ", ".join("?" for _ in _COLUMN_LIST)
 _UPDATE_ASSIGNMENTS = ", ".join(
-    f"{column} = excluded.{column}" for column in _COLUMN_LIST if column != "source"
+    f"{column} = excluded.{column}"
+    for column in _COLUMN_LIST
+    if column not in ("source", "server")
 )
 
 
@@ -100,6 +109,11 @@ def _is_memory(path: str) -> bool:
     return path == ":memory:" or path.startswith("file:")
 
 
+def _is_lock_error(exc: sqlite3.Error) -> bool:
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
 _HASH_LENGTHS = {"info_hash_v1": 40, "info_hash_v2": 64}
 _HEX = frozenset("0123456789abcdef")
 
@@ -140,6 +154,17 @@ def _validate_record(record: LocalRecord) -> None:
 class Catalog:
     """Catálogo de sólo metadatos; la deduplicación visual corresponde a la UI."""
 
+    # Espera máxima por el bloqueo de escritura de otra ventana al migrar. Sin
+    # ella, dos aperturas simultáneas fallarían con «database is locked» en vez
+    # de serializarse.
+    _BUSY_TIMEOUT_MS = 5000
+    # Presupuesto total para esperar a que otra ventana termine su migración.
+    # Un commit puede tardar más que una espera puntual en discos lentos, y
+    # SQLite no siempre invoca su manejador de bloqueo (p. ej. al actualizar un
+    # lector): se reintenta hasta este límite antes de rendirse con CatalogError.
+    _MIGRATION_WAIT_SECONDS = 30.0
+    _MIGRATION_POLL_SECONDS = 0.05
+
     def __init__(self, path: str | Path) -> None:
         raw = str(path)
         self._closed = False
@@ -171,41 +196,145 @@ class Catalog:
             self._conn.close()
         self._closed = True
 
+    def _read_version(self, conn: sqlite3.Connection) -> int:
+        return int(conn.execute("PRAGMA user_version").fetchone()[0])
+
     def _initialize(self) -> None:
+        conn = self._conn
+        if conn is None:
+            self._closed = True
+            raise CatalogError("El catálogo está cerrado")
         try:
-            version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+            # La lectura inicial tampoco se rinde en busy_timeout: otra
+            # ventana puede mantener un bloqueo exclusivo más tiempo mientras
+            # migra. Se reintenta dentro del mismo presupuesto total que la
+            # migración. Si el catálogo ya está al día, esta lectura evita
+            # pedir el bloqueo de escritura y permite abrir un archivo de sólo
+            # lectura; la versión que decide la migración se vuelve a leer
+            # dentro de la transacción, ya con el bloqueo.
+            conn.execute(f"PRAGMA busy_timeout={self._BUSY_TIMEOUT_MS}")
+            deadline = time.monotonic() + self._MIGRATION_WAIT_SECONDS
+            version = self._wait_for_version(conn, deadline)
             if version == SCHEMA_VERSION:
                 return
-            if version not in (0, 1, 2, 3):
-                raise CatalogError(
-                    f"Versión de esquema desconocida: {version} "
-                    f"(se esperaba {SCHEMA_VERSION}); no se modifica el catálogo"
-                )
-            with self._conn:
-                if version == 0:
-                    self._conn.execute(_SCHEMA)
-                elif version == 1:
-                    # v1 → v2: se añade la asociación al servidor; los registros
-                    # anteriores quedan «sin servidor» (cadena vacía).
-                    self._conn.execute(
-                        "ALTER TABLE records ADD COLUMN server TEXT NOT NULL DEFAULT ''"
-                    )
-                # v1 y v2 pueden conservar registros «sin servidor» heredados de
-                # antes de la asociación por servidor (27-11-2026). Se eliminan:
-                # no hay forma de atribuirlos con seguridad a un servidor y, en
-                # modo sin conexión, seguían apareciendo y generaban avisos de
-                # «título parecido» entre ellos. Decisión del usuario.
-                if version in (1, 2):
-                    self._conn.execute("DELETE FROM records WHERE server = ''")
-                # El historial de envíos se añade en v4 y no depende de records.
-                self._conn.execute(_SEND_HISTORY_SCHEMA)
-                self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            self._reject_unknown_version(version)
+            while True:
+                try:
+                    self._migrate(conn)
+                    return
+                except sqlite3.OperationalError as exc:
+                    if not _is_lock_error(exc) or time.monotonic() >= deadline:
+                        raise
+                    # Mientras esperábamos, otra ventana pudo completar la
+                    # migración: la versión ya basta para no repetir el DDL.
+                    if self._version_or_none(conn) == SCHEMA_VERSION:
+                        return
+                    time.sleep(self._MIGRATION_POLL_SECONDS)
         except CatalogError:
             self._discard()
             raise
         except sqlite3.Error as exc:
             self._discard()
             raise CatalogError(f"No se pudo inicializar el catálogo: {exc}") from None
+        except BaseException:
+            # Interrupción durante la migración: ya se deshizo la transacción,
+            # pero la conexión no debe quedar abierta.
+            self._discard()
+            raise
+
+    def _wait_for_version(
+        self, conn: sqlite3.Connection, deadline: float
+    ) -> int:
+        """Lee ``user_version`` reintentando mientras dure un bloqueo ajeno.
+
+        La primera lectura puede agotar ``busy_timeout`` si otra ventana
+        mantiene un bloqueo exclusivo migrando; se espera hasta ``deadline``
+        antes de rendirse, igual que en la migración.
+        """
+        while True:
+            try:
+                return self._read_version(conn)
+            except sqlite3.OperationalError as exc:
+                if not _is_lock_error(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(self._MIGRATION_POLL_SECONDS)
+
+    def _version_or_none(self, conn: sqlite3.Connection) -> int | None:
+        try:
+            return self._read_version(conn)
+        except sqlite3.OperationalError:
+            return None
+
+    @staticmethod
+    def _reject_unknown_version(version: int) -> None:
+        if version not in (0, 1, 2, 3, 4):
+            raise CatalogError(
+                f"Versión de esquema desconocida: {version} "
+                f"(se esperaba {SCHEMA_VERSION}); no se modifica el catálogo"
+            )
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        """Actualiza el esquema dentro de una transacción de escritura única.
+
+        ``BEGIN IMMEDIATE`` se ejecuta *antes* de leer ``user_version``: si dos
+        ventanas migran a la vez, la segunda espera al bloqueo y, al releer la
+        versión, ya encuentra el esquema actualizado y no repite el trabajo.
+        Todo el DDL comparte la transacción: si algo falla se deshace por
+        completo y el catálogo queda en su versión anterior.
+        """
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            version = self._read_version(conn)
+            if version == SCHEMA_VERSION:
+                conn.execute("ROLLBACK")
+                return
+            self._reject_unknown_version(version)
+            self._upgrade(conn, version)
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+
+    def _upgrade(self, conn: sqlite3.Connection, version: int) -> None:
+        if version == 0:
+            conn.execute(_SCHEMA)
+            conn.execute(_SEND_HISTORY_SCHEMA)
+            return
+        if version == 1:
+            # v1 → v2: se añade la asociación al servidor; los registros
+            # anteriores quedan «sin servidor» (cadena vacía).
+            conn.execute(
+                "ALTER TABLE records ADD COLUMN server TEXT NOT NULL DEFAULT ''"
+            )
+        # v1 y v2 pueden conservar registros «sin servidor» heredados de antes
+        # de la asociación por servidor (27-11-2026). Se eliminan: no hay forma
+        # de atribuirlos con seguridad a un servidor y, en modo sin conexión,
+        # seguían apareciendo y generaban avisos de «título parecido» entre
+        # ellos. Decisión del usuario.
+        if version in (1, 2):
+            conn.execute("DELETE FROM records WHERE server = ''")
+        # El historial de envíos se añade en v4 y no depende de records.
+        if version < 4:
+            conn.execute(_SEND_HISTORY_SCHEMA)
+        # v5: la clave primaria pasa de (source) a (server, source).
+        self._rebuild_records(conn)
+
+    def _rebuild_records(self, conn: sqlite3.Connection) -> None:
+        """Recrea ``records`` con la PK compuesta conservando ``rowid``.
+
+        El ``rowid`` es el orden visible del catálogo (``ORDER BY rowid``) y no
+        se puede perder al reconstruir la tabla: se copia explícitamente. El
+        historial de envíos es independiente y no se toca.
+        """
+        conn.execute(_RECORDS_SCHEMA.format(table="records_v5"))
+        conn.execute(
+            f"INSERT INTO records_v5 (rowid, {_COLUMNS}) "
+            f"SELECT rowid, {_COLUMNS} FROM records"
+        )
+        conn.execute("DROP TABLE records")
+        conn.execute("ALTER TABLE records_v5 RENAME TO records")
 
     def list_records(self) -> list[LocalRecord]:
         self._ensure_open()
@@ -259,51 +388,56 @@ class Catalog:
             with self._conn:
                 self._conn.execute(
                     f"INSERT INTO records ({_COLUMNS}) VALUES ({_PLACEHOLDERS}) "
-                    f"ON CONFLICT (source) DO UPDATE SET {_UPDATE_ASSIGNMENTS}",
+                    f"ON CONFLICT (server, source) DO UPDATE SET {_UPDATE_ASSIGNMENTS}",
                     values,
                 )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo guardar {record.source}: {exc}") from None
 
-    def clear_included(self, source: str) -> bool:
-        """Desmarca «Incluir» sin reescribir ni recrear el registro.
+    def clear_included(self, source: str, server: str) -> bool:
+        """Desmarca «Incluir» de la fila (``server``, ``source``).
 
-        Es un ``UPDATE`` dirigido a la fila existente: si otra ventana la
-        eliminó, no se vuelve a insertar; si cambió otros campos (por ejemplo
-        el destino), se conservan. Devuelve ``True`` si había una fila que
-        actualizar y ``False`` si ya no existe, para distinguir «no había nada
-        que limpiar» de un error, que se lanza como ``CatalogError``.
+        La identidad es explícita: la misma ruta puede existir en varios
+        servidores y el desmarcado no debe alcanzar a los demás. Es un
+        ``UPDATE`` dirigido a la fila existente: si otra ventana la eliminó, no
+        se vuelve a insertar; si cambió otros campos (por ejemplo el destino),
+        se conservan. Devuelve ``True`` si había una fila que actualizar y
+        ``False`` si ya no existe, para distinguir «no había nada que limpiar»
+        de un error, que se lanza como ``CatalogError``.
         """
         self._ensure_open()
         if not isinstance(source, str) or not source:
             raise CatalogError("El campo source no puede estar vacío")
+        if not isinstance(server, str):
+            raise CatalogError("El campo server debe ser texto")
         try:
             with self._conn:
                 cursor = self._conn.execute(
-                    "UPDATE records SET included = 0 WHERE source = ?", (source,)
+                    "UPDATE records SET included = 0 WHERE server = ? AND source = ?",
+                    (server, source),
                 )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo actualizar {source}: {exc}") from None
         return cursor.rowcount > 0
 
-    def delete(self, source: str, server: str | None = None) -> bool:
-        """Elimina un registro por su ruta de origen; devuelve si había uno.
+    def delete(self, source: str, server: str) -> bool:
+        """Elimina la fila (``server``, ``source``); devuelve si existía.
 
-        ``server`` acota el borrado al servidor indicado. La clave primaria es
-        solo la ruta, así que otra ventana pudo reasociar la fila a otro
-        servidor entre el dibujo y este borrado: el ``WHERE`` condicional evita
-        destruir datos ajenos sin depender de una comprobación previa.
+        ``server`` es obligatorio: la misma ruta de origen puede estar asociada
+        a varios servidores y un borrado sólo por ruta destruiría las filas de
+        los demás. El ``WHERE`` compuesto identifica exactamente una fila.
         """
         self._ensure_open()
-        if server is None:
-            statement = "DELETE FROM records WHERE source = ?"
-            parameters = (source,)
-        else:
-            statement = "DELETE FROM records WHERE source = ? AND server = ?"
-            parameters = (source, server)
+        if not isinstance(source, str) or not source:
+            raise CatalogError("El campo source no puede estar vacío")
+        if not isinstance(server, str):
+            raise CatalogError("El campo server debe ser texto")
         try:
             with self._conn:
-                cursor = self._conn.execute(statement, parameters)
+                cursor = self._conn.execute(
+                    "DELETE FROM records WHERE server = ? AND source = ?",
+                    (server, source),
+                )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo eliminar {source}: {exc}") from None
         return cursor.rowcount > 0

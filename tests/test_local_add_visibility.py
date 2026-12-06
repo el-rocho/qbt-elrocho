@@ -98,9 +98,10 @@ class AddVisibilityTests(unittest.TestCase):
 
     # --- asociación por servidor ----------------------------------------
 
-    def test_readding_a_file_of_another_server_explains_where_it_is_without_moving_it(self):
+    def test_importing_the_same_path_on_another_server_creates_an_independent_review(self):
         source = self.root / "DEMO.Serie.S01E01.torrent"
         make_torrent(source)
+        path = str(source.resolve())
         window = self.window()
         window.url_edit.setText(SERVER_A)
         window.import_files([str(source)])
@@ -111,19 +112,17 @@ class AddVisibilityTests(unittest.TestCase):
         with mock.patch("qbt.local_review.QMessageBox.question") as question:
             window.import_files([str(source)])
 
-        # No hay diálogo de traslado: la revisión ajena no se toca.
+        # La misma ruta en otra URL es otra instalación: se crea una revisión
+        # propia y no se toca ni se traslada la del servidor anterior.
         self.assertEqual(question.call_count, 0)
-        self.assertEqual(window.local_table.rowCount(), 0)
-        text = window.local_group.status_label.text()
-        self.assertIn(source.name, text)
-        self.assertIn(SERVER_A, text)
-        self.assertNotIn("traslad", text.lower())
-        record = window.local_group._records[0]
-        self.assertEqual(record.server, SERVER_A)
-        self.assertEqual(record.title, "Titulo corregido")
-        last = self.entries(window)[-1]
-        self.assertEqual(last["event"], "hidden_server")
-        self.assertEqual(last["reason"], "other_server")
+        self.assertEqual(window.local_table.rowCount(), 1)
+        records = {r.server: r for r in window.local_group._records if r.source == path}
+        self.assertEqual(set(records), {SERVER_A, SERVER_B})
+        self.assertEqual(records[SERVER_A].title, "Titulo corregido")
+        self.assertNotEqual(records[SERVER_B].title, "Titulo corregido")
+        self.assertTrue(records[SERVER_B].included)
+        self.assertEqual(self.entries(window)[-1]["event"], "imported")
+        self.assertEqual(self.entries(window)[-1]["reason"], "")
 
     def test_counter_reveals_records_that_belong_to_other_servers(self):
         first = self.root / "DEMO.Serie.S01E01.torrent"
@@ -232,9 +231,29 @@ class AddVisibilityTests(unittest.TestCase):
         self.assertIn("incorporado", text)
         self.assertIn(source.name, text)
         self.assertNotIn(SERVER_A, text)
-        # El botón y su ayuda permiten llegar al registro sin consola.
-        self.assertEqual(group.log_button.text(), "Diagnóstico")
-        self.assertIn(str(group.import_log_path), group.log_button.toolTip())
+        # El panel no expone un botón propio y la ventana principal ya no
+        # duplica el visor: el registro vive en Configuración.
+        self.assertFalse(hasattr(group, "log_button"))
+        self.assertFalse(hasattr(window, "import_log_button"))
+
+    def test_import_log_viewer_is_available_from_configuration_without_connection(self):
+        window = self.window()
+        window.url_edit.setText("")
+        window._open_connection_config()
+        dialog = window._setup_dialog
+        assert dialog is not None
+        dialog.mode_combo.setCurrentIndex(
+            dialog.mode_combo.findData("offline")
+        )
+        self.assertEqual(dialog.diagnostic_button.text(), "Diagnóstico")
+        self.assertTrue(dialog.diagnostic_button.isEnabled())
+
+        with mock.patch(
+            "qbt.connection_dialog.ImportLogDialog.exec"
+        ) as executed:
+            dialog.diagnostic_button.click()
+
+        executed.assert_called_once_with()
 
 
 if __name__ == "__main__":

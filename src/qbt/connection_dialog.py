@@ -1,14 +1,25 @@
-"""Configuración de conexión sin efectos de red ni persistencia implícitos."""
+"""Configuración de conexión sin efectos de red ni persistencia implícitos.
+
+El botón «Diagnóstico» abre el registro real de importaciones con el mismo
+visor de la aplicación (``ImportLogDialog``): es local, de solo lectura y
+funciona sin conexión. No consulta la red, no inicia sesión y no duplica la
+prueba de acceso autenticada.
+"""
+
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QVBoxLayout,
+    QMessageBox, QPushButton, QVBoxLayout,
 )
+
+from .local_review import ImportLog, ImportLogDialog
 
 LOCAL_URL_SUGGESTION = "http://127.0.0.1:8080"
 REMOTE_URL_SUGGESTION = "http://192.168.0.X:8080"
 URL_PLACEHOLDER = "http(s)://servidor:puerto"
+DIAGNOSTICS_TITLE = "Registro de importaciones"
 
 # Orden visible del selector; el valor interno no cambia (local/remote/offline).
 MODE_OPTIONS = (
@@ -19,9 +30,10 @@ MODE_OPTIONS = (
 
 
 class ConnectionDialog(QDialog):
-    def __init__(self, config, parent=None):
+    def __init__(self, config, parent=None, import_log_path=None):
         super().__init__(parent)
         self._config = config
+        self._import_log_path = import_log_path
         self.setWindowTitle("Configurar qBittorrent")
         self.setMinimumWidth(580)
         layout = QVBoxLayout(self)
@@ -80,11 +92,19 @@ class ConnectionDialog(QDialog):
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
         row = QHBoxLayout()
-        self.test_button = QPushButton("Probar conexión")
+        # Mismo visor que el resto de la aplicación: historial real del
+        # registro de importaciones, sin red y disponible también sin conexión.
+        self.diagnostic_button = QPushButton("Diagnóstico")
+        self.diagnostic_button.setAccessibleName("Ver registro de importaciones")
+        self.diagnostic_button.setToolTip(
+            "Muestra el registro de importaciones. No contacta con el servidor "
+            "ni usa sus credenciales."
+        )
+        self.diagnostic_button.clicked.connect(self.show_diagnostics)
         self.save_button = QPushButton("Guardar")
         self.later_button = QPushButton("Configurar más tarde")
         self.later_button.clicked.connect(self.reject)
-        for button in (self.test_button, self.save_button, self.later_button):
+        for button in (self.diagnostic_button, self.save_button, self.later_button):
             # Intro en la URL no debe activar una consulta o guardar el borrador.
             button.setAutoDefault(False)
             button.setDefault(False)
@@ -122,6 +142,24 @@ class ConnectionDialog(QDialog):
         self.status_label.setStyleSheet("")
         self.status_label.setText("Configuración modificada; conexión pendiente de comprobar.")
 
+    def show_diagnostics(self) -> bool:
+        """Abre el registro real de importaciones en el visor compartido.
+
+        Solo lee el archivo local que acompaña al catálogo: no consulta la
+        red, no inicia sesión y no modifica el borrador de configuración.
+        Devuelve si había un registro disponible.
+        """
+        if self._import_log_path is None:
+            QMessageBox.information(
+                self,
+                DIAGNOSTICS_TITLE,
+                "No hay registro de importaciones: el catálogo no está en disco.",
+            )
+            return False
+        path = Path(self._import_log_path)
+        ImportLogDialog(path, ImportLog(path).entries(200), self).exec()
+        return True
+
     def _on_mode_changed(self, _index):
         """Cambia el modo y recuerda lo escrito en el modo que se abandona."""
         mode = self.mode_combo.currentData()
@@ -136,8 +174,10 @@ class ConnectionDialog(QDialog):
         offline = self.mode_combo.currentData() == "offline"
         self.url_edit.setEnabled(not self._busy and not offline)
         self.startup_check.setEnabled(not self._busy and not offline)
-        self.test_button.setEnabled(not self._busy and not offline)
         self.access_button.setEnabled(not self._busy and not offline)
+        # El registro es local y debe seguir disponible sin conexión (y
+        # mientras una consulta está en curso, pues no altera nada).
+        self.diagnostic_button.setEnabled(True)
         self.auth_check.setEnabled(not self._busy and not offline)
         auth = self.auth_check.isChecked()
         self.username_edit.setEnabled(not self._busy and not offline and auth)

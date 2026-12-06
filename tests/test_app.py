@@ -1392,38 +1392,28 @@ class MainWindowTests(unittest.TestCase):
         assert item is not None
         self.assertEqual(item.text(), "/nueva")
 
-    def test_connection_probe_uses_draft_without_saving_or_querying_directories(self):
-        self.route("/api/v2/app/version", "v5.3.0", delay=0.1)
+    def test_connection_config_diagnostic_opens_the_import_log_without_network(self):
+        # El registro sustituye a «Probar conexión»: no hay consulta de versión
+        # ni duplicado del botón «Test conexión» de la ventana principal.
+        self.route("/api/v2/app/version", "v5.3.0")
+        self.window.connection_config_button.click()
+        dialog = self.window._setup_dialog
+        assert dialog is not None
+        self.assertFalse(hasattr(dialog, "test_button"))
+        self.assertFalse(hasattr(self.window, "import_log_button"))
+        self.assertTrue(dialog.access_button.isEnabled())
         original = read_text(config_file(self.prefs.name))
-        self.window.connection_config_button.click()
-        dialog = self.window._setup_dialog
-        dialog.url_edit.setText(self.base_url)
-        dialog.test_button.click()
-        self.assertTrue(self.window.busy)
-        self.assertFalse(dialog.save_button.isEnabled())
-        self.assertTrue(wait_until(lambda: not self.window.busy))
-        self.assertIn("5.3.0", dialog.status_label.text())
-        self.assertEqual([r["path"] for r in self.requests()], ["/api/v2/app/version"])
-        self.assertEqual(read_text(config_file(self.prefs.name)), original)
-        self.assertTrue(dialog.save_button.isEnabled())
-        dialog.url_edit.setText("http://localhost:9999")
-        self.assertNotIn("5.3.0", dialog.status_label.text())
 
-    def test_connection_probe_error_does_not_save_and_dialog_close_discards_result(self):
-        self.route("/api/v2/app/version", b"", status=403, delay=0.1)
-        self.window.connection_config_button.click()
-        dialog = self.window._setup_dialog
-        dialog.test_button.click()
-        self.assertTrue(wait_until(lambda: not self.window.busy))
-        self.assertIn("403", dialog.status_label.text())
-        self.warning_mock.assert_not_called()
-        self.route("/api/v2/app/version", "v5.3.0", delay=0.2)
-        dialog.test_button.click()
-        dialog.reject()
-        self.assertTrue(wait_until(lambda: not self.window.busy))
-        self.assertNotIn("5.3.0", dialog.status_label.text())
-        self.window.connection_config_button.click()
-        self.assertIsNot(self.window._setup_dialog, dialog)
+        with mock.patch(
+            "qbt.connection_dialog.ImportLogDialog.exec"
+        ) as executed:
+            dialog.diagnostic_button.click()
+
+        executed.assert_called_once_with()
+        self.assertEqual(self.requests(), [])
+        self.assertFalse(self.window.busy)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(read_text(config_file(self.prefs.name)), original)
 
     # --- consulta inicial y avisos agregados ---------------------------
 
@@ -1483,6 +1473,108 @@ class MainWindowTests(unittest.TestCase):
         make_torrent(source, byte=byte)
         self.window.import_files([str(source)])
         return source
+
+    def _extra_server(self):
+        """Servidor qBittorrent adicional con su propia rutas y peticiones."""
+        class ExtraServer(ThreadingHTTPServer):
+            def __init__(self, address):
+                super().__init__(address, _Handler)
+                self.routes = {}
+                self.requests = []
+                self.lock = threading.Lock()
+
+        server = ExtraServer(("127.0.0.1", 0))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        # Orden LIFO: shutdown → join → close.
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return server, f"http://127.0.0.1:{server.server_port}"
+
+    def test_same_file_sends_independently_to_two_servers(self):
+        source = self._import_included()
+        path = str(source.resolve())
+        group = self.window.local_group
+        catalog = group._catalog
+        assert catalog is not None
+        a_url = self.base_url
+
+        # Destino propio en A.
+        group._change(path, a_url, destination="/library/a-series")
+
+        # La misma ruta local se importa de nuevo con B activo: la clave
+        # (servidor, ruta) crea una revisión independiente, no reutiliza A.
+        other, b_url = self._extra_server()
+        other.routes["/api/v2/torrents/add"] = (200, b"Ok.", 0)
+        self.window.url_edit.setText(b_url)
+        self.set_directories([DirectoryConfig("/srv/b/series", "Serie")])
+        self.window.import_files([path])
+        group._change(path, b_url, destination="/srv/b/series/season-1")
+
+        by_server = {r.server: r for r in catalog.list_records() if r.source == path}
+        self.assertEqual(set(by_server), {a_url, b_url})
+        self.assertTrue(by_server[a_url].included)
+        self.assertTrue(by_server[b_url].included)
+        self.assertEqual(by_server[a_url].destination, "/library/a-series")
+        self.assertEqual(by_server[b_url].destination, "/srv/b/series/season-1")
+        # El panel solo dibuja la fila del servidor activo (B).
+        self.assertEqual(self.window.local_table.rowCount(), 1)
+        combo = self.window.local_table.cellWidget(0, 5)
+        assert isinstance(combo, QComboBox)
+        self.assertEqual(combo.currentText(), "/srv/b/series/season-1")
+
+        # Enviar a B no consume ni altera la revisión de A.
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        b_posts = [r for r in other.requests if r["method"] == "POST"]
+        self.assertEqual(len(b_posts), 1)
+        self.assertIn(b"DEMO.Serie.S02E01.torrent", b_posts[0]["body"])
+        self.assertIn(b"/srv/b/series/season-1", b_posts[0]["body"])
+        self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
+        after_b = {r.server: r for r in catalog.list_records() if r.source == path}
+        self.assertFalse(after_b[b_url].included)
+        self.assertTrue(after_b[a_url].included)
+        b_history = {s.server: s for s in catalog.list_sends()}
+        self.assertEqual(set(b_history), {b_url})
+        self.assertEqual(b_history[b_url].destination, "/srv/b/series/season-1")
+        self.assertEqual(b_history[b_url].result, "ok")
+
+        # Volver a A: su fila sigue marcada y su destino es el de A, a pesar
+        # de que la misma identidad ya se envió con éxito a B.
+        self.window.url_edit.setText(a_url)
+        self.set_directories([
+            DirectoryConfig(path_, kind)
+            for path_, kind in zip(DEFAULT_PATHS, ("Película", "Serie", "Libro"))
+        ])
+        self.assertEqual(self.window.local_table.rowCount(), 1)
+        combo = self.window.local_table.cellWidget(0, 5)
+        assert isinstance(combo, QComboBox)
+        self.assertEqual(combo.currentText(), "/library/a-series")
+
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        a_posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(a_posts), 1)
+        self.assertIn(b"DEMO.Serie.S02E01.torrent", a_posts[0]["body"])
+        self.assertIn(b"/library/a-series", a_posts[0]["body"])
+        self.assertEqual(len([r for r in other.requests if r["method"] == "POST"]), 1)
+        final = {r.server: r for r in catalog.list_records() if r.source == path}
+        self.assertFalse(final[a_url].included)
+        self.assertFalse(final[b_url].included)
+        self.assertEqual(len(catalog.list_sends()), 2)
+        history = {s.server: s for s in catalog.list_sends()}
+        self.assertEqual(set(history), {a_url, b_url})
+        self.assertEqual(history[a_url].destination, "/library/a-series")
+        self.assertEqual(history[b_url].destination, "/srv/b/series/season-1")
+        self.assertEqual({s.result for s in history.values()}, {"ok"})
 
     def test_send_posts_torrent_and_records_history(self):
         self._import_included()
@@ -1617,7 +1709,7 @@ class MainWindowTests(unittest.TestCase):
         assert catalog is not None
 
         def uncheck_only(*_args, **_kwargs):
-            catalog.clear_included(str(source.resolve()))
+            catalog.clear_included(str(source.resolve()), self.base_url)
             return QMessageBox.StandardButton.Yes
 
         with mock.patch("qbt.app.QMessageBox.question", side_effect=uncheck_only):
@@ -1639,7 +1731,7 @@ class MainWindowTests(unittest.TestCase):
         self.route("/api/v2/torrents/add", "Ok.")
 
         def uncheck_second(*_args, **_kwargs):
-            catalog.clear_included(str(second.resolve()))
+            catalog.clear_included(str(second.resolve()), self.base_url)
             return QMessageBox.StandardButton.Yes
 
         with mock.patch("qbt.app.QMessageBox.question", side_effect=uncheck_second):
@@ -2042,20 +2134,23 @@ class MainWindowTests(unittest.TestCase):
         self.route("/api/v2/torrents/add", "Ok.")
 
         def change_server(*_args, **_kwargs):
+            # Reasignar a otro servidor ya no «mueve» la fila: la clave es
+            # (server, source), así que la operación real de otra ventana es
+            # eliminar la pareja aprobada y crear la del servidor nuevo.
+            catalog.delete(approved.source, approved.server)
             catalog.save(replace(approved, server="http://otro-servidor:8080"))
             return QMessageBox.StandardButton.Yes
 
         with mock.patch("qbt.app.QMessageBox.question", side_effect=change_server):
             self.window._send_torrents()
-            self.assertTrue(wait_until(lambda: not self.window.busy))
 
         self.assertEqual([r for r in self.requests() if r["method"] == "POST"], [])
-        sends = catalog.list_sends()
-        self.assertEqual([send.result for send in sends], ["error"])
-        self.assertIn("servidor", sends[0].message)
-        self.assertIn("confirmar", sends[0].message)
-        self.assertEqual(sends[0].server, self.base_url)
-        self.assertEqual(catalog.list_records()[0].server, "http://otro-servidor:8080")
+        self.assertEqual(catalog.list_sends(), [])
+        text = self.window.local_status_label.text()
+        self.assertIn("No se envió ninguno", text)
+        self.assertIn("ya no está en el catálogo", text)
+        remaining = catalog.list_records()
+        self.assertEqual([r.server for r in remaining], ["http://otro-servidor:8080"])
 
     def test_sent_record_cannot_be_resent_even_if_included_is_forced(self):
         self._import_included()

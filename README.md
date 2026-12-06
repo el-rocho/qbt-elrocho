@@ -15,15 +15,18 @@ forma parte del catálogo: no aparece, no se clasifica, no se envía y no
 interviene en el estado, los filtros ni las acciones. Consultar qBittorrent o
 las carpetas del servidor tampoco incorpora torrents a la lista local.
 
-**Versión 0.2.2.** La interfaz mantiene la revisión local de
+**Versión 0.2.3.** La interfaz mantiene la revisión local de
 `.torrent`, las consultas de solo lectura a la Web API (versión, lista de
 torrents, contenido del nivel inmediato de los directorios configurados y un
 índice recursivo temporal de hasta tres niveles) y el envío de torrents
-aprobados por lote. La revisión local puede filtrarse por estado, tipo y fecha
-del último envío correcto sin alterar sus datos. Conserva en SQLite la revisión
-local, sus correcciones, destinos elegidos y el historial de envíos, y en un
-JSON aparte la URL y los directorios de descarga. No hay vigilancia; las
-consultas del servidor siguen siendo temporales.
+aprobados por lote. El catálogo SQLite usa el esquema 5: la identidad de una
+revisión es la pareja (servidor, ruta), de modo que el mismo `.torrent` puede
+revisarse y enviarse por separado en cada servidor. La revisión local puede
+filtrarse por estado, tipo y fecha del último envío correcto sin alterar sus
+datos. Conserva en SQLite la revisión local, sus correcciones, destinos elegidos
+y el historial de envíos, y en un JSON aparte la URL y los directorios de
+descarga. No hay vigilancia; las consultas del servidor siguen siendo
+temporales.
 
 **Subcarpeta por directorio:** «Configurar carpetas» incluye una casilla
 **Subcarpeta** en cada fila: la opción pertenece al directorio, así que dos
@@ -88,6 +91,17 @@ ruta (doble clic sobre una fila o «Añadir» en «Configurar carpetas», y dobl
 clic sobre una fila en «Archivos locales»); los directorios y los destinos se
 asocian al servidor donde se definieron y no se mezclan entre instalaciones.
 
+**Una sola URL por instalación.** La aplicación identifica el servidor por la
+URL guardada: solo se ignoran los espacios exteriores y la barra final. Dos
+formas de la misma instalación —`http://localhost:8080` frente a
+`http://127.0.0.1:8080`, el nombre DNS frente a la IP, o mayúsculas distintas en
+el host— son servidores distintos para el catálogo. Si alterna entre alias, las
+revisiones, los directorios y el historial de esa instalación quedarán
+separados, y el mismo `.torrent` podría revisarse y enviarse dos veces. Elija
+una dirección y úsela siempre; para unificar alias, muestre el antiguo, quite
+sus revisiones (los `.torrent` del disco no se tocan) y vuelva a añadirlas con
+la URL definitiva.
+
 ## Interfaz
 
 La cabecera de la aplicación muestra el logo y el nombre con su versión.
@@ -103,13 +117,15 @@ títulos de pestaña ampliados y mayor separación respecto a la cabecera de con
   aunque esté en el disco. Muestra solo las revisiones asociadas al servidor
   conectado; al cambiar de URL se ocultan las de otros
   servidores (que se conservan) y el contador indica cuántas quedan fuera de la
-  vista. Volver a añadir un archivo que ya está en el catálogo con otro servidor
-  no lo mueve ni modifica esa revisión: el mensaje de estado dice en qué
-  servidor está. Añadir un archivo que los filtros activos ocultan también se
-  avisa. El botón «Diagnóstico» abre el registro de importaciones. Botones
-  «Quitar selección» y «Limpiar todo» eliminan revisiones del servidor activo
-  del catálogo local **sin borrar los archivos .torrent del disco**; «Limpiar
-  todo» pide confirmación. Los archivos
+  vista. Volver a añadir la misma ruta desde otro servidor crea una revisión
+  independiente para ese servidor: no traslada ni modifica la del anterior y
+  cada una conserva sus propios título, destino, historial de envío e
+  «Incluir». La identidad es la pareja (servidor, ruta). Añadir un archivo que
+  los filtros activos ocultan también se avisa. El botón «Diagnóstico» del
+  diálogo **Configuración** abre el registro de importaciones, también en modo
+  sin conexión. Los botones «Quitar selección» y «Limpiar todo» eliminan
+  revisiones del servidor activo del catálogo local **sin borrar los archivos
+  .torrent del disco**; «Limpiar todo» pide confirmación. Los archivos
   originales no se modifican y marcar una fila **no envía ni aprueba un lote**.
   Las tablas remotas continúan sin permitir edición. La columna **Nº** permite
   ordenar por incorporación, de más antiguos a más recientes o al contrario;
@@ -211,8 +227,9 @@ En **Configuración**, marque «Usar usuario y contraseña de qBittorrent» solo
 el servidor lo requiere, introduzca las credenciales y pulse «Comprobar acceso y
 funciones». La contraseña se retira del campo al iniciar la comprobación; la
 sesión de prueba solo se aplica al pulsar «Guardar». Cancelar o editar los datos
-descarta esa sesión y no cambia la conexión activa. «Probar conexión» sigue
-consultando únicamente la versión, sin iniciar sesión.
+descarta esa sesión y no cambia la conexión activa. «Diagnóstico» abre el
+registro local de importaciones, no consulta la red ni sustituye a «Comprobar
+acceso y funciones».
 
 El listado de torrents requiere Web API v2; el de directorios con metadatos,
 Web API v2 desde 2.11.8. Tras comprobar y guardar la conexión se deshabilitan las
@@ -258,14 +275,15 @@ los destinos de las filas revisadas.
   del mensaje del panel local. No contiene el archivo torrent ni sus trackers,
   claves o credenciales; sí rutas de origen, identidades y metadatos revisados.
 - **Registro de importaciones:** junto al catálogo se anexa
-  `qbt-elrocho.importaciones.log`, una línea por archivo pedido con la fecha, el
-  nombre del archivo (sin su carpeta), una huella corta de la ruta, el resultado
-  y el motivo. Distingue incorporado, ya estaba, oculto por los filtros,
-  asociado a otro servidor, error de lectura y error de guardado. No contiene
-  URL, credenciales, contenido del torrent, destino ni rutas completas; se crea
-  con permisos del usuario y se anexa con bloqueo entre ventanas. El botón
-  «Diagnóstico» lo muestra y el tooltip del mensaje local indica su ruta
-  efectiva. Esta versión no lo rota ni lo borra automáticamente.
+  `qbt-elrocho.importaciones.log`, una línea JSON por archivo pedido con la
+  fecha, el nombre del archivo (sin su carpeta), una huella corta de la ruta, el
+  resultado y el motivo. Distingue incorporado, ya estaba, oculto por los
+  filtros, error de lectura y error de guardado. No contiene URL, credenciales,
+  contenido del torrent, destino ni rutas completas; se crea con permisos del
+  usuario y se anexa con bloqueo entre ventanas. **Configuración →
+  «Diagnóstico»** lo muestra en solo lectura, con la ruta efectiva y las últimas
+  200 entradas, también en modo sin conexión: solo lee el archivo local y no
+  contacta con el servidor. Esta versión no lo rota ni lo borra automáticamente.
 - **Correcciones:** Tipo es un selector; Título y Temporada se editan con doble
   clic o F2. La clasificación parte del nombre del archivo y es conservadora:
   no decide que un nombre desconocido sea una película. Reconoce una serie por
@@ -368,14 +386,30 @@ los destinos de las filas revisadas.
   guardado se asocia a la URL del servidor con la que se definió; al cambiar de
   instalación solo se ofrecen y consultan los del servidor activo. Cada revisión
   del catálogo también se asocia al servidor con el que se añadió, y la sección
-  Archivos locales solo muestra las del servidor activo. Las revisiones y
-  destinos guardados con una versión anterior quedaban «sin servidor»; al abrir
-  esta versión se eliminan del catálogo local (los archivos `.torrent` del disco
-  no se tocan), porque no pueden atribuirse con seguridad a un servidor. La
-  aplicación no crea subcarpetas de temporada: con la opción activada solo añade
-  una carpeta de título al `savepath`. El servidor sigue aplicando su
-  configuración y la estructura propia del torrent, de modo que puede aparecer
-  una carpeta doble; la aplicación no mueve datos ya descargados.
+  Archivos locales solo muestra las del servidor activo. La identidad de una
+  revisión es la pareja (servidor, ruta): añadir el mismo `.torrent` en otro
+  servidor crea una revisión propia, y quitarla, desmarcarla o enviarla no
+  afecta a la del otro. Las revisiones guardadas con un catálogo v1 o v2 no
+  tenían servidor asociado y quedaban «sin servidor»; al abrir esta versión se
+  eliminan esas filas del catálogo local (los archivos `.torrent` del disco no
+  se tocan), porque no pueden atribuirse con seguridad a un servidor. Las filas
+  «sin servidor» de un catálogo v3 o v4 se conservan: solo se muestran en modo
+  sin conexión y, con un servidor activo, quedan fuera de la vista igual que
+  las de otro servidor. La aplicación no crea
+  subcarpetas de temporada: con la opción activada solo añade una carpeta de
+  título al `savepath`. El servidor sigue aplicando su configuración y la
+  estructura propia del torrent, de modo que puede aparecer una carpeta doble;
+  la aplicación no mueve datos ya descargados.
+
+  **Migración del catálogo:** al abrir esta versión, un catálogo anterior pasa
+  al esquema 5 en una única transacción: recrea la tabla `records` con clave
+  primaria (servidor, ruta), conserva el orden visible de las filas y no toca el
+  historial de envíos. Si otra ventana mantiene bloqueado el catálogo —al leer
+  la versión o al migrar—, espera hasta 30 s; si no puede completarla, no deja
+  el catálogo a medias y muestra el error. No hay
+  vuelta atrás: las versiones anteriores no abren un catálogo v5, así que cierre
+  la aplicación y copie `qbt-elrocho.sqlite3` antes de actualizar o de volver a
+  una versión previa.
 - **Identidad exacta:** calcula el infohash sobre los bytes originales del
   diccionario `info`: SHA1 en v1, SHA256 en v2 y ambas identidades en híbridos.
   Archivos con distinto nombre pero la misma identidad son duplicados. La

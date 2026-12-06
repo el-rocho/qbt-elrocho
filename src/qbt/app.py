@@ -52,7 +52,7 @@ from .directory_index import (
     merge_cached_entries,
     merge_indexes,
 )
-from .local_review import LocalReviewPanel
+from .local_review import LocalReviewPanel, import_log_path_for
 from .qbittorrent import QBittorrentAuthError, QBittorrentClient, QBittorrentError
 from .style import TABLE_SELECTION_QSS
 from .status import MAX_REMOTE_TORRENTS, identities_match
@@ -633,7 +633,13 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
     def _render(self) -> None:
         super()._render()
         table = self.table
-        records = {record.source: record for record in self._records}
+        # La tabla solo dibuja las filas del servidor activo; la misma ruta
+        # puede existir en otro servidor con otro historial y no debe sustituir
+        # a la fila visible al buscar por ruta.
+        records = {
+            record.source: record for record in self._records
+            if record.server == self._server()
+        }
         sorting_enabled = table.isSortingEnabled()
         table.setSortingEnabled(False)
         # Cambiar el texto de una celda no debe disparar el editor ni reordenar
@@ -684,6 +690,7 @@ class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings | None = None, catalog_path=None) -> None:
         super().__init__()
         self._settings = settings if settings is not None else _create_settings()
+        self._import_log_path = import_log_path_for(self._settings, catalog_path)
         self._config_path: Path | None = None
         self._app_config = AppConfig()
         self._config_load_error = ""
@@ -1175,7 +1182,7 @@ class MainWindow(QMainWindow):
 
     def _label_for_context(self, context: str) -> QLabel:
         """Etiqueta de origen de la consulta, no la pestaña visible al responder."""
-        if context in {"setup", "setup_access"} and self._setup_dialog is not None:
+        if context == "setup_access" and self._setup_dialog is not None:
             return self._setup_dialog.status_label
         if context == "torrents":
             return self.torrents_status_label
@@ -1711,17 +1718,31 @@ class MainWindow(QMainWindow):
         # pueden enviarse; la copia mostrada en el diálogo se conserva como la
         # versión aprobada. El despacho la comparará con la vigente y omitirá
         # cualquier cambio crítico en vez de enviar algo no aprobado.
-        fresh = {record.source for record in self.local_group.included_records()}
+        fresh = {
+            (record.source, record.server)
+            for record in self.local_group.included_records()
+        }
         approved_records = []
         dropped = []
         for record in records:
-            if record.source in fresh:
+            if record.server != self._current_server():
+                # La URL identifica la instalación de destino: si cambió, la
+                # fila aprobada pertenece a otro servidor y no se envía aquí.
+                dropped.append((
+                    None,
+                    f"send:{record.source}",
+                    f"No se envió {_display_text(Path(record.source).name)}: "
+                    "el servidor activo cambió después de la confirmación. "
+                    "Revise la revisión en el servidor correspondiente.",
+                ))
+                continue
+            if (record.source, record.server) in fresh:
                 approved_records.append(record)
                 continue
-            # Una fila que ya no es enviable puede seguir existiendo con otro
-            # servidor (o identidad): entra en el lote para registrar el fallo
-            # y pedir una nueva confirmación en vez de desaparecer en silencio.
-            current = self.local_group.current_record(record.source)
+            # Una fila que ya no es enviable puede seguir existiendo con otra
+            # identidad: entra en el lote para registrar el fallo y pedir una
+            # nueva confirmación en vez de desaparecer en silencio.
+            current = self.local_group.current_record(record.source, record.server)
             if current is not None and _send_approval_changes(record, current):
                 approved_records.append(record)
                 continue
@@ -1806,6 +1827,14 @@ class MainWindow(QMainWindow):
             raise QBittorrentError(
                 "La revisión ya no está disponible; no se envió el torrent"
             )
+        # El cliente se construyó con la URL activa. Si no coincide con el
+        # servidor de la revisión aprobada, se trata de otra instalación y no
+        # se sube el archivo.
+        if record.server != client.base_url:
+            raise QBittorrentError(
+                "El servidor activo cambió y no coincide con la revisión "
+                "aprobada; no se envió el torrent"
+            )
         path = Path(record.source)
         try:
             content = path.read_bytes()
@@ -1859,9 +1888,10 @@ class MainWindow(QMainWindow):
         if self._setup_dialog is None or not self._setup_dialog.isVisible():
             if self._setup_dialog is not None:
                 self._setup_dialog.deleteLater()
-            self._setup_dialog = ConnectionDialog(self._app_config, self)
+            self._setup_dialog = ConnectionDialog(
+                self._app_config, self, import_log_path=self._import_log_path
+            )
             self._setup_dialog.save_button.clicked.connect(self._save_connection_config)
-            self._setup_dialog.test_button.clicked.connect(self._test_connection)
             self._setup_dialog.access_button.clicked.connect(self._check_access)
             for signal in (
                 self._setup_dialog.url_edit.textChanged,
@@ -1875,22 +1905,8 @@ class MainWindow(QMainWindow):
         self._setup_dialog.show()
         self._setup_dialog.raise_()
 
-    def _test_connection(self) -> None:
-        dialog = self._setup_dialog
-        if (dialog is None or self.busy or self._closing
-                or dialog.mode_combo.currentData() == "offline"):
-            return
-        try:
-            url = validate_base_url(dialog.url_edit.text())
-        except ValueError as exc:
-            dialog.status_label.setText(str(exc))
-            return
-        self._dispatch_query(lambda client: client.version(), "setup",
-                             "Comprobando conexión…",
-                             QBittorrentClient(url, timeout=QUERY_TIMEOUT))
-
     def _cancel_connection_test(self) -> None:
-        if self._active_context in {"setup", "setup_access"}:
+        if self._active_context == "setup_access":
             self.cancel_query()
         elif not self.busy:
             self._discard_setup_session()
@@ -2019,7 +2035,18 @@ class MainWindow(QMainWindow):
                         "la copia aprobada de esta revisión; no se envía a ciegas.",
                     )
                     continue
-                current = self.local_group.current_record(source)
+                if approved.server != self._current_server():
+                    # La URL activa identifica otra instalación: la copia
+                    # aprobada no puede enviarse a un servidor distinto aunque
+                    # la ruta local sea la misma.
+                    self._skip_batch_item(
+                        context,
+                        f"No se envió {_display_text(Path(source).name)}: la "
+                        "revisión pertenece a otro servidor y el servidor activo "
+                        "cambió. No se envía a una instalación distinta.",
+                    )
+                    continue
+                current = self.local_group.current_record(source, approved.server)
                 if current is None:
                     self._skip_batch_item(
                         context,
@@ -2039,7 +2066,7 @@ class MainWindow(QMainWindow):
                     self._show_error(message, context)
                     self._record_batch_outcome(False, context, message)
                     continue
-                if self.local_group.send_blocked(source):
+                if self.local_group.send_blocked(source, approved.server):
                     self._skip_batch_item(
                         context, self._send_omission_message(source, current)
                     )
@@ -2266,7 +2293,7 @@ class MainWindow(QMainWindow):
                 "Compatibilidad según versión; no comprueba permisos de carpetas ni de escritura. "
                 "Pulse Guardar para aplicar esta conexión.", context,
             )
-        elif context in {"version", "setup"}:
+        elif context == "version":
             self._show_status(f"Conectado. Versión de qBittorrent: {payload}", context)
         elif context == "torrents":
             self._fill_torrents(payload)
@@ -2284,8 +2311,9 @@ class MainWindow(QMainWindow):
                 if audited:
                     # Desmarcado dirigido: no reescribe otros campos ni
                     # recrea una fila que otra ventana quitó mientras el POST
-                    # estaba en vuelo. El historial ya la bloquea para enviar.
-                    self.local_group._clear_included(record.source)
+                    # estaba en vuelo. Se acota al servidor de la revisión
+                    # enviada, no al activo en este instante.
+                    self.local_group._clear_included(record.source, record.server)
                     self.local_group._render()
                 if audited and self.local_group._last_save_error is None:
                     self._show_status(
@@ -2330,7 +2358,7 @@ class MainWindow(QMainWindow):
         message = str(error)
         if context == "setup_access":
             self._discard_setup_session()
-        elif context != "setup" and _is_auth_error(error):
+        elif _is_auth_error(error):
             if self._client is not None:
                 self._client.clear_session()
             self._capabilities = None
@@ -2381,7 +2409,7 @@ class MainWindow(QMainWindow):
         self._cancel_requested = False
         self._send_cancelled = False
         self._set_busy(False)
-        if cancelled and context in {"setup", "setup_access"}:
+        if cancelled and context == "setup_access":
             self._discard_setup_session()
         if send_stopped:
             self._show_neutral(

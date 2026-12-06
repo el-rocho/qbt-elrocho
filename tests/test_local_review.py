@@ -1808,7 +1808,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertFalse(saved.included)
         self.assertTrue(second.local_group._send_locked(saved))
 
-    def test_edit_by_source_is_ignored_when_the_row_belongs_to_another_server(self):
+    def test_editing_one_server_row_does_not_touch_the_homonymous_row(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
         window = self.window()
@@ -1818,19 +1818,22 @@ class LocalReviewTests(unittest.TestCase):
         catalog = window.local_group._catalog
         assert catalog is not None
         record = next(r for r in catalog.list_records() if r.source == path)
-        # Otra ventana reasoció la misma ruta a otro servidor; la tabla de
-        # esta ventana aún muestra la fila antigua.
+        # Otra ventana creó la misma ruta para otro servidor; la fila de A no
+        # deja de existir ni se convierte en la de B.
         catalog.save(replace(record, server="http://servidor-b",
+                             title="Título B",
                              destination="/library/series/otra-carpeta"))
 
         window.local_group._change(
             path, title="Título intruso", destination="/library/movies/intruso"
         )
 
-        saved = next(r for r in catalog.list_records() if r.source == path)
-        self.assertEqual(saved.server, "http://servidor-b")
-        self.assertEqual(saved.title, record.title)
-        self.assertEqual(saved.destination, "/library/series/otra-carpeta")
+        saved = {r.server: r for r in catalog.list_records() if r.source == path}
+        self.assertEqual(set(saved), {"http://servidor-a", "http://servidor-b"})
+        self.assertEqual(saved["http://servidor-a"].title, "Título intruso")
+        self.assertEqual(saved["http://servidor-a"].destination, "/library/movies/intruso")
+        self.assertEqual(saved["http://servidor-b"].title, "Título B")
+        self.assertEqual(saved["http://servidor-b"].destination, "/library/series/otra-carpeta")
 
     def test_remove_selected_does_not_delete_a_row_of_another_server(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
@@ -1851,6 +1854,125 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(len(remaining), 1)
         self.assertEqual(remaining[0].server, "http://servidor-b")
         self.assertEqual(window.local_table.rowCount(), 0)
+
+    def test_same_path_can_have_independent_reviews_on_two_servers(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        path = str(source.resolve())
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        group = window.local_group
+        group._change(path, title="Título de A")
+
+        window.url_edit.setText("http://servidor-b")
+        window.import_files([str(source)])
+
+        by_server = {r.server: r for r in group._records if r.source == path}
+        self.assertEqual(set(by_server), {"http://servidor-a", "http://servidor-b"})
+        self.assertEqual(by_server["http://servidor-a"].title, "Título de A")
+        self.assertNotEqual(by_server["http://servidor-b"].title, "Título de A")
+
+        # Editar B no reescribe A.
+        group._change(path, title="Título de B")
+        by_server = {r.server: r for r in group._records if r.source == path}
+        self.assertEqual(by_server["http://servidor-a"].title, "Título de A")
+        self.assertEqual(by_server["http://servidor-b"].title, "Título de B")
+
+        # Desmarcar y borrar B tampoco alcanza a A.
+        group._clear_included(path, "http://servidor-b")
+        by_server = {r.server: r for r in group._records if r.source == path}
+        self.assertTrue(by_server["http://servidor-a"].included)
+        self.assertFalse(by_server["http://servidor-b"].included)
+        assert group._catalog is not None
+        self.assertTrue(group._catalog.delete(path, "http://servidor-b"))
+        remaining = group._catalog.list_records()
+        self.assertEqual(
+            [(r.server, r.source) for r in remaining],
+            [("http://servidor-a", path)],
+        )
+
+    def test_a_stale_callback_for_another_server_cannot_edit_the_active_row(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        path = str(source.resolve())
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        group = window.local_group
+        group._change(path, title="Título de A")
+        window.url_edit.setText("http://servidor-b")
+        window.import_files([str(source)])
+        group._change(path, title="Título de B")
+
+        # Una señal capturada al dibujar A llega tarde, ya con B activo.
+        group._change(path, "http://servidor-a", title="Intruso")
+
+        by_server = {r.server: r for r in group._records if r.source == path}
+        self.assertEqual(by_server["http://servidor-a"].title, "Título de A")
+        self.assertEqual(by_server["http://servidor-b"].title, "Título de B")
+        # La misma señal, con su servidor correcto, sí edita solo esa fila.
+        group._change(path, "http://servidor-b", title="Título de B corregido")
+        by_server = {r.server: r for r in group._records if r.source == path}
+        self.assertEqual(by_server["http://servidor-a"].title, "Título de A")
+        self.assertEqual(by_server["http://servidor-b"].title, "Título de B corregido")
+
+    def test_send_history_is_scoped_by_server_for_the_same_path(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        path = str(source.resolve())
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        window.url_edit.setText("http://servidor-b")
+        window.import_files([str(source)])
+        group = window.local_group
+        by_server = {r.server: r for r in group._records if r.source == path}
+
+        group.record_send(
+            by_server["http://servidor-a"], "http://servidor-a",
+            "2026-12-04T10:00:00+00:00", "ok",
+        )
+
+        # Un envío a A no bloquea ni marca la revisión homónima de B.
+        self.assertTrue(group._is_sent(by_server["http://servidor-a"]))
+        self.assertFalse(group._is_sent(by_server["http://servidor-b"]))
+        window.url_edit.setText("http://servidor-a")
+        self.assertIsNone(group.send_record(path, "http://servidor-a"))
+        window.url_edit.setText("http://servidor-b")
+        self.assertEqual(
+            group.send_record(path, "http://servidor-b").server,
+            "http://servidor-b",
+        )
+
+        # Desmarcar A desde B solo cambia la fila de A.
+        group._clear_included(path, "http://servidor-a")
+        stored = {r.server: r for r in group._catalog.list_records() if r.source == path}
+        self.assertFalse(stored["http://servidor-a"].included)
+        self.assertTrue(stored["http://servidor-b"].included)
+
+    def test_unreadable_reimport_in_another_server_does_not_mark_the_other_review(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        path = str(source.resolve())
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        group = window.local_group
+        group._change(path, title="Título de A")
+        source.write_bytes(b"no es bencode")
+
+        window.url_edit.setText("http://servidor-b")
+        window.import_files([str(source)])
+
+        by_server = {r.server: r for r in group._records if r.source == path}
+        self.assertEqual(by_server["http://servidor-a"].title, "Título de A")
+        self.assertEqual(by_server["http://servidor-a"].error, "")
+        self.assertNotEqual(by_server["http://servidor-b"].error, "")
+        self.assertEqual(
+            group._catalog.list_records().__len__(),
+            len([r for r in group._catalog.list_records() if r.source == path]),
+        )
 
     def test_clear_all_removes_only_rows_of_the_active_server(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
@@ -1878,6 +2000,180 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual([r.source for r in remaining], [str(source.resolve())])
         self.assertEqual(window.local_table.rowCount(), 0)
 
+    def test_reimporting_offline_does_not_duplicate_a_review_of_a_server(self):
+        # Compatibilidad sin conexión con la misma ruta: la revisión de A sigue
+        # guardada, no aparece en la tabla sin conexión y reimportar el archivo
+        # no crea un duplicado «sin servidor».
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        path = str(source.resolve())
+        group = window.local_group
+        group._change(path, title="Título de A")
+
+        window._app_config = replace(window._app_config, connection_mode="offline")
+        group.refresh()
+        self.assertEqual(window.local_table.rowCount(), 0)
+        self.assertIn("1 de otro servidor", group.count_label.text())
+
+        window.import_files([str(source)])
+
+        catalog = group._catalog
+        assert catalog is not None
+        stored = [r for r in catalog.list_records() if r.source == path]
+        self.assertEqual([r.server for r in stored], ["http://servidor-a"])
+        self.assertEqual(stored[0].title, "Título de A")
+        self.assertEqual(window.local_table.rowCount(), 0)
+        message = group.status_label.text()
+        self.assertIn(source.name, message)
+        self.assertIn("http://servidor-a", message)
+
+        # Al recuperar la conexión la revisión sigue intacta y visible.
+        window._app_config = replace(window._app_config, connection_mode="local")
+        group.refresh()
+        self.assertEqual(window.local_table.rowCount(), 1)
+        title_item = window.local_table.item(0, 2)
+        assert title_item is not None
+        self.assertEqual(title_item.text(), "Título de A")
+
+    def test_offline_mode_cannot_edit_uncheck_remove_or_clear_another_servers_rows(self):
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        path = str(source.resolve())
+        group = window.local_group
+        catalog = group._catalog
+        assert catalog is not None
+        before = next(r for r in catalog.list_records() if r.source == path)
+
+        window._app_config = replace(window._app_config, connection_mode="offline")
+        group.refresh()
+
+        # Ni la edición sin servidor ni una señal tardía con el servidor de la
+        # fila alcanzan a la revisión de A.
+        group._change(path, title="Intruso sin conexión")
+        group._change(path, "http://servidor-a", title="Señal tardía")
+        with mock.patch(
+            "qbt.local_review.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            group.clear_all()
+        window.local_table.selectRow(0)
+        group.remove_selected()
+
+        stored = next(r for r in catalog.list_records() if r.source == path)
+        self.assertEqual(stored, before)
+        self.assertEqual(question.call_count, 0)
+        # Sin conexión no se puede enviar una revisión de un servidor.
+        self.assertIsNone(group.send_record(path))
+        self.assertTrue(group.send_blocked(path))
+        self.assertEqual(group.included_records(), [])
+
+    def test_two_windows_edit_the_same_path_on_two_servers_without_mixing(self):
+        # Dos ventanas sobre el mismo catálogo, cada una en un servidor: las
+        # ediciones y el borrado de una no alcanzan a la fila homónima de la
+        # otra, y cada ventana solo dibuja la suya.
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        path = str(source.resolve())
+        first, second = self.window(), self.window()
+        first.url_edit.setText("http://servidor-a")
+        second.url_edit.setText("http://servidor-b")
+        first.import_files([str(source)])
+        second.import_files([str(source)])
+
+        first.local_group._change(path, title="Título de A")
+        second.local_group._change(path, title="Título de B")
+        first.local_group._change(path, "http://servidor-a",
+                                  destination="/library/movies/para-a")
+        second.local_group._change(path, "http://servidor-b",
+                                   destination="/library/series/para-b")
+
+        catalog = first.local_group._catalog
+        assert catalog is not None
+        by_server = {
+            r.server: r for r in catalog.list_records() if r.source == path
+        }
+        self.assertEqual(set(by_server), {"http://servidor-a", "http://servidor-b"})
+        self.assertEqual(by_server["http://servidor-a"].title, "Título de A")
+        self.assertEqual(by_server["http://servidor-a"].destination,
+                         "/library/movies/para-a")
+        self.assertEqual(by_server["http://servidor-b"].title, "Título de B")
+        self.assertEqual(by_server["http://servidor-b"].destination,
+                         "/library/series/para-b")
+        self.assertEqual(first.local_table.rowCount(), 1)
+        self.assertEqual(second.local_table.rowCount(), 1)
+        first_title = first.local_table.item(0, 2)
+        second_title = second.local_table.item(0, 2)
+        assert first_title is not None and second_title is not None
+        self.assertEqual(first_title.text(), "Título de A")
+        self.assertEqual(second_title.text(), "Título de B")
+
+        # Quitar en la ventana de A deja intacta la fila de B, que sigue
+        # dibujada en la otra ventana.
+        first.local_table.selectRow(0)
+        first.local_group.remove_selected()
+        second.local_group.refresh()
+        remaining = catalog.list_records()
+        self.assertEqual(
+            [(r.server, r.title) for r in remaining],
+            [("http://servidor-b", "Título de B")],
+        )
+        self.assertEqual(second.local_table.rowCount(), 1)
+        refreshed_title = second.local_table.item(0, 2)
+        assert refreshed_title is not None
+        self.assertEqual(refreshed_title.text(), "Título de B")
+
+    def test_a_serverless_review_and_a_server_review_of_the_same_path_stay_independent(self):
+        # Una revisión hecha sin conexión no se atribuye en silencio a un
+        # servidor al conectar: la misma ruta pasa a tener una fila «sin
+        # servidor» y otra del servidor, cada una con su estado.
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        path = str(source.resolve())
+        window.url_edit.setText("")
+        window.import_files([str(source)])
+        group = window.local_group
+        group._change(path, title="Título sin conexión")
+
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+
+        catalog = group._catalog
+        assert catalog is not None
+        by_server = {r.server: r for r in catalog.list_records() if r.source == path}
+        self.assertEqual(set(by_server), {"", "http://servidor-a"})
+        self.assertEqual(by_server[""].title, "Título sin conexión")
+        self.assertNotEqual(by_server["http://servidor-a"].title, "Título sin conexión")
+        self.assertEqual(window.local_table.rowCount(), 1)
+        self.assertIn("1 de otro servidor", group.count_label.text())
+
+    def test_title_and_destination_in_the_same_edit_keep_the_explicit_destination(self):
+        # Un destino indicado junto al título no es una propuesta automática:
+        # el recálculo por título no debe descartarlo.
+        source = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        window = self.window()
+        window.url_edit.setText("http://servidor-a")
+        window.import_files([str(source)])
+        path = str(source.resolve())
+        group = window.local_group
+
+        group._change(path, title="Título corregido",
+                      destination="/library/series/elegida")
+
+        catalog = group._catalog
+        assert catalog is not None
+        stored = next(r for r in catalog.list_records() if r.source == path)
+        self.assertEqual(stored.title, "Título corregido")
+        self.assertEqual(stored.destination, "/library/series/elegida")
+        self.assertEqual(stored.confidence, "manual")
+
     def test_included_records_reflects_delete_uncheck_and_destination_from_another_window(self):
         # La copia dibujada no decide el envío: se relee el catálogo justo
         # antes. Una fila quitada o desmarcada en otra ventana no se envía, y
@@ -1902,7 +2198,8 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(records[0].destination, "/library/serie-b")
         self.assertEqual(first.local_group.send_record(path), records[0])
 
-        second.local_group._catalog.delete(path)
+        assert second.local_group._catalog is not None
+        second.local_group._catalog.delete(path, "http://servidor-a")
         self.assertEqual(first.local_group.included_records(), [])
         self.assertTrue(first.local_group.send_blocked(path))
         self.assertIsNone(first.local_group.send_record(path))
@@ -1940,7 +2237,8 @@ class LocalReviewTests(unittest.TestCase):
         stale = next(r for r in first.local_group._records if r.source == path)
         first._send_records = {path: stale}
         first._active_id = 102
-        second.local_group._catalog.delete(path)
+        assert second.local_group._catalog is not None
+        second.local_group._catalog.delete(path, "http://servidor-a")
 
         first._on_success(102, f"send:{path}", None)
 

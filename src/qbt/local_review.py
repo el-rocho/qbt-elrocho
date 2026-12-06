@@ -122,6 +122,21 @@ _LOG_REASON_LABELS = {
 }
 
 
+def import_log_path_for(settings=None, catalog_path=None) -> Path | None:
+    """Ruta del registro a partir de la configuración o del catálogo.
+
+    Es la vía reutilizable fuera del panel: la ventana principal puede ofrecer
+    el visor en modo sin conexión porque solo necesita el catálogo local, nunca
+    una URL ni una sesión. ``None`` significa que el catálogo vive en memoria y
+    no hay archivo que consultar.
+    """
+    if catalog_path is None:
+        if settings is None or not hasattr(settings, "fileName"):
+            return None
+        catalog_path = Path(settings.fileName()).with_suffix(".sqlite3")
+    return log_path_for_catalog(catalog_path)
+
+
 class ImportLogDialog(QDialog):
     """Vista de solo lectura del registro diagnóstico de importaciones."""
 
@@ -283,6 +298,10 @@ class IncludeSortItem(QTableWidgetItem):
 
 
 _ORDER_ROLE = Qt.ItemDataRole.UserRole + 1
+# Servidor de la fila dibujada. La identidad de una revisión es la pareja
+# (servidor, ruta): una misma ruta puede existir en varios servidores y ninguna
+# acción diferida debe alcanzar a la fila de otro servidor.
+_SERVER_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 class OrderSortItem(QTableWidgetItem):
@@ -594,12 +613,6 @@ class LocalReviewPanel(QGroupBox):
         info_row = QHBoxLayout()
         info_row.addWidget(self.count_label)
         info_row.addWidget(self.status_label, 1)
-        # El registro explica por qué un archivo pedido no aparece en la tabla.
-        # Es de solo lectura y no contiene credenciales ni contenido.
-        self.log_button = QPushButton("Diagnóstico")
-        self.log_button.setAccessibleName("Ver registro de importaciones")
-        self.log_button.clicked.connect(self._show_import_log)
-        info_row.addWidget(self.log_button)
         layout.addLayout(info_row)
         self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
@@ -640,13 +653,10 @@ class LocalReviewPanel(QGroupBox):
             catalog_path = (Path(settings.fileName()).with_suffix(".sqlite3")
                             if hasattr(settings, "fileName") else ":memory:")
         # El registro vive junto al catálogo. Si el catálogo es en memoria no
-        # hay archivo que consultar y el botón lo explica.
-        self.import_log_path = log_path_for_catalog(catalog_path)
+        # hay archivo que consultar; el visor se ofrece desde la configuración
+        # de la ventana para que siga disponible en modo sin conexión.
+        self.import_log_path = import_log_path_for(settings, catalog_path)
         self._import_log = ImportLog(self.import_log_path)
-        self.log_button.setToolTip(
-            f"Ver el registro de importaciones: "
-            f"{self.import_log_path or 'no disponible sin catálogo en disco'}"
-        )
         try:
             self._catalog = Catalog(catalog_path)
             self._records = self._catalog.list_records()
@@ -1037,7 +1047,7 @@ class LocalReviewPanel(QGroupBox):
             return False
         for record in list(self._visible_records()):
             if record.included and self._send_locked(record):
-                if not self._clear_included(record.source):
+                if not self._clear_included(record.source, record.server):
                     return False
         return True
 
@@ -1082,17 +1092,17 @@ class LocalReviewPanel(QGroupBox):
         self._reconcile_locks()
         self._render()
 
-    def _clear_included(self, source: str) -> bool:
-        """Desmarca «Incluir» en el catálogo sin tocar el resto del registro.
+    def _clear_included(self, source: str, server: str) -> bool:
+        """Desmarca «Incluir» de la fila (``server``, ``source``) únicamente.
 
         No inserta: si la fila ya no existe, no la recrea. Actualiza en memoria
-        solo el campo ``included`` de la copia conocida, porque los demás
-        campos podrían proceder de otra ventana.
+        solo la copia de esa pareja, porque la misma ruta puede pertenecer a
+        otro servidor con un estado independiente y no debe desmarcarse.
         """
         if self._catalog is None:
             return True
         try:
-            self._catalog.clear_included(source)
+            self._catalog.clear_included(source, server)
         except CatalogError as exc:
             self._last_save_error = (
                 f"No se pudo desmarcar la fila; se conserva el último valor "
@@ -1101,25 +1111,34 @@ class LocalReviewPanel(QGroupBox):
             self._error(self._last_save_error)
             return False
         self._records = [
-            replace(record, included=False) if record.source == source else record
+            replace(record, included=False)
+            if record.source == source and record.server == server else record
             for record in self._records
         ]
         return True
 
-    def send_record(self, source: str) -> LocalRecord | None:
-        """Registro vigente que aún puede enviarse, leído justo ahora.
+    def send_record(self, source: str, server: str | None = None) -> LocalRecord | None:
+        """Registro vigente de (``server``, ``source``) que aún puede enviarse.
 
         Relee catálogo e historial para no decidir con una copia obsoleta: otra
-        ventana pudo eliminar la fila, desmarcarla o cambiar su destino. Una
-        lectura fallida devuelve ``None`` (falla cerrado). El llamador debe
-        enviar exactamente este registro, no el capturado antes.
+        ventana pudo eliminar la fila, desmarcarla o cambiar su destino. Por
+        defecto se usa el servidor activo; si se indica otro y ya no es el
+        activo, devuelve ``None`` para no enviar una revisión aprobada a una
+        instalación distinta. Una lectura fallida también devuelve ``None``
+        (falla cerrado). El llamador debe enviar exactamente este registro.
         """
+        target = self._server() if server is None else server
+        if target != self._server():
+            return None
         if not self._reload_records() or not self._reload_sends():
             return None
-        record = next((item for item in self._records if item.source == source), None)
+        record = next(
+            (item for item in self._records
+             if item.source == source and item.server == target),
+            None,
+        )
         if (
             record is None
-            or record.server != self._server()
             or not record.included
             or record.error
         ):
@@ -1128,21 +1147,27 @@ class LocalReviewPanel(QGroupBox):
             return None
         return record
 
-    def current_record(self, source: str) -> LocalRecord | None:
-        """Registro persistido ahora mismo, sin filtrar por servidor ni estado.
+    def current_record(self, source: str, server: str | None = None) -> LocalRecord | None:
+        """Registro persistido ahora mismo para (``server``, ``source``).
 
-        Permite comparar con la copia que el usuario aprobó: un cambio de
-        identidad, título, destino o servidor debe detectarse aunque haga que
-        ``send_record`` deje de considerarlo enviable. Una lectura fallida
-        devuelve ``None`` (falla cerrado).
+        La pareja es la identidad real: la misma ruta puede existir en varios
+        servidores con títulos, destinos o estados distintos. Por defecto se
+        consulta el servidor activo. No filtra por estado, para poder comparar
+        con la copia que el usuario aprobó. Una lectura fallida devuelve
+        ``None`` (falla cerrado).
         """
+        target = self._server() if server is None else server
         if not self._reload_records():
             return None
-        return next((item for item in self._records if item.source == source), None)
+        return next(
+            (item for item in self._records
+             if item.source == source and item.server == target),
+            None,
+        )
 
-    def send_blocked(self, source: str) -> bool:
+    def send_blocked(self, source: str, server: str | None = None) -> bool:
         """Indica si un origen ya no debe enviarse (falla cerrado sin historial)."""
-        return self.send_record(source) is None
+        return self.send_record(source, server) is None
 
     def set_remote_unreliable(self) -> None:
         """Marca la última consulta como no fiable, sin inventar ausencia.
@@ -1213,16 +1238,6 @@ class LocalReviewPanel(QGroupBox):
         )
         self.import_files(files)
 
-    def _show_import_log(self) -> None:
-        """Abre el registro diagnóstico; solo lectura y sin datos sensibles."""
-        if self.import_log_path is None:
-            self._error(
-                "No hay registro de importaciones: el catálogo no está en disco."
-            )
-            return
-        entries = self._import_log.entries(200)
-        ImportLogDialog(self.import_log_path, entries, self).exec()
-
     def _log_import(self, source: str, event: str, reason: str = "") -> None:
         """Anota un resultado; un fallo del registro no afecta a la importación."""
         if self._import_log is not None:
@@ -1268,8 +1283,14 @@ class LocalReviewPanel(QGroupBox):
                     if indexed:
                         return DestinationProposal(indexed[0], "alta" if len(indexed) == 1 else "baja")
             return remote
-        prior_records = [record for record in self._records
-                         if exclude_source is None or record.source != exclude_source]
+        prior_records = [
+            record for record in self._records
+            if not (
+                exclude_source is not None
+                and record.source == exclude_source
+                and record.server == self._server()
+            )
+        ]
         destination = propose_destination(
             kind, title, roots, prior_records, self._dir_cache(), season,
             self._server(),
@@ -1292,20 +1313,26 @@ class LocalReviewPanel(QGroupBox):
         # el registro visible aunque el orden mostrado sea otro.
         item = self.table.item(row, 0)
         source = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if not isinstance(source, str):
+        server = item.data(_SERVER_ROLE) if item is not None else None
+        if not isinstance(source, str) or not isinstance(server, str):
+            return
+        # El servidor capturado en la fila debe seguir siendo el activo: una
+        # URL distinta identifica otra instalación y no autoriza a editar sus
+        # filas aunque compartan la misma ruta local.
+        if server != self._server():
             return
         if not self._reload_records():
             return
         record = next(
             (item for item in self._records
-             if item.source == source and item.server == self._server()),
+             if item.source == source and item.server == server),
             None,
         )
         if record is None or self._edit_locked(record):
             return
         chosen = self._browser_opener(record.destination or "")
         if chosen:
-            self._choose_destination(record.source, chosen)
+            self._choose_destination(record.source, record.server, chosen)
 
     def _selected_root_destination(self, record: LocalRecord, chosen: str) -> str | None:
         """Aplica la política de subcarpeta si ``chosen`` es una raíz configurada.
@@ -1321,18 +1348,25 @@ class LocalReviewPanel(QGroupBox):
         «elegir destino»).
         """
         root = next((directory for directory in self._directories()
-                     if directory.path == chosen and directory.server == self._server()), None)
+                     if directory.path == chosen and directory.server == record.server), None)
         if root is None:
             return chosen
         proposed = propose_destination(
             root.kind, record.title, [root], (), self._dir_cache(), record.season,
-            self._server(),
+            record.server,
         )
         return proposed or None
 
-    def _choose_destination(self, source: str, chosen: str) -> None:
-        """Guarda una ruta elegida en el navegador o el desplegable."""
-        self._change(source, destination=chosen)
+    def _choose_destination(self, source: str, server: str | None = None,
+                            chosen: str | None = None) -> None:
+        """Guarda una ruta elegida en el navegador o el desplegable.
+
+        Acepta la forma histórica ``(source, chosen)`` y la actual
+        ``(source, server, chosen)``: la primera usa el servidor activo.
+        """
+        if chosen is None:
+            server, chosen = None, server
+        self._change(source, server, destination=chosen or "")
 
     def import_files(self, files: list[str]) -> None:
         # Otra ventana pudo crear, corregir, enviar o quitar filas desde el
@@ -1359,9 +1393,28 @@ class LocalReviewPanel(QGroupBox):
         # ocultación real (filtros o servidor) se decide al final, sobre las
         # filas ya guardadas; aquí solo consta el hecho de la importación.
         outcomes: dict[str, tuple[str, str]] = {}
+        server = self._server()
         for filename in files:
             source = str(Path(filename).expanduser().resolve())
-            previous = next((r for r in self._records if r.source == source), None)
+            # La fila previa es la de este servidor, no «la primera con esta
+            # ruta»: la misma ruta puede estar revisada en otra instalación y
+            # reimportarla aquí debe crear una fila propia sin tocar la ajena.
+            previous = next(
+                (r for r in self._records
+                 if r.source == source and r.server == server),
+                None,
+            )
+            other_server = next(
+                (r for r in self._records
+                 if r.source == source and r.server != server),
+                None,
+            )
+            if previous is None and server == "" and other_server is not None:
+                # «Sin servidor» no es una instalación: no se crea un duplicado
+                # serverless de una revisión ya asociada a un servidor real.
+                unchanged.append(source)
+                outcomes[source] = (EVENT_UNCHANGED, "other_server")
+                continue
             try:
                 identity = read_torrent(source)
             except TorrentError as exc:
@@ -1383,13 +1436,6 @@ class LocalReviewPanel(QGroupBox):
                     previous.info_hash_v1, previous.info_hash_v2
                 ):
                     # Reimportar la misma identidad conserva las correcciones.
-                    if previous.server != self._server():
-                        # La fila pertenece a otro servidor y aquí no se lista.
-                        # No se traslada ni se reescribe: el mensaje final dirá
-                        # en cuál está.
-                        unchanged.append(source)
-                        outcomes[source] = (EVENT_UNCHANGED, "other_server")
-                        continue
                     if previous.error and not self._set_import_state(previous, ""):
                         outcomes[source] = (EVENT_ERROR, "catalog_write_failed")
                         break
@@ -1400,7 +1446,7 @@ class LocalReviewPanel(QGroupBox):
                 v1, v2, error = identity.info_hash_v1, identity.info_hash_v2, ""
                 matches, _ = find_matches(v1, v2, proposal.title, [
                     asdict(r) for r in self._records
-                    if r.source != source and r.server == self._server()
+                    if r.source != source and r.server == server
                 ])
                 if len(matches) == 1:
                     match = matches[0]
@@ -1409,7 +1455,7 @@ class LocalReviewPanel(QGroupBox):
                                        season=match["season"], quality=match["quality"],
                                        confidence="catálogo")
                 else:
-                    identity = _best_catalog_match(self._records, proposal, self._server())
+                    identity = _best_catalog_match(self._records, proposal, server)
                     if identity is not None:
                         proposal = replace(proposal, title=identity.title, kind=identity.kind,
                                            confidence="título")
@@ -1427,7 +1473,7 @@ class LocalReviewPanel(QGroupBox):
                 else destination_proposal.confidence
             )
             included = not error and previous is None
-            if included and self._has_sent_identity(v1, v2, self._server()):
+            if included and self._has_sent_identity(v1, v2, server):
                 # Un historial correcto de este servidor prohíbe reenviar,
                 # aunque la fila se hubiera quitado y ahora se reimporte.
                 included = False
@@ -1435,15 +1481,15 @@ class LocalReviewPanel(QGroupBox):
                                  proposal.season, proposal.quality, confidence,
                                  destination_proposal.destination,
                                  included, error,
-                                 server=self._server())
+                                 server=server)
             remote_candidates = (
                 self._remote_torrents or []
-                if self._remote_checked and self._remote_server == self._server()
+                if self._remote_checked and self._remote_server == server
                 else []
             )
             exact, _similar = find_matches(v1, v2, record.title,
                                             [asdict(r) for r in self._records
-                                             if r.source != source and r.server == self._server()]
+                                             if r.source != source and r.server == server]
                                             + remote_candidates)
             if exact:
                 record = replace(record, included=False)
@@ -1480,25 +1526,33 @@ class LocalReviewPanel(QGroupBox):
         Cada archivo pedido deja además una entrada en el registro diagnóstico,
         con la ocultación real ya decidida sobre las filas guardadas.
         """
-        by_source = {record.source: record for record in self._records}
         server = self._server()
+        active_by_source = {
+            record.source: record for record in self._records
+            if record.server == server
+        }
+        other_by_source: dict[str, list[LocalRecord]] = {}
+        for record in self._records:
+            if record.server != server:
+                other_by_source.setdefault(record.source, []).append(record)
         hidden_by_filters: list[LocalRecord] = []
         hidden_by_server: list[LocalRecord] = []
         for source in imported + unchanged:
-            record = by_source.get(source)
-            if record is None:
+            record = active_by_source.get(source)
+            if record is not None:
+                if not self._matches_filters(record):
+                    hidden_by_filters.append(record)
                 continue
-            if record.server != server:
-                hidden_by_server.append(record)
-            elif not self._matches_filters(record):
-                hidden_by_filters.append(record)
+            others = other_by_source.get(source)
+            if others:
+                hidden_by_server.append(others[0])
         for source, (event, reason) in outcomes.items():
-            record = by_source.get(source)
+            record = active_by_source.get(source)
             if event != EVENT_ERROR and record is not None:
-                if record.server != server:
-                    event, reason = EVENT_HIDDEN_SERVER, "other_server"
-                elif not self._matches_filters(record):
+                if not self._matches_filters(record):
                     event, reason = EVENT_HIDDEN_FILTERS, "active_filters"
+            elif event != EVENT_ERROR and other_by_source.get(source):
+                event, reason = EVENT_HIDDEN_SERVER, "other_server"
             self._log_import(source, event, reason)
         if self._last_save_error:
             # El fallo de guardado ya ocupa el mensaje de estado.
@@ -1591,7 +1645,8 @@ class LocalReviewPanel(QGroupBox):
             return self._reload_records()
         self._records = [
             replace(item, error=error, included=False)
-            if item.source == record.source else item
+            if item.source == record.source and item.server == record.server
+            else item
             for item in self._records
         ]
         self._last_save_error = None
@@ -1608,7 +1663,7 @@ class LocalReviewPanel(QGroupBox):
             return False
         self._last_save_error = None
         for index, previous in enumerate(self._records):
-            if previous.source == record.source:
+            if previous.source == record.source and previous.server == record.server:
                 self._records[index] = record
                 break
         else:
@@ -1710,6 +1765,7 @@ class LocalReviewPanel(QGroupBox):
                     else:
                         item = QTableWidgetItem("" if column in (1, 5) else value)
                     item.setData(Qt.ItemDataRole.UserRole, record.source)
+                    item.setData(_SERVER_ROLE, record.server)
                     if column not in (2, 3) or edit_locked:
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     if column == 7:
@@ -1734,7 +1790,8 @@ class LocalReviewPanel(QGroupBox):
                 kind.setCurrentText(record.kind)
                 kind.setEnabled(not edit_locked)
                 kind.currentTextChanged.connect(
-                    lambda text, source=record.source: self._change(source, kind=text)
+                    lambda text, source=record.source, server=record.server:
+                    self._change(source, server, kind=text)
                 )
                 self.table.setCellWidget(row, 1, kind)
                 destination = QComboBox()
@@ -1745,12 +1802,13 @@ class LocalReviewPanel(QGroupBox):
                 destination.setEditText(record.destination)
                 destination.setEnabled(not edit_locked)
                 destination.activated.connect(
-                    lambda _index, source=record.source, combo=destination:
-                    self._choose_destination(source, combo.currentText().strip())
+                    lambda _index, source=record.source, server=record.server,
+                    combo=destination:
+                    self._choose_destination(source, server, combo.currentText().strip())
                 )
                 destination.lineEdit().editingFinished.connect(
-                    lambda source=record.source, combo=destination:
-                    self._change(source, destination=combo.currentText().strip())
+                    lambda source=record.source, server=record.server, combo=destination:
+                    self._change(source, server, destination=combo.currentText().strip())
                 )
                 self.table.setCellWidget(row, 5, destination)
             self.table.resizeRowsToContents()
@@ -1759,9 +1817,19 @@ class LocalReviewPanel(QGroupBox):
             self.table.setSortingEnabled(sorting_enabled)
             self._rendering = False
 
-    def _change(self, source: str, **changes) -> None:
+    def _change(self, source: str, server: str | None = None, **changes) -> None:
         if self._rendering or self._catalog is None:
             return
+        # Las devoluciones de llamada capturan el servidor de la fila dibujada.
+        # Si la URL activa ya no coincide, la acción es obsoleta: una URL
+        # distinta es otra instalación y no puede editar sus filas aunque la
+        # ruta local sea idéntica.
+        target = self._server() if server is None else server
+        if target != self._server():
+            return
+        # Un destino indicado por el llamador no es una propuesta automática:
+        # el recálculo por título, tipo o temporada no debe descartarlo.
+        explicit_destination = "destination" in changes
         # Otra ventana pudo enviar, editar o quitar la fila desde el último
         # dibujo. Se releen catálogo e historial antes de decidir el bloqueo o
         # de guardar; editar con copias obsoletas revertiría cambios ajenos o
@@ -1769,10 +1837,12 @@ class LocalReviewPanel(QGroupBox):
         if not self._reload_records():
             self._render()
             return
-        record = next((item for item in self._records if item.source == source), None)
-        if record is None or record.server != self._server():
-            # La fila pudo ser reasociada a otro servidor desde el último
-            # dibujo: su origen no es una credencial para editarla aquí.
+        record = next(
+            (item for item in self._records
+             if item.source == source and item.server == target),
+            None,
+        )
+        if record is None:
             self._render()
             return
         history_ok = self._reload_sends()
@@ -1810,17 +1880,24 @@ class LocalReviewPanel(QGroupBox):
                 # Al abrir el popup el lineEdit pierde el foco y emite
                 # editingFinished con el mismo texto (también vacío); reconstruir
                 # aquí el desplegable lo cerraría sin que hubiera cambio real.
-                return
-            if not _valid_destination(raw):
-                self._reject("Destino no válido: indique una ruta absoluta sin caracteres de control.")
-                self._render()
-                return
-            destination = self._selected_root_destination(record, raw)
-            if destination is None:
-                self._reject("No se puede proponer una subcarpeta segura; elija el destino manualmente.")
-                self._render()
-                return
-            changes["destination"] = destination
+                # Si la misma llamada trae otra edición (título, tipo,
+                # temporada), solo se descarta el destino repetido: perder esa
+                # otra edición sería un fallo silencioso.
+                if set(changes) == {"destination"}:
+                    return
+                del changes["destination"]
+                explicit_destination = False
+            else:
+                if not _valid_destination(raw):
+                    self._reject("Destino no válido: indique una ruta absoluta sin caracteres de control.")
+                    self._render()
+                    return
+                destination = self._selected_root_destination(record, raw)
+                if destination is None:
+                    self._reject("No se puede proponer una subcarpeta segura; elija el destino manualmente.")
+                    self._render()
+                    return
+                changes["destination"] = destination
         if "kind" in changes or "season" in changes or "title" in changes:
             new_kind = changes.get("kind", record.kind)
             new_title = changes.get("title", record.title)
@@ -1832,10 +1909,12 @@ class LocalReviewPanel(QGroupBox):
             # cambiado (por ejemplo, al llegar torrents remotos o un índice
             # nuevo). Una corrección manual solo se recalcula si el destino
             # sigue siendo el que produce la política de una raíz elegida;
-            # una ruta escrita a mano se conserva.
+            # una ruta escrita a mano se conserva. Un destino indicado en esta
+            # misma edición es explícito y manda: recalcularlo lo descartaría.
             automatic = (record.confidence != "manual"
                          or record.destination == old_proposal.destination)
-            if automatic and (record.destination or record.confidence != "manual"):
+            if (not explicit_destination and automatic
+                    and (record.destination or record.confidence != "manual")):
                 new_proposal = self._proposed_destination(
                     new_kind, new_title, new_season, exclude_source=source
                 )
@@ -1855,8 +1934,8 @@ class LocalReviewPanel(QGroupBox):
             # recalculó junto con título, tipo o temporada, ya trae su propia
             # confianza y no se sobrescribe.
             changes.setdefault("confidence", "manual")
-            # El destino queda asociado al servidor para el que se elige.
-            changes["server"] = self._server()
+            # El destino queda asociado al servidor de la fila editada.
+            changes["server"] = target
         self._save(replace(record, **changes))
         self._render()
 
@@ -1864,7 +1943,16 @@ class LocalReviewPanel(QGroupBox):
         if self._rendering:
             return
         source = item.data(Qt.ItemDataRole.UserRole)
-        record = next((record for record in self._records if record.source == source), None)
+        server = item.data(_SERVER_ROLE)
+        if not isinstance(source, str):
+            return
+        if not isinstance(server, str):
+            server = self._server()
+        record = next(
+            (record for record in self._records
+             if record.source == source and record.server == server),
+            None,
+        )
         if record is None:
             return
         column, text = item.column(), item.text().strip()
@@ -1888,7 +1976,7 @@ class LocalReviewPanel(QGroupBox):
         elif column == 7:
             changes = {"included": item.checkState() == Qt.Checked and not record.error}
         if changes:
-            self._change(record.source, **changes)
+            self._change(record.source, record.server, **changes)
 
     def commit_edits(self) -> bool:
         focused = QApplication.focusWidget()
@@ -1898,38 +1986,49 @@ class LocalReviewPanel(QGroupBox):
             return self._last_save_error is None
         return True
 
-    def _selected_sources(self) -> list[str]:
+    def _selected_sources(self) -> list[tuple[str, str]]:
+        """Parejas (servidor, ruta) de las filas seleccionadas.
+
+        Se leen de la propia fila, no del servidor activo en este instante:
+        entre dibujar y pulsar «Quitar» la URL pudo cambiar y la selección no
+        debe trasladarse a las filas de otra instalación.
+        """
         rows = sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True)
-        return [
-            item.data(Qt.ItemDataRole.UserRole)
-            for row in rows
-            if (item := self.table.item(row, 0)) is not None
-            and isinstance(item.data(Qt.ItemDataRole.UserRole), str)
-        ]
+        selected: list[tuple[str, str]] = []
+        for row in rows:
+            item = self.table.item(row, 0)
+            if item is None:
+                continue
+            source = item.data(Qt.ItemDataRole.UserRole)
+            server = item.data(_SERVER_ROLE)
+            if isinstance(source, str) and isinstance(server, str):
+                selected.append((source, server))
+        return selected
 
     def remove_selected(self) -> None:
         """Quita de la revisión local las filas seleccionadas; no toca el disco."""
         if self._catalog is None or not self.commit_edits():
             return
-        sources = self._selected_sources()
-        if not sources:
+        selected = self._selected_sources()
+        if not selected:
             return
         # La selección es del dibujo anterior: se comprueba contra el catálogo
-        # actual que cada fila siga perteneciendo al servidor activo. El
-        # borrado vuelve a acotarse por servidor en SQL para no destruir una
-        # fila reasociada en este intervalo.
+        # actual que cada pareja (servidor, ruta) siga existiendo. El borrado
+        # vuelve a acotarse por servidor en SQL para no destruir la fila
+        # homónima de otra instalación.
         if not self._reload_records():
             self._render()
             return
-        server = self._server()
-        owned = {record.source for record in self._records if record.server == server}
-        sources = [source for source in sources if source in owned]
-        if not sources:
+        owned = {(record.source, record.server) for record in self._records}
+        selected = [pair for pair in selected if pair in owned]
+        active = self._server()
+        selected = [pair for pair in selected if pair[1] == active]
+        if not selected:
             self._render()
             return
         try:
-            for source in sources:
-                self._catalog.delete(source, server=server)
+            for source, server in selected:
+                self._catalog.delete(source, server)
         except CatalogError as exc:
             self._error(f"No se quitó la selección; el catálogo queda intacto. {exc}")
             return

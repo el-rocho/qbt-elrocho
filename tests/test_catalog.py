@@ -2,6 +2,8 @@ import os
 from contextlib import closing
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -24,6 +26,48 @@ def record(source="a.torrent", **overrides):
     )
     fields.update(overrides)
     return LocalRecord(**fields)
+
+
+_V4_RECORDS = (
+    "CREATE TABLE records ("
+    " source TEXT PRIMARY KEY, info_hash_v1 TEXT, info_hash_v2 TEXT,"
+    " kind TEXT NOT NULL, title TEXT NOT NULL, season INTEGER,"
+    " quality TEXT, confidence TEXT NOT NULL, destination TEXT NOT NULL,"
+    " included INTEGER NOT NULL CHECK (included IN (0, 1)),"
+    " error TEXT NOT NULL DEFAULT '', server TEXT NOT NULL DEFAULT '')"
+)
+
+_V4_SEND_HISTORY = (
+    "CREATE TABLE send_history ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL,"
+    " info_hash_v1 TEXT, info_hash_v2 TEXT, title TEXT NOT NULL,"
+    " destination TEXT NOT NULL, server TEXT NOT NULL, sent_at TEXT NOT NULL,"
+    " result TEXT NOT NULL CHECK (result IN ('ok', 'error')),"
+    " message TEXT NOT NULL DEFAULT '')"
+)
+
+
+def make_v4_catalog(path, rows, sends=()):
+    """Crea un catálogo v4 real con los rowid que indique ``rows``."""
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(_V4_RECORDS)
+        conn.execute(_V4_SEND_HISTORY)
+        for rowid, source, server in rows:
+            conn.execute(
+                "INSERT INTO records (rowid, source, info_hash_v1, kind, title,"
+                " season, quality, confidence, destination, included, error,"
+                " server) VALUES (?, ?, ?, 'Serie', ?, 1, '1080p', 'alta',"
+                " '/destino', 1, '', ?)",
+                (rowid, source, "a" * 40, f"Título {source}", server),
+            )
+        for source, server in sends:
+            conn.execute(
+                "INSERT INTO send_history (source, title, destination, server,"
+                " sent_at, result) VALUES (?, 'T', '/destino', ?,"
+                " '2026-12-01T00:00:00+00:00', 'ok')",
+                (source, server),
+            )
+        conn.execute("PRAGMA user_version=4")
 
 
 class CatalogTempDir(unittest.TestCase):
@@ -87,7 +131,7 @@ class CatalogMemoryTests(unittest.TestCase):
         catalog.save(record("a.torrent"))
         catalog.save(record("b.torrent", info_hash_v1="c" * 40))
 
-        self.assertTrue(catalog.delete("a.torrent"))
+        self.assertTrue(catalog.delete("a.torrent", ""))
         self.assertEqual([item.source for item in catalog.list_records()], ["b.torrent"])
 
     def test_delete_missing_source_returns_false(self):
@@ -95,7 +139,7 @@ class CatalogMemoryTests(unittest.TestCase):
         self.addCleanup(catalog.close)
         catalog.save(record("a.torrent"))
 
-        self.assertFalse(catalog.delete("inexistente.torrent"))
+        self.assertFalse(catalog.delete("inexistente.torrent", ""))
         self.assertEqual(len(catalog.list_records()), 1)
 
     def test_clear_removes_all_records_and_returns_count(self):
@@ -107,9 +151,9 @@ class CatalogMemoryTests(unittest.TestCase):
         self.assertEqual(catalog.clear(), 2)
         self.assertEqual(catalog.list_records(), [])
 
-    def test_delete_scoped_to_server_keeps_a_row_reassigned_elsewhere(self):
-        # La clave primaria es solo la ruta; otra ventana pudo reasociar la
-        # fila a otro servidor. Un borrado por ruta la destruiría.
+    def test_delete_with_another_server_keeps_the_row(self):
+        # La identidad es (server, source): pedir el borrado con otro servidor
+        # no puede destruir la fila guardada bajo una clave distinta.
         catalog = Catalog(":memory:")
         self.addCleanup(catalog.close)
         catalog.save(record("a.torrent", server="http://servidor-b"))
@@ -130,6 +174,85 @@ class CatalogMemoryTests(unittest.TestCase):
         self.assertEqual([item.source for item in catalog.list_records()], ["c.torrent"])
 
 
+class CatalogServerIsolationTests(unittest.TestCase):
+    """La misma ruta de origen no puede mezclarse entre servidores."""
+
+    def setUp(self):
+        self.catalog = Catalog(":memory:")
+        self.addCleanup(self.catalog.close)
+
+    def test_same_source_on_two_servers_coexists(self):
+        first = record("a.torrent", server="http://servidor-a", title="A")
+        second = record(
+            "a.torrent", server="http://servidor-b", title="B",
+            info_hash_v1="b" * 40,
+        )
+
+        self.catalog.save(first)
+        self.catalog.save(second)
+
+        self.assertEqual(self.catalog.list_records(), [first, second])
+
+    def test_save_updates_only_the_same_server_row(self):
+        self.catalog.save(record("a.torrent", server="http://servidor-a", title="A"))
+        self.catalog.save(record("a.torrent", server="http://servidor-b", title="B"))
+
+        self.catalog.save(record(
+            "a.torrent", server="http://servidor-a", title="Actualizado",
+            included=False,
+        ))
+
+        by_server = {item.server: item for item in self.catalog.list_records()}
+        self.assertEqual(by_server["http://servidor-a"].title, "Actualizado")
+        self.assertFalse(by_server["http://servidor-a"].included)
+        self.assertEqual(by_server["http://servidor-b"].title, "B")
+        self.assertTrue(by_server["http://servidor-b"].included)
+
+    def test_delete_removes_only_the_requested_server_row(self):
+        self.catalog.save(record("a.torrent", server="http://servidor-a"))
+        self.catalog.save(record("a.torrent", server="http://servidor-b"))
+
+        self.assertTrue(self.catalog.delete("a.torrent", "http://servidor-a"))
+        self.assertEqual(
+            [item.server for item in self.catalog.list_records()],
+            ["http://servidor-b"],
+        )
+        self.assertTrue(self.catalog.delete("a.torrent", "http://servidor-b"))
+        self.assertEqual(self.catalog.list_records(), [])
+
+    def test_clear_included_only_unmarks_the_requested_server_row(self):
+        self.catalog.save(record("a.torrent", server="http://servidor-a"))
+        self.catalog.save(record("a.torrent", server="http://servidor-b"))
+
+        self.assertTrue(self.catalog.clear_included("a.torrent", "http://servidor-a"))
+
+        by_server = {item.server: item for item in self.catalog.list_records()}
+        self.assertFalse(by_server["http://servidor-a"].included)
+        self.assertTrue(by_server["http://servidor-b"].included)
+        self.assertFalse(self.catalog.clear_included("a.torrent", "http://servidor-c"))
+
+    def test_delete_requires_an_explicit_server(self):
+        with self.assertRaises(TypeError):
+            self.catalog.delete("a.torrent")  # type: ignore[call-arg]
+
+    def test_clear_included_requires_an_explicit_server(self):
+        with self.assertRaises(TypeError):
+            self.catalog.clear_included("a.torrent")  # type: ignore[call-arg]
+
+    def test_empty_server_is_still_a_valid_key(self):
+        # Los catálogos heredados pueden conservar filas «sin servidor»; la
+        # clave compuesta no debe impedir leerlas ni borrarlas explícitamente.
+        legacy = record("a.torrent")
+        self.catalog.save(legacy)
+        self.catalog.save(record("a.torrent", server="http://servidor-a"))
+
+        self.assertTrue(self.catalog.delete("a.torrent", ""))
+        self.assertEqual(
+            [item.server for item in self.catalog.list_records()],
+            ["http://servidor-a"],
+        )
+
+
 class CatalogFileTests(CatalogTempDir):
     def test_creates_missing_parent_directory_and_persists(self):
         path = self.dir / "datos" / "sub" / "catalogo.sqlite3"
@@ -147,7 +270,7 @@ class CatalogFileTests(CatalogTempDir):
         catalog = Catalog(path)
         catalog.save(record("a.torrent"))
         catalog.save(record("b.torrent", info_hash_v1="c" * 40))
-        catalog.delete("a.torrent")
+        catalog.delete("a.torrent", "")
         catalog.close()
 
         reopened = Catalog(path)
@@ -161,8 +284,16 @@ class CatalogFileTests(CatalogTempDir):
         with closing(sqlite3.connect(path)) as conn, conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             columns = [row[1] for row in conn.execute("PRAGMA table_info(records)")]
+            primary_key = [
+                row[1]
+                for row in sorted(
+                    (row for row in conn.execute("PRAGMA table_info(records)") if row[5]),
+                    key=lambda row: row[5],
+                )
+            ]
 
-        self.assertEqual(version, 4)
+        self.assertEqual(version, 5)
+        self.assertEqual(primary_key, ["server", "source"])
         self.assertEqual(
             columns,
             [
@@ -208,7 +339,7 @@ class CatalogFileTests(CatalogTempDir):
         self.assertEqual(catalog.list_records(), [])
 
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
 
     def test_v2_catalog_migration_deletes_only_serverless_records(self):
         path = self.dir / "v2.sqlite3"
@@ -244,7 +375,7 @@ class CatalogFileTests(CatalogTempDir):
         self.assertEqual([item.source for item in records], ["remoto.torrent"])
 
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
 
     def test_rejects_unknown_schema_version_without_rewriting(self):
         path = self.dir / "ajeno.sqlite3"
@@ -425,7 +556,7 @@ class SendHistoryTests(unittest.TestCase):
         self.catalog.record_send(
             saved, "http://servidor", "2026-11-28T12:00:00+00:00", "ok"
         )
-        self.assertTrue(self.catalog.delete(saved.source))
+        self.assertTrue(self.catalog.delete(saved.source, saved.server))
         self.assertEqual(self.catalog.clear(), 0)
         self.assertEqual(len(self.catalog.list_sends()), 1)
 
@@ -453,7 +584,7 @@ class SendHistoryFileTests(CatalogTempDir):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             columns = [row[1] for row in conn.execute("PRAGMA table_info(send_history)")]
 
-        self.assertEqual(version, 4)
+        self.assertEqual(version, 5)
         self.assertEqual(
             columns,
             ["id", "source", "info_hash_v1", "info_hash_v2", "title",
@@ -485,7 +616,366 @@ class SendHistoryFileTests(CatalogTempDir):
         self.assertEqual([r.source for r in catalog.list_records()], ["a.torrent"])
         self.assertEqual(catalog.list_sends(), [])
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+
+
+class CatalogMigrationV5Tests(CatalogTempDir):
+    """Migración 4 → 5: PK compuesta sin perder orden ni historial."""
+
+    def _v4(self, rows, sends=()):
+        path = self.dir / "v4.sqlite3"
+        make_v4_catalog(path, rows, sends)
+        return path
+
+    def _raw_state(self, path):
+        with closing(sqlite3.connect(path)) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            rowids = list(
+                conn.execute("SELECT rowid, source, server FROM records ORDER BY rowid")
+            )
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            return version, rowids, tables
+
+    def test_v4_migration_preserves_rows_rowids_and_history(self):
+        path = self._v4(
+            [(5, "a.torrent", "http://servidor-a"), (9, "b.torrent", "http://servidor-b")],
+            sends=[("a.torrent", "http://servidor-a")],
+        )
+
+        catalog = Catalog(path)
+        self.addCleanup(catalog.close)
+
+        records = catalog.list_records()
+        self.assertEqual([item.source for item in records], ["a.torrent", "b.torrent"])
+        self.assertEqual(
+            [item.server for item in records],
+            ["http://servidor-a", "http://servidor-b"],
+        )
+        self.assertEqual([send.source for send in catalog.list_sends()], ["a.torrent"])
+
+        version, rowids, tables = self._raw_state(path)
+        self.assertEqual(version, 5)
+        # El rowid es el orden visible del catálogo: debe sobrevivir intacto.
+        self.assertEqual(
+            rowids,
+            [
+                (5, "a.torrent", "http://servidor-a"),
+                (9, "b.torrent", "http://servidor-b"),
+            ],
+        )
+        self.assertIn("records", tables)
+        self.assertIn("send_history", tables)
+        self.assertNotIn("records_v5", tables)
+
+    def test_v4_migration_installs_composite_primary_key(self):
+        path = self._v4([(1, "a.torrent", "http://servidor-a")])
+        catalog = Catalog(path)
+        self.addCleanup(catalog.close)
+
+        with closing(sqlite3.connect(path)) as conn:
+            columns = list(conn.execute("PRAGMA table_info(records)"))
+        primary_key = [
+            row[1] for row in sorted((row for row in columns if row[5]), key=lambda row: row[5])
+        ]
+        self.assertEqual(primary_key, ["server", "source"])
+
+        # La misma ruta ya puede convivir en otro servidor...
+        catalog.save(record("a.torrent", server="http://servidor-b", title="Otra"))
+        self.assertEqual(len(catalog.list_records()), 2)
+        # ...pero la pareja exacta sigue siendo única a nivel de esquema.
+        with closing(sqlite3.connect(path)) as conn, conn:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO records (source, kind, title, confidence,"
+                    " destination, included, server) VALUES"
+                    " ('a.torrent', 'Serie', 'Duplicada', 'alta', '/destino', 1,"
+                    " 'http://servidor-a')"
+                )
+
+    def test_failed_migration_rolls_back_schema_version_and_data(self):
+        path = self._v4(
+            [(3, "a.torrent", "http://servidor-a"), (7, "b.torrent", "http://servidor-b")],
+            sends=[("a.torrent", "http://servidor-a")],
+        )
+
+        def fail_after_partial_ddl(self, conn):
+            # Falla a mitad del DDL para comprobar que la transacción deshace
+            # también lo ya creado, no sólo la copia de filas.
+            conn.execute("CREATE TABLE records_v5 (source TEXT PRIMARY KEY)")
+            raise sqlite3.OperationalError("fallo simulado")
+
+        with mock.patch.object(Catalog, "_rebuild_records", fail_after_partial_ddl):
+            with self.assertRaises(CatalogError) as caught:
+                Catalog(path)
+        self.assertIn("inicializar", str(caught.exception))
+
+        version, rowids, tables = self._raw_state(path)
+        self.assertEqual(version, 4)
+        self.assertEqual(
+            rowids,
+            [
+                (3, "a.torrent", "http://servidor-a"),
+                (7, "b.torrent", "http://servidor-b"),
+            ],
+        )
+        self.assertEqual(tables, {"records", "send_history", "sqlite_sequence"})
+
+        # Sin el fallo simulado, el mismo archivo migra y conserva todo.
+        catalog = Catalog(path)
+        self.addCleanup(catalog.close)
+        self.assertEqual(len(catalog.list_records()), 2)
+        self.assertEqual(len(catalog.list_sends()), 1)
+        self.assertEqual(self._raw_state(path)[0], 5)
+
+    def test_v3_migration_keeps_serverless_rows_like_before(self):
+        # El borrado de filas «sin servidor» sólo aplica a v1/v2 (anteriores a
+        # la asociación por servidor). En v3 se conservaban y deben seguir
+        # conservándose tras la migración a v5.
+        path = self.dir / "v3.sqlite3"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(_V4_RECORDS)
+            conn.execute(
+                "INSERT INTO records (source, kind, title, confidence,"
+                " destination, included, server) VALUES"
+                " ('sin.torrent', 'Serie', 'S', 'alta', '/destino', 1, ''),"
+                " ('con.torrent', 'Serie', 'C', 'alta', '/destino', 1,"
+                " 'http://servidor')"
+            )
+            conn.execute("PRAGMA user_version=3")
+
+        catalog = Catalog(path)
+        self.addCleanup(catalog.close)
+
+        self.assertEqual(
+            sorted(item.source for item in catalog.list_records()),
+            ["con.torrent", "sin.torrent"],
+        )
+        self.assertEqual(catalog.list_sends(), [])
+        self.assertEqual(self._raw_state(path)[0], 5)
+
+    def test_waits_for_a_write_lock_held_by_another_window(self):
+        path = self._v4([(1, "a.torrent", "http://servidor-a")])
+        blocker = sqlite3.connect(path, timeout=5)
+        self.addCleanup(blocker.close)
+        blocker.execute("BEGIN IMMEDIATE")
+
+        result = {}
+
+        def open_catalog():
+            try:
+                catalog = Catalog(path)
+                result["records"] = [item.source for item in catalog.list_records()]
+                catalog.close()
+            except BaseException as exc:  # noqa: BLE001 - se reexamina abajo
+                result["error"] = exc
+
+        thread = threading.Thread(target=open_catalog)
+        thread.start()
+        try:
+            time.sleep(0.3)
+            # Sigue esperando el bloqueo en vez de fallar con «database is locked».
+            self.assertTrue(thread.is_alive())
+        finally:
+            blocker.commit()
+        thread.join(10)
+
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", result)
+        self.assertEqual(result["records"], ["a.torrent"])
+        self.assertEqual(self._raw_state(path)[0], 5)
+
+    def test_initial_version_read_waits_for_an_exclusive_lock(self):
+        # Otra ventana puede mantener BEGIN EXCLUSIVE más tiempo que
+        # busy_timeout. La lectura inicial de user_version debe reintentarse
+        # dentro del mismo presupuesto que la migración (30 s), tanto con el
+        # esquema al día (v5) como cuando hay que migrar (v4).
+        for version in (5, 4):
+            with self.subTest(version=version):
+                path = self.dir / f"exclusivo-v{version}.sqlite3"
+                if version == 5:
+                    creado = Catalog(path)
+                    creado.save(record("a.torrent", server="http://servidor-a"))
+                    creado.close()
+                else:
+                    make_v4_catalog(path, [(1, "a.torrent", "http://servidor-a")])
+
+                blocker = sqlite3.connect(path, timeout=5)
+                self.addCleanup(blocker.close)
+                blocker.execute("BEGIN EXCLUSIVE")
+
+                reads = []
+                original_read = Catalog._read_version
+
+                def counting_read(catalog, conn):
+                    reads.append(conn)
+                    return original_read(catalog, conn)
+
+                result: dict[str, object] = {}
+                started = threading.Event()
+
+                def open_catalog():
+                    started.set()
+                    try:
+                        catalog = Catalog(path)
+                        result["records"] = [
+                            item.source for item in catalog.list_records()
+                        ]
+                        catalog.close()
+                    except BaseException as exc:  # noqa: BLE001 - se reexamina abajo
+                        result["error"] = exc
+
+                with mock.patch.object(Catalog, "_BUSY_TIMEOUT_MS", 50), \
+                        mock.patch.object(Catalog, "_MIGRATION_WAIT_SECONDS", 10.0), \
+                        mock.patch.object(Catalog, "_MIGRATION_POLL_SECONDS", 0.02), \
+                        mock.patch.object(Catalog, "_read_version", counting_read):
+                    thread = threading.Thread(target=open_catalog)
+                    thread.start()
+                    self.assertTrue(started.wait(5))
+                    try:
+                        # Se mantiene el bloqueo exclusivo más que busy_timeout
+                        # hasta comprobar que la lectura se reintenta.
+                        limit = time.monotonic() + 5.0
+                        while len(reads) < 2 and time.monotonic() < limit:
+                            time.sleep(0.01)
+                        attempts = len(reads)
+                    finally:
+                        blocker.rollback()
+                    thread.join(15)
+
+                self.assertGreaterEqual(
+                    attempts, 2, "no se reintentó la lectura de versión bloqueada"
+                )
+                self.assertFalse(thread.is_alive())
+                self.assertNotIn("error", result)
+                self.assertEqual(result["records"], ["a.torrent"])
+                self.assertEqual(self._raw_state(path)[0], 5)
+
+    def test_gives_up_with_catalog_error_when_the_lock_is_never_released(self):
+        path = self._v4([(1, "a.torrent", "http://servidor-a")])
+        blocker = sqlite3.connect(path, timeout=5)
+        self.addCleanup(blocker.close)
+        blocker.execute("BEGIN IMMEDIATE")
+
+        with mock.patch.object(Catalog, "_MIGRATION_WAIT_SECONDS", 0.4), \
+                mock.patch.object(Catalog, "_BUSY_TIMEOUT_MS", 100), \
+                mock.patch.object(Catalog, "_MIGRATION_POLL_SECONDS", 0.05):
+            with self.assertRaises(CatalogError) as caught:
+                Catalog(path)
+
+        blocker.rollback()
+        self.assertIn("inicializar", str(caught.exception))
+        version, rowids, _tables = self._raw_state(path)
+        self.assertEqual(version, 4)
+        self.assertEqual(rowids, [(1, "a.torrent", "http://servidor-a")])
+
+    def test_two_concurrent_opens_migrate_once_without_losing_rows(self):
+        rows = [(index, f"{index}.torrent", f"http://servidor-{index % 3}") for index in range(60)]
+        path = self._v4(rows)
+        barrier = threading.Barrier(2)
+        results = []
+
+        def open_catalog():
+            barrier.wait(5)
+            try:
+                catalog = Catalog(path)
+                results.append(sorted(item.source for item in catalog.list_records()))
+                catalog.close()
+            except BaseException as exc:  # noqa: BLE001 - se reexamina abajo
+                results.append(exc)
+
+        threads = [threading.Thread(target=open_catalog) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+
+        expected = sorted(source for _, source, _ in rows)
+        self.assertEqual(len(results), 2)
+        for result in results:
+            self.assertNotIsInstance(result, BaseException)
+            self.assertEqual(result, expected)
+
+        version, rowids, _tables = self._raw_state(path)
+        self.assertEqual(version, 5)
+        self.assertEqual([row[0] for row in rowids], [index for index, _, _ in rows])
+        self.assertEqual(len(rowids), len(rows))
+
+
+class CatalogTwoWindowTests(CatalogTempDir):
+    """Dos ventanas (dos conexiones) sobre el mismo archivo de catálogo."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.dir / "compartido.sqlite3"
+        self.first = Catalog(self.path)
+        self.addCleanup(self.first.close)
+        self.second = Catalog(self.path)
+        self.addCleanup(self.second.close)
+
+    def test_each_window_only_touches_its_own_server_row(self):
+        self.first.save(record("a.torrent", server="http://servidor-a", title="A"))
+        self.second.save(record("a.torrent", server="http://servidor-b", title="B"))
+
+        # Cada conexión ve las dos filas: no hay caché obsoleta.
+        for catalog in (self.first, self.second):
+            self.assertEqual(
+                [(r.server, r.title) for r in catalog.list_records()],
+                [("http://servidor-a", "A"), ("http://servidor-b", "B")],
+            )
+
+        # Desmarcar y borrar desde la segunda ventana no alcanza a la primera.
+        self.assertTrue(self.second.clear_included("a.torrent", "http://servidor-a"))
+        self.assertTrue(self.second.delete("a.torrent", "http://servidor-b"))
+
+        self.assertEqual(
+            [(r.server, r.included) for r in self.first.list_records()],
+            [("http://servidor-a", False)],
+        )
+
+    def test_a_save_waits_for_another_connection_instead_of_failing(self):
+        # La ventana que escribe espera el bloqueo de la otra (busy_timeout) en
+        # vez de rendirse con «database is locked».
+        self.first.save(record("a.torrent", server="http://servidor-a"))
+        blocker = sqlite3.connect(self.path, timeout=5)
+        self.addCleanup(blocker.close)
+        blocker.execute("BEGIN IMMEDIATE")
+
+        result: dict[str, object] = {}
+
+        def save_from_another_window() -> None:
+            try:
+                window = Catalog(self.path)
+                window.save(record("b.torrent", server="http://servidor-a"))
+                window.close()
+                result["ok"] = True
+            except BaseException as exc:  # noqa: BLE001 - se reexamina abajo
+                result["error"] = exc
+
+        thread = threading.Thread(target=save_from_another_window)
+        thread.start()
+        try:
+            time.sleep(0.3)
+            self.assertTrue(thread.is_alive())
+        finally:
+            blocker.commit()
+        thread.join(30)
+
+        self.assertNotIn("error", result)
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(
+            [r.source for r in self.first.list_records()],
+            ["a.torrent", "b.torrent"],
+        )
+
+    def test_clear_included_does_not_recreate_a_row_deleted_by_another_window(self):
+        self.first.save(record("a.torrent", server="http://servidor-a"))
+        self.assertTrue(self.second.delete("a.torrent", "http://servidor-a"))
+
+        self.assertFalse(self.first.clear_included("a.torrent", "http://servidor-a"))
+        self.assertEqual(self.first.list_records(), [])
 
 
 class CatalogValidationTests(unittest.TestCase):
