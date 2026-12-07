@@ -331,13 +331,16 @@ class BackupConcurrencyTests(BackupTempDir):
         first_dest.mkdir()
         second_dest.mkdir()
 
-        first = self.run_backup(destination=first_dest)
-        second = self.run_backup(destination=second_dest)
+        fixed = datetime(2026, 12, 7, 15, 30, 12, tzinfo=timezone.utc)
+        first = self.run_backup(destination=first_dest, now=fixed)
+        second = self.run_backup(destination=second_dest, now=fixed)
 
         self.assertNotEqual(first.path, second.path)
+        self.assertEqual(first.path.parent, first_dest)
+        self.assertEqual(second.path.parent, second_dest)
+        self.assertEqual(first.path.name, second.path.name)
         self.assertTrue((first.path / "catalog.sqlite3").is_file())
         self.assertTrue((second.path / "catalog.sqlite3").is_file())
-        self.assertNotIn(first.path.name, [path.name for path in second_dest.iterdir()])
 
     def test_names_do_not_collide_within_the_same_second(self):
         self.write_config()
