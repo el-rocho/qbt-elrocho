@@ -4,7 +4,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QCheckBox, QGroupBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QGroupBox, QHeaderView
 
 from qbt.config import DIRECTORY_KINDS, DirectoryConfig
 from qbt.directory_dialog import DirectoryConfigDialog
@@ -57,6 +57,27 @@ class DirectoryDialogTests(unittest.TestCase):
             cell.rect().center().x(),
             delta=1,
         )
+
+    def test_table_shows_no_initial_horizontal_scroll(self):
+        dialog = make_dialog(
+            [
+                DirectoryConfig("/mnt/descargas/series", "Serie", SERVER, True),
+                DirectoryConfig("/mnt/descargas/peliculas", "Película", SERVER, False),
+            ],
+            server=SERVER,
+        )
+        dialog.show()
+        self.app.processEvents()
+
+        scroll = dialog.table.horizontalScrollBar()
+        self.assertEqual(scroll.maximum(), 0)
+        self.assertFalse(scroll.isVisible())
+
+    def test_columns_remain_interactively_resizable(self):
+        dialog = make_dialog([], server=SERVER)
+        header = dialog.table.horizontalHeader()
+        for column in range(3):
+            self.assertEqual(header.sectionResizeMode(column), QHeaderView.ResizeMode.Interactive)
 
     def test_rows_show_path_kind_and_subfolder_checkbox(self):
         dialog = make_dialog(

@@ -1,25 +1,60 @@
 """Configuración de conexión sin efectos de red ni persistencia implícitos.
 
-El botón «Diagnóstico» abre el registro real de importaciones con el mismo
+El botón «Registros» abre el registro real de importaciones con el mismo
 visor de la aplicación (``ImportLogDialog``): es local, de solo lectura y
 funciona sin conexión. No consulta la red, no inicia sesión y no duplica la
 prueba de acceso autenticada.
+
+«Crear copia» guarda un directorio con el archivo de configuración copiado
+literalmente, el catálogo SQLite verificado y un manifiesto; no añade
+credenciales propias ni incluye archivos ``.torrent``, pero la configuración
+debe revisarse antes de compartir la copia. «Restaurar copia» explica por qué
+la restauración automática está bloqueada en esta versión en lugar de simular
+un éxito.
 """
 
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout,
 )
 
+from .backup import BackupError, create_backup
 from .local_review import ImportLog, ImportLogDialog
 
 LOCAL_URL_SUGGESTION = "http://127.0.0.1:8080"
 REMOTE_URL_SUGGESTION = "http://192.168.0.X:8080"
 URL_PLACEHOLDER = "http(s)://servidor:puerto"
 DIAGNOSTICS_TITLE = "Registro de importaciones"
+BACKUP_TITLE = "Copia de seguridad"
+RESTORE_TITLE = "Restaurar copia"
+BACKUP_NOTE = (
+    "La copia incluye el archivo de configuración y el catálogo local tal como "
+    "están en disco. No incluye archivos .torrent ni descargas. Revise la "
+    "carpeta antes de compartirla."
+)
+RESTORE_BLOCKED_TEXT = (
+    "La restauración automática no está disponible en esta versión.\n\n"
+    "Sustituir qbt-elrocho.json o el catálogo (qbt-elrocho.sqlite3) mientras "
+    "otra ventana de qbt-elrocho los tiene abiertos puede perder cambios o "
+    "dañar la base de datos. La aplicación no tiene un bloqueo de instancia "
+    "única que permita demostrar que no queda ninguna ventana abierta, así "
+    "que no se restaura nada desde aquí.\n\n"
+    "Para restaurar a mano:\n"
+    "1. Cierre todas las ventanas de qbt-elrocho y compruebe que no queda el "
+    "proceso en marcha.\n"
+    "2. Haga antes una copia del estado actual.\n"
+    "3. En esta instalación, sustituya qbt-elrocho.json por config.json de la "
+    "copia y qbt-elrocho.sqlite3 por catalog.sqlite3. Conserve los nombres de "
+    "esta instalación; los de la copia son solo el origen.\n"
+    "4. Abra la aplicación y revise que la configuración se cargue sin avisos."
+)
+NO_LOCAL_STATE_TEXT = (
+    "No hay configuración ni catálogo en disco para copiar. La copia solo "
+    "incluye archivos locales de la aplicación; no contacta con el servidor."
+)
 
 # Orden visible del selector; el valor interno no cambia (local/remote/offline).
 MODE_OPTIONS = (
@@ -30,25 +65,20 @@ MODE_OPTIONS = (
 
 
 class ConnectionDialog(QDialog):
-    def __init__(self, config, parent=None, import_log_path=None):
+    def __init__(self, config, parent=None, import_log_path=None, backup_sources=None):
         super().__init__(parent)
         self._config = config
         self._import_log_path = import_log_path
-        self.setWindowTitle("Configurar qBittorrent")
+        self.backup_sources = backup_sources
+        self.setWindowTitle("Configurar qBitTorrent")
         self.setMinimumWidth(580)
         layout = QVBoxLayout(self)
-        intro = QLabel(
-            "Elija dónde se ejecuta qBittorrent. Puede configurar la conexión más tarde "
-            "y seguir revisando archivos .torrent sin conexión."
-        )
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
         self.mode_combo = QComboBox()
         for label, value in MODE_OPTIONS:
             self.mode_combo.addItem(label, value)
         self.mode_combo.setCurrentIndex(self.mode_combo.findData(config.connection_mode))
         layout.addWidget(self.mode_combo)
-        layout.addWidget(QLabel("URL de la WebUI de qBittorrent:"))
+        layout.addWidget(QLabel("URL de la WebUI de qBitTorrent:"))
         # Valor por defecto recordado para cada modo conectado; la URL del modo
         # activo se conserva al cambiar de opción y vuelve al volver.
         self._mode_urls = {
@@ -59,42 +89,67 @@ class ConnectionDialog(QDialog):
         self.url_edit = QLineEdit(self._mode_urls.get(config.connection_mode, ""))
         self.url_edit.setPlaceholderText(URL_PLACEHOLDER)
         layout.addWidget(self.url_edit)
-        hint = QLabel(
-            "Las direcciones prellenadas son solo sugerencias: compruebe la dirección y "
-            "el puerto de la WebUI. En «En otro ordenador o contenedor» sustituya la X de "
-            "192.168.0.X por la dirección real del equipo. La sesión del navegador no se "
-            "comparte. No desactive la autenticación del servidor; puede introducir sus "
-            "credenciales aquí o continuar con la revisión local. HTTP no cifra las "
-            "credenciales: utilice HTTPS fuera de un entorno de confianza."
-        )
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        self.auth_check = QCheckBox("Usar usuario y contraseña de qBittorrent")
+        self.auth_check = QCheckBox("Usar usuario y contraseña de qBitTorrent")
         layout.addWidget(self.auth_check)
         self.username_edit = QLineEdit()
-        self.username_edit.setPlaceholderText("Usuario de qBittorrent")
-        self.username_edit.setAccessibleName("Usuario de qBittorrent")
+        self.username_edit.setPlaceholderText("Usuario de qBitTorrent")
+        self.username_edit.setAccessibleName("Usuario de qBitTorrent")
         layout.addWidget(self.username_edit)
         self.password_edit = QLineEdit()
         self.password_edit.setEchoMode(QLineEdit.Password)
         self.password_edit.setPlaceholderText("Contraseña (solo en memoria)")
-        self.password_edit.setAccessibleName("Contraseña de qBittorrent")
+        self.password_edit.setAccessibleName("Contraseña de qBitTorrent")
         layout.addWidget(self.password_edit)
         self.access_button = QPushButton("Comprobar acceso y funciones")
         self.access_button.setAutoDefault(False)
         self.access_button.setDefault(False)
         layout.addWidget(self.access_button)
-        self.startup_check = QCheckBox("Consultar automáticamente al iniciar")
+        startup_row = QHBoxLayout()
+        self.startup_check = QCheckBox("Consultar/Actualizar al inicio")
         self.startup_check.setChecked(config.query_on_startup)
-        layout.addWidget(self.startup_check)
-        self.status_label = QLabel("No se conecta ni se guarda nada hasta que lo indique.")
+        startup_row.addWidget(self.startup_check)
+        # Preferencia global de envío: solo afecta a los torrents que se añadan
+        # con esta opción activada; nunca modifica los ya existentes.
+        self.force_start_check = QCheckBox("Forzar inicio")
+        self.force_start_check.setAccessibleName("Forzar inicio de los torrents enviados")
+        self.force_start_check.setChecked(config.force_start)
+        self.force_start_check.setToolTip(
+            "Añade los torrents nuevos en marcha forzada: ignoran la cola y los "
+            "límites de ratio y de tiempo de siembra, así que pueden compartir "
+            "indefinidamente; no ignoran los límites de velocidad. No cambia los "
+            "torrents ya existentes en el servidor. Requiere qBitTorrent 5.1 o "
+            "superior (Web API 2.11.4); la versión se comprueba antes de cada "
+            "envío forzado y, si no la admite, no se envía."
+        )
+        startup_row.addWidget(self.force_start_check)
+        startup_row.addStretch(1)
+        layout.addLayout(startup_row)
+        self.status_label = QLabel("")
         self.status_label.setTextFormat(Qt.PlainText)
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
+        backup_row = QHBoxLayout()
+        self.backup_button = QPushButton("Crear copia")
+        self.backup_button.setAccessibleName("Crear copia de seguridad local")
+        self.backup_button.clicked.connect(self.choose_backup_destination)
+        self.restore_button = QPushButton("Restaurar copia")
+        self.restore_button.setAccessibleName("Restaurar copia de seguridad")
+        self.restore_button.clicked.connect(self.show_restore_help)
+        for button in (self.backup_button, self.restore_button):
+            button.setAutoDefault(False)
+            button.setDefault(False)
+            backup_row.addWidget(button)
+        backup_row.addStretch(1)
+        layout.addLayout(backup_row)
+        self.backup_note = QLabel(BACKUP_NOTE)
+        self.backup_note.setTextFormat(Qt.PlainText)
+        self.backup_note.setWordWrap(True)
+        layout.addWidget(self.backup_note)
+        self.backup_button.setToolTip(self._backup_paths_text())
         row = QHBoxLayout()
         # Mismo visor que el resto de la aplicación: historial real del
         # registro de importaciones, sin red y disponible también sin conexión.
-        self.diagnostic_button = QPushButton("Diagnóstico")
+        self.diagnostic_button = QPushButton("Registros")
         self.diagnostic_button.setAccessibleName("Ver registro de importaciones")
         self.diagnostic_button.setToolTip(
             "Muestra el registro de importaciones. No contacta con el servidor "
@@ -159,6 +214,67 @@ class ConnectionDialog(QDialog):
         path = Path(self._import_log_path)
         ImportLogDialog(path, ImportLog(path).entries(200), self).exec()
         return True
+
+    def _backup_paths_text(self) -> str:
+        """Rutas efectivas que se copiarán; se muestran en el tooltip."""
+        sources = self.backup_sources
+        if sources is None or not sources.available:
+            return "No hay configuración ni catálogo en disco para copiar."
+        lines = [
+            "Copia local de los archivos indicados; no incluye archivos "
+            ".torrent. Revise la carpeta antes de compartirla."
+        ]
+        if sources.config_path is not None:
+            lines.append(f"Configuración: {sources.config_path}")
+        if sources.catalog_path is not None:
+            lines.append(f"Catálogo: {sources.catalog_path}")
+        return "\n".join(lines)
+
+    def _default_backup_directory(self) -> str:
+        return str(Path.home())
+
+    def choose_backup_destination(self) -> None:
+        """Pide una carpeta y crea la copia; cancelar no escribe nada."""
+        sources = self.backup_sources
+        if sources is None or not sources.available:
+            QMessageBox.information(self, BACKUP_TITLE, NO_LOCAL_STATE_TEXT)
+            return
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Elegir carpeta para la copia de seguridad",
+            self._default_backup_directory(),
+        )
+        if not folder:
+            return
+        self.create_backup_at(folder)
+
+    def create_backup_at(self, destination):
+        """Crea y verifica la copia en ``destination``; informa sin simular éxito."""
+        sources = self.backup_sources
+        if sources is None or not sources.available:
+            QMessageBox.information(self, BACKUP_TITLE, NO_LOCAL_STATE_TEXT)
+            return None
+        try:
+            result = create_backup(
+                destination,
+                config_path=sources.config_path,
+                catalog_path=sources.catalog_path,
+                app_version=sources.app_version,
+            )
+        except (BackupError, OSError) as exc:
+            QMessageBox.warning(
+                self,
+                BACKUP_TITLE,
+                f"No se creó la copia:\n{exc}\n\n"
+                "No se ha modificado la configuración ni el catálogo.",
+            )
+            return None
+        QMessageBox.information(self, BACKUP_TITLE, result.summary())
+        return result
+
+    def show_restore_help(self) -> None:
+        """Explica el bloqueo; no sustituye ningún archivo."""
+        QMessageBox.information(self, RESTORE_TITLE, RESTORE_BLOCKED_TEXT)
 
     def _on_mode_changed(self, _index):
         """Cambia el modo y recuerda lo escrito en el modo que se abandona."""

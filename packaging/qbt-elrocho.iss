@@ -2,7 +2,7 @@
 #ifndef MyAppVersion
   #error MyAppVersion debe recibirse desde el proceso de compilación
 #endif
-#define MyAppName "Gestión qBittorrent"
+#define MyAppName "Gestión qBitTorrent"
 #define MyAppExeName "qbt-elrocho.exe"
 
 [Languages]

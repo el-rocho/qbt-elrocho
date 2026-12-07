@@ -539,10 +539,11 @@ class ContractShapeTests(unittest.TestCase):
         self.assertEqual(
             list(AppConfig.__dataclass_fields__),
             ["base_url", "directories", "connection_mode", "setup_completed",
-             "query_on_startup", "local_url", "remote_url", "subfolders"],
+             "query_on_startup", "force_start", "local_url", "remote_url", "subfolders"],
         )
         self.assertEqual(AppConfig.__dataclass_fields__["base_url"].default, "")
         self.assertEqual(AppConfig.__dataclass_fields__["directories"].default, ())
+        self.assertEqual(AppConfig.__dataclass_fields__["force_start"].default, False)
         self.assertEqual(AppConfig.__dataclass_fields__["local_url"].default, "")
         self.assertEqual(AppConfig.__dataclass_fields__["remote_url"].default, "")
         self.assertEqual(AppConfig.__dataclass_fields__["subfolders"].default, ())

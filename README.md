@@ -1,10 +1,10 @@
-# qbt-elrocho — Gestión qBittorrent
+# qbt-elrocho — Gestión qBitTorrent
 
 ![Logo de qbt-elrocho](src/qbt/assets/qbt-elrocho.png)
 
 Aplicación de escritorio para Windows y Linux que organiza los archivos
 `.torrent` descargados a mano y los envía a una instancia local o remota de
-qBittorrent, con revisión y aprobación previas.
+qBitTorrent, con revisión y aprobación previas.
 
 **Alcance de la gestión local:** la aplicación solo gestiona los `.torrent`
 que se incorporan expresamente con «Añadir archivos .torrent». No enumera,
@@ -12,10 +12,10 @@ vigila ni importa automáticamente todos los `.torrent` de una carpeta local,
 aunque sea la carpeta de descargas del equipo; tampoco los mueve,
 renombra ni borra. Un archivo presente en el disco pero no incorporado no
 forma parte del catálogo: no aparece, no se clasifica, no se envía y no
-interviene en el estado, los filtros ni las acciones. Consultar qBittorrent o
+interviene en el estado, los filtros ni las acciones. Consultar qBitTorrent o
 las carpetas del servidor tampoco incorpora torrents a la lista local.
 
-**Versión 0.2.3.** La interfaz mantiene la revisión local de
+**Versión 0.2.4 en prueba.** La interfaz mantiene la revisión local de
 `.torrent`, las consultas de solo lectura a la Web API (versión, lista de
 torrents, contenido del nivel inmediato de los directorios configurados y un
 índice recursivo temporal de hasta tres niveles) y el envío de torrents
@@ -37,8 +37,9 @@ mismo título en el primer nivel consultado y, ante varias candidatas
 equivalentes, elige la primera en el orden configurado y la marca con confianza
 `baja`. Solo queda vacía cuando no hay ninguna candidata, cuando el título no
 permite una subcarpeta segura o cuando la raíz aplicable declara opciones
-contradictorias. La columna **Confianza** califica el destino y, cuando este es
-inequívoco, también la procedencia del título. El usuario revisa siempre el
+contradictorias. La columna **Confianza** muestra solo `Alta`, `Media` o
+`Baja`: la procedencia interna del título se conserva en el catálogo pero no
+se expone. El usuario revisa siempre el
 destino y la marca «Incluir» antes de enviar.
 
 **Migración del JSON:** este trabajo pasa el formato a la versión 6, con la
@@ -56,11 +57,18 @@ El envío usa `POST /api/v2/torrents/add` con la sesión autenticada en memoria
 (cookies, cabeceras Origin/Referer y rechazo de redirecciones). Solo se envían
 los torrents marcados «Incluir» y únicamente tras una confirmación explícita por
 lote; marcar una fila no aprueba ni envía nada. Cada torrent se envía con su
-destino elegido (`savepath`) y `autoTMM=false` para que qBittorrent respete esa
-ruta. No se envía `contentLayout`: qBittorrent aplica la configuración del
-servidor. Con la subcarpeta activada en la raíz del destino, la aplicación añade
-una carpeta de título; si el torrent ya trae su propia carpeta, puede quedar una
-carpeta doble. La aplicación no mueve datos ya descargados.
+destino elegido (`savepath`) y `autoTMM=false` para que qBitTorrent respete esa
+ruta. Con la preferencia global **Forzar inicio** activa —desmarcada por
+defecto— se añaden además `forced=true` y `stopped=false` (Web API 2.11.4,
+qBitTorrent 5.1+): el torrent nuevo ignora la cola y los límites de ratio y de
+tiempo de siembra, por lo que puede compartir indefinidamente, pero no ignora
+los límites de velocidad. No se modifica ningún torrent existente y la
+confirmación del lote lo advierte. La versión de Web API se vuelve a consultar
+antes de cada envío forzado. No se envía `contentLayout`: qBitTorrent aplica la
+configuración del servidor. Con la subcarpeta activada en la raíz del destino,
+la aplicación añade una carpeta de título; si el torrent ya trae su propia
+carpeta, puede quedar una carpeta doble. La aplicación no mueve datos ya
+descargados.
 
 ## Instalación y configuración inicial
 
@@ -73,7 +81,7 @@ inicio, URL, directorios, almacenamiento y recuperación de errores.
 servidor ni directorio personal y arrancan en modo **sin conexión**. Configuración
 permite elegir instalación local,
 remota o trabajo sin conexión, iniciar una sesión propia con usuario y contraseña
-y comprobar las versiones de qBittorrent y Web API. Los servidores que permiten
+y comprobar las versiones de qBitTorrent y Web API. Los servidores que permiten
 acceso sin credenciales siguen funcionando. Contraseña y cookies no se escriben
 en disco; la sesión se pierde al cerrar. La compatibilidad se deduce de la versión
 de Web API, no demuestra permisos de carpetas ni de escritura. La autenticación
@@ -121,7 +129,7 @@ títulos de pestaña ampliados y mayor separación respecto a la cabecera de con
   independiente para ese servidor: no traslada ni modifica la del anterior y
   cada una conserva sus propios título, destino, historial de envío e
   «Incluir». La identidad es la pareja (servidor, ruta). Añadir un archivo que
-  los filtros activos ocultan también se avisa. El botón «Diagnóstico» del
+  los filtros activos ocultan también se avisa. El botón «Registros» del
   diálogo **Configuración** abre el registro de importaciones, también en modo
   sin conexión. Los botones «Quitar selección» y «Limpiar todo» eliminan
   revisiones del servidor activo del catálogo local **sin borrar los archivos
@@ -137,12 +145,18 @@ títulos de pestaña ampliados y mayor separación respecto a la cabecera de con
   algún envío falla, un modal de errores muestra el detalle y permite copiarlo
   con «Copiar». Un 401/403 invalida la sesión y detiene el lote sin
   reintentos. Si se cancela el lote, la petición ya iniciada termina y se
-  audita su resultado; no se envían los torrents restantes. Cada envío queda
-  anotado en el historial SQLite (qué se envió,
-  cuándo, a qué servidor y con qué resultado); tras un envío exitoso la fila se
-  desmarca automáticamente para no reenviarla y queda bloqueada, mientras que
-  un fallo la deja marcada para revisarla.
-- **Cabecera común de qBittorrent:** URL editable cuando no hay trabajo y no se
+  audita su resultado; no se envían los torrents restantes. Cada envío
+  intentado tras la confirmación queda anotado en el historial SQLite (qué se
+  envió, cuándo, a qué servidor y con qué resultado); un rechazo anterior a esa
+  confirmación —sin filas, sin destino o con la URL inválida— no se audita. Tras
+  un envío exitoso la fila se desmarca automáticamente para no reenviarla y
+  queda bloqueada, mientras que un fallo la deja marcada para revisarla. Si
+  **Forzar inicio** está activo en Configuración, la confirmación lo advierte y
+  los envíos se añaden en marcha forzada; antes de cada `POST` forzado se
+  consulta de nuevo la versión de Web API, porque el mismo URL pudo cambiar. Si
+  es anterior a 2.11.4 o la consulta falla (por ejemplo, 401), no se envía ese
+  torrent: el intento se registra como error y la fila sigue marcada.
+- **Cabecera común de qBitTorrent:** URL editable cuando no hay trabajo y no se
   está en modo sin conexión (vacía en instalaciones nuevas), botón «Configuración», «Test conexión» y botón
   «Cancelar Test». Los mensajes de «Test conexión» aparecen en la
   etiqueta común bajo la URL. La URL válida se guarda al editarla y se restaura
@@ -223,11 +237,11 @@ títulos de pestaña ampliados y mayor separación respecto a la cabecera de con
 
 ### Acceso y funciones
 
-En **Configuración**, marque «Usar usuario y contraseña de qBittorrent» solo si
+En **Configuración**, marque «Usar usuario y contraseña de qBitTorrent» solo si
 el servidor lo requiere, introduzca las credenciales y pulse «Comprobar acceso y
 funciones». La contraseña se retira del campo al iniciar la comprobación; la
 sesión de prueba solo se aplica al pulsar «Guardar». Cancelar o editar los datos
-descarta esa sesión y no cambia la conexión activa. «Diagnóstico» abre el
+descarta esa sesión y no cambia la conexión activa. «Registros» abre el
 registro local de importaciones, no consulta la red ni sustituye a «Comprobar
 acceso y funciones».
 
@@ -249,7 +263,7 @@ Las tres tablas permiten ajustar todas sus columnas arrastrando los separadores
 de la cabecera. Para ordenar los datos, pulse la cabecera de la columna
 principal que quiera usar; una segunda pulsación invierte el sentido. El orden
 inicial se conserva hasta que se elige una columna. La ordenación es solo visual:
-no modifica el catálogo local ni los datos de qBittorrent.
+no modifica el catálogo local ni los datos de qBitTorrent.
 
 Los anchos elegidos se conservan al consultar de nuevo y al cambiar el tamaño de
 la ventana, y también se guardan al cerrar la aplicación para restaurarlos la
@@ -281,9 +295,26 @@ los destinos de las filas revisadas.
   filtros, error de lectura y error de guardado. No contiene URL, credenciales,
   contenido del torrent, destino ni rutas completas; se crea con permisos del
   usuario y se anexa con bloqueo entre ventanas. **Configuración →
-  «Diagnóstico»** lo muestra en solo lectura, con la ruta efectiva y las últimas
+  «Registros»** lo muestra en solo lectura, con la ruta efectiva y las últimas
   200 entradas, también en modo sin conexión: solo lee el archivo local y no
   contacta con el servidor. Esta versión no lo rota ni lo borra automáticamente.
+- **Copia de seguridad:** **Configuración → «Crear copia»** guarda una carpeta
+  con `config.json` (copia literal del JSON), una instantánea verificada de
+  `catalog.sqlite3` y un `manifest.json` con rutas de origen, tamaños, SHA-256 y
+  versiones. No incluye archivos `.torrent`, descargas ni el registro de
+  importaciones, y no añade credenciales propias. La configuración viaja tal
+  como está: revísela antes de compartir la copia, porque podría contener datos
+  sensibles añadidos a mano o por otra versión. Funciona sin conexión y con
+  otras ventanas abiertas; usa la API de respaldo de SQLite, que no modifica el
+  catálogo pero puede retener un bloqueo de lectura breve y esperar o fallar si
+  otra ventana está escribiendo. La copia se publica de forma atómica (un fallo
+  no deja restos) y, si no hay configuración ni catálogo en disco, se informa de
+  un error en vez de crear una copia vacía. El mensaje y la ayuda emergente
+  muestran las rutas efectivas. **«Restaurar copia» no restaura:** explica que la
+  sustitución automática está bloqueada porque la aplicación no tiene un bloqueo
+  de instancia única; el procedimiento es manual y exige cerrar todas las
+  ventanas. La copia usa `config.json` y `catalog.sqlite3`; la instalación
+  conserva `qbt-elrocho.json` y `qbt-elrocho.sqlite3` como destino.
 - **Correcciones:** Tipo es un selector; Título y Temporada se editan con doble
   clic o F2. La clasificación parte del nombre del archivo y es conservadora:
   no decide que un nombre desconocido sea una película. Reconoce una serie por
@@ -302,34 +333,27 @@ los destinos de las filas revisadas.
   variantes de mayúsculas, acentos, separadores, puntuación y un año final entre
   paréntesis o corchetes; años finales diferentes no se consideran equivalentes. Si
   hay varias opciones, selecciona la mejor coincidencia clara y prioriza el tipo
-  ya detectado. La sugerencia queda marcada «título»: no acredita identidad ni
+  ya detectado. La coincidencia no acredita identidad ni
   impide al usuario corregirla. Si no existe una opción claramente mejor, no
   selecciona un título automáticamente. Las revisiones repetidas con el mismo
   título y tipo exactos cuentan como una sola identidad al comparar por título:
   la repetición de temporadas no convierte la coincidencia en ambigua.
-- **Confianza:** la columna califica el destino propuesto y, cuando este es
-  inequívoco, la procedencia del título. Valores y significado:
-  `alta` cuando hay una única evidencia de destino (un solo destino previo
+- **Confianza:** la columna muestra solo tres niveles, `Alta`, `Media` y
+  `Baja`, que resumen la confianza del destino. La procedencia interna no se
+  muestra, pero se conserva en el catálogo:
+  `Alta` cuando hay una única evidencia de destino (un solo destino previo
   distinto que no herede `baja`, una sola carpeta coincidente o una única raíz
-  del tipo);
-  `media` cuando la evidencia es indirecta (único directorio «Sin determinar»
+  del tipo) o cuando el usuario eligió el destino;
+  `Media` cuando la evidencia es indirecta (único directorio «Sin determinar»
   de respaldo o único destino previo del tipo sin raíz concreta);
-  `baja` cuando hay varias candidatas equivalentes —se elige la primera—,
+  `Baja` cuando hay varias candidatas equivalentes —se elige la primera—,
   cuando no hay destino, cuando el título no forma una subcarpeta segura,
   cuando la raíz aplicable tiene opciones contradictorias o cuando el destino
-  previo reutilizado ya era `baja`;
-  `catálogo` cuando la identidad exacta (infohash) copió tipo, título,
-  temporada y calidad de otra revisión;
-  `título` cuando se adoptó una coincidencia clara por título; y
-  `manual` cuando se elige un destino o se modifica la clasificación con un
-  destino automático inequívoco; si la ruta sigue siendo dudosa, se conserva
-  `baja` o `media`.
-  `catálogo` y `título` solo se muestran si el destino también es `alta`; si el
-  destino es dudoso, la columna muestra `baja` o `media`. La detección de un
-  libro por la carpeta `Libros`/`Books` no produce por sí misma el valor
-  `media`: la columna sigue la regla anterior. La confianza no garantiza que la
-  carpeta exista ni que qBittorrent pueda escribir en ella, y tampoco aprueba
-  el envío: el destino se revisa siempre.
+  previo reutilizado ya era `baja`. Sin destino la etiqueta es siempre `Baja`,
+  aunque el usuario lo haya borrado a mano. La detección de un libro por la
+  carpeta `Libros`/`Books` no produce por sí misma el nivel `Media`. La
+  confianza no garantiza que la carpeta exista ni que qBitTorrent pueda
+  escribir en ella, y tampoco aprueba el envío: el destino se revisa siempre.
 - **Destinos por usuario:** cada fila permite seleccionar o escribir su destino
   absoluto; también ofrece los directorios configurados de su tipo y los
   destinos ya guardados del mismo tipo. Doble clic sobre una fila abre el
@@ -338,7 +362,7 @@ los destinos de las filas revisadas.
   de enviar: la aplicación solo propone y nunca impone una ruta.
 
   **Propuesta automática:** primero se comparan los torrents de la última
-  consulta de qBittorrent y se reutiliza su ruta si pertenece a una raíz
+  consulta de qBitTorrent y se reutiliza su ruta si pertenece a una raíz
   compatible. Después se buscan coincidencias en las carpetas y archivos
   indexados, salvo que haya una corrección manual aplicable en el catálogo local;
   si no las hay, se utiliza el resto del catálogo de revisiones locales y,
@@ -474,8 +498,7 @@ los destinos de las filas revisadas.
 
 ### Filtros de la revisión local
 
-**Implementados en el árbol de trabajo; sin publicar y sin validación manual en
-Windows.** La fila de botones de **Archivos locales** incluye, centrados entre
+**Pendientes de validación manual en Windows.** La fila de botones de **Archivos locales** incluye, centrados entre
 las acciones de la izquierda y «Enviar torrents», tres desplegables compactos
 que limitan la vista por **Estado**, **Tipo** y **fecha del último envío
 correcto**. La tabla se actualiza al elegir una opción; no hay botón «Aplicar».
@@ -489,7 +512,7 @@ no se han perdido, solo no se listan aquí.
 - **Solo la lista local.** Los filtros actúan sobre las revisiones
   incorporadas manualmente del servidor activo. No filtran la tabla de
   torrents del servidor ni la convierten en una lista local: un torrent que
-  exista en qBittorrent y no se haya incorporado no aparece por activar un
+  exista en qBitTorrent y no se haya incorporado no aparece por activar un
   filtro. La presencia se calcula únicamente para esos registros, comparando
   su identidad completa con una consulta remota completa y fiable.
 - **Tipo.** Desplegable con «Todos los tipos», «Películas», «Series», «Libros»
@@ -603,9 +626,14 @@ comparte con el navegador.
   impone un plazo duro a cada operación; al agotarse, el índice se marca
   parcial. No hay tope específico de número de carpetas. Se muestra el tiempo
   empleado. Permanecen los límites por respuesta de 2 000 entradas y 2 MB.
+- **Restauración:** no hay restauración automática. El botón «Restaurar copia»
+  solo explica el procedimiento manual: la aplicación no puede demostrar que no
+  queden otras ventanas con la configuración o el catálogo abiertos, y
+  sustituirlos en marcha podría perder cambios o dañar SQLite. Una copia incluye
+  rutas y URL personales: protégela.
 - **Examinar carpetas:** el navegador recorre un nivel por consulta con
   `mode=dirs` (solo carpetas) y depende de los permisos del proceso que ejecuta
-  qBittorrent, no de la sesión de la WebUI. Una carpeta que ese proceso no
+  qBitTorrent, no de la sesión de la WebUI. Una carpeta que ese proceso no
   puede leer se muestra como vacía —la API no informa de permisos—, de modo que
   «vacía» y «sin permiso de lectura» no se distinguen y así se avisa en el
   diálogo. En Windows, para una unidad distinta de `C:` escriba su raíz
@@ -639,7 +667,7 @@ comparte con el navegador.
 - Python ≥ 3.11.
 - Interfaz de escritorio con PySide6.
 - Catálogo local en SQLite (biblioteca estándar).
-- Comunicación con qBittorrent mediante su API Web (consulta y envío de torrents).
+- Comunicación con qBitTorrent mediante su API Web (consulta y envío de torrents).
 
 ## Estructura
 

@@ -462,6 +462,107 @@ class SubfolderPerDirectoryTests(ConfigTempDir):
         self.assertIn("directories", str(caught.exception))
 
 
+class ForceStartPreferenceTests(ConfigTempDir):
+    """Preferencia ``force_start``: booleana, False por defecto, siempre persistida."""
+
+    def test_defaults_to_false(self):
+        self.assertIs(AppConfig().force_start, False)
+        self.assertIs(AppConfig.__dataclass_fields__["force_start"].default, False)
+
+    def test_save_writes_force_start_and_round_trips_both_values(self):
+        path = self.dir / "force-start.json"
+        for value in (False, True):
+            with self.subTest(value=value):
+                saved = AppConfig(base_url="http://10.0.4.56:8080", force_start=value)
+                save(saved, path)
+                payload = json.loads(path.read_text(encoding="utf-8"))
+
+                self.assertEqual(payload["version"], 6)
+                self.assertIs(payload["force_start"], value)
+                self.assertIs(load(path).force_start, value)
+                self.assertEqual(load(path), saved)
+
+    def test_previous_schemas_load_with_force_start_disabled_and_unmodified(self):
+        for version in (1, 2, 3, 4, 5):
+            with self.subTest(version=version):
+                path = self.write_json(
+                    f"v{version}-sin-force-start.json",
+                    {
+                        "version": version,
+                        "base_url": "http://servidor:8080",
+                        "directories": [
+                            {"path": "/library", "kind": "Libro",
+                             "server": "http://servidor:8080"}
+                        ],
+                    },
+                )
+                original = path.read_text(encoding="utf-8")
+                loaded = load(path)
+
+                self.assertIs(loaded.force_start, False)
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_v6_without_force_start_key_loads_disabled(self):
+        path = self.write_json("v6-sin-force-start.json", v6_payload([]))
+        self.assertIs(load(path).force_start, False)
+
+    def test_explicit_force_start_is_honoured_in_a_legacy_file(self):
+        payload = v5_payload([])
+        payload["force_start"] = True
+        path = self.write_json("v5-con-force-start.json", payload)
+
+        self.assertIs(load(path).force_start, True)
+
+    def test_migrated_legacy_config_keeps_force_start_when_saved(self):
+        payload = v5_payload(
+            [{"path": "/library", "kind": "Libro", "server": "http://servidor:8080"}]
+        )
+        payload["force_start"] = True
+        path = self.write_json("v5-force-start-migra.json", payload)
+
+        loaded = load(path)
+        save(loaded, path)
+
+        self.assertIs(json.loads(path.read_text(encoding="utf-8"))["force_start"], True)
+        self.assertIs(load(path).force_start, True)
+
+    def test_rejects_non_boolean_force_start_on_load_without_rewriting(self):
+        for value in (1, 0, "true", None, []):
+            with self.subTest(value=value):
+                payload = v6_payload([])
+                payload["force_start"] = value
+                path = self.write_json("v6-force-invalido.json", payload)
+                original = path.read_text(encoding="utf-8")
+
+                with self.assertRaises(ConfigError) as caught:
+                    load(path)
+
+                self.assertIn("force_start", str(caught.exception))
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_rejects_non_boolean_force_start_on_save(self):
+        for value in (1, 0, "sí", None):
+            with self.subTest(value=value):
+                with self.assertRaises(ConfigError) as caught:
+                    save(
+                        AppConfig(force_start=value),
+                        Path(tempfile.mkdtemp()) / "config.json",
+                    )
+                self.assertIn("force_start", str(caught.exception))
+
+    def test_unknown_version_with_force_start_is_rejected_without_rewriting(self):
+        path = self.write_json(
+            "v7-force-start.json",
+            {"version": 7, "base_url": "http://x", "force_start": True},
+        )
+        original = path.read_text(encoding="utf-8")
+
+        with self.assertRaises(ConfigError):
+            load(path)
+
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+
 class V5MigrationTests(ConfigTempDir):
     """v5 migra la lista (servidor, tipo) a la casilla de cada directorio."""
 
@@ -748,15 +849,22 @@ class ContractShapeTests(unittest.TestCase):
         self.assertEqual(
             list(AppConfig.__dataclass_fields__),
             ["base_url", "directories", "connection_mode", "setup_completed",
-             "query_on_startup", "local_url", "remote_url", "subfolders"],
+             "query_on_startup", "force_start", "local_url", "remote_url", "subfolders"],
         )
         self.assertEqual(AppConfig.__dataclass_fields__["base_url"].default, "")
         self.assertEqual(AppConfig.__dataclass_fields__["directories"].default, ())
+        self.assertEqual(AppConfig.__dataclass_fields__["query_on_startup"].default, True)
+        self.assertEqual(AppConfig.__dataclass_fields__["force_start"].default, False)
         self.assertEqual(AppConfig.__dataclass_fields__["local_url"].default, "")
         self.assertEqual(AppConfig.__dataclass_fields__["remote_url"].default, "")
         self.assertEqual(AppConfig.__dataclass_fields__["subfolders"].default, ())
         with self.assertRaises(AttributeError):
             config().base_url = "otra"
+
+    def test_force_start_is_a_plain_boolean(self):
+        self.assertIs(AppConfig(force_start=True).force_start, True)
+        with self.assertRaises(AttributeError):
+            AppConfig().force_start = True
 
     def test_subfolder_config_field_order_and_immutability(self):
         self.assertEqual(list(SubfolderConfig.__dataclass_fields__), ["server", "kind", "enabled"])

@@ -245,7 +245,7 @@ class AddVisibilityTests(unittest.TestCase):
         dialog.mode_combo.setCurrentIndex(
             dialog.mode_combo.findData("offline")
         )
-        self.assertEqual(dialog.diagnostic_button.text(), "Diagnóstico")
+        self.assertEqual(dialog.diagnostic_button.text(), "Registros")
         self.assertTrue(dialog.diagnostic_button.isEnabled())
 
         with mock.patch(

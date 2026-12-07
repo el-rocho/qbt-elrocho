@@ -73,7 +73,7 @@ jobs:
           $icon = Join-Path $appDir 'qbt-elrocho.ico'
           $desktop = [Environment]::GetFolderPath('DesktopDirectory')
           $programs = [Environment]::GetFolderPath('Programs')
-          $links = @((Join-Path $desktop 'Gestión qBittorrent.lnk'), (Join-Path $programs 'Gestión qBittorrent.lnk'))
+          $links = @((Join-Path $desktop 'Gestión qBitTorrent.lnk'), (Join-Path $programs 'Gestión qBitTorrent.lnk'))
           if (Test-Path $appDir) { throw 'El directorio de prueba ya existe' }
           try {
             $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=desktopicon' -Wait -PassThru

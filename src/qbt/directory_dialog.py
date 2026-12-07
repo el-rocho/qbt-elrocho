@@ -50,7 +50,7 @@ class DirectoryConfigDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Configurar directorios de descarga")
-        self.resize(720, 520)
+        self.resize(760, 520)
         self._result: list[DirectoryConfig] | None = None
         self._browser_opener = browser_opener
         # ``subfolders`` se acepta por compatibilidad con llamadores antiguos,
@@ -80,7 +80,7 @@ class DirectoryConfigDialog(QDialog):
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Ruta", "Tipo", "Subcarpeta"])
         self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.setColumnWidth(0, 470)
         self.table.setColumnWidth(1, 130)
         self.table.setColumnWidth(SUBFOLDER_COLUMN, 110)

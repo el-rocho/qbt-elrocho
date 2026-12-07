@@ -1,16 +1,21 @@
 """Configuración de dominio de la aplicación: URL de la WebUI y directorios de descarga.
 
 Separada de las preferencias visuales (QSettings) y del catálogo de metadatos
-(SQLite): aquí viven la URL base, la lista de directorios de descarga y la
-casilla de subcarpeta de cada directorio, persistidas en un archivo JSON con
-escritura atómica. Las rutas son absolutas del servidor remoto, no del disco
-local de la aplicación.
+(SQLite): aquí viven la URL base, la lista de directorios de descarga, la
+casilla de subcarpeta de cada directorio y la preferencia ``force_start``,
+persistidas en un archivo JSON con escritura atómica. Las rutas son absolutas
+del servidor remoto, no del disco local de la aplicación.
 
 Contrato de persistencia (``SCHEMA_VERSION`` = 6):
 
 * Cada directorio guarda su propia casilla booleana ``subfolder``: la
   subcarpeta ya no se decide por el par (servidor, tipo).
 * El archivo v6 no incluye la lista antigua ``subfolders``.
+* ``force_start`` es una preferencia booleana de envío (``False`` por defecto).
+  Es una clave opcional de v6: los archivos v1 a v6 que no la traen se leen con
+  ``False`` y, al guardar, se escribe siempre. No cambia el número de versión
+  porque un lector anterior de v6 ignora las claves que no conoce; un archivo
+  de versión desconocida (v7 o superior) se rechaza sin reescribirlo.
 * Se aceptan archivos v1 a v6. Las versiones 1 a 4 se cargan con sus reglas
   históricas: en v1 y v2 cada directorio hereda ``base_url`` como servidor; en
   v3 y v4 se respeta el ``server`` de cada entrada. En todas ellas la casilla
@@ -93,6 +98,10 @@ class AppConfig:
     connection_mode: str = "offline"
     setup_completed: bool = False
     query_on_startup: bool = True
+    # Si es True, cada envío se añade con inicio forzado (salta la cola y los
+    # límites de ratio/tiempo de siembra, no los de velocidad); False usa el
+    # comportamiento normal de qBittorrent.
+    force_start: bool = False
     # Valor por defecto recordado para cada modo conectado; vacío significa
     # usar la sugerencia de fábrica de ese modo.
     local_url: str = ""
@@ -241,6 +250,8 @@ def _validate(config: AppConfig) -> AppConfig:
         raise ConfigError("Modo de conexión no válido")
     if type(config.setup_completed) is not bool or type(config.query_on_startup) is not bool:
         raise ConfigError("Las opciones de inicio deben ser booleanas")
+    if type(config.force_start) is not bool:
+        raise ConfigError("La opción force_start debe ser booleana")
     for field, label in (("local_url", "local"), ("remote_url", "remoto")):
         value = getattr(config, field)
         if not isinstance(value, str):
@@ -357,6 +368,8 @@ def load(path: str | Path) -> AppConfig:
     base_url = data.get("base_url", "")
     local_url = data.get("local_url", "")
     remote_url = data.get("remote_url", "")
+    # Clave opcional en todas las versiones: ausente equivale a desactivada.
+    force_start = data.get("force_start", False)
     entries = data.get("directories", [])
     if not isinstance(entries, list):
         raise ConfigError("El campo 'directories' debe ser una lista")
@@ -382,6 +395,7 @@ def load(path: str | Path) -> AppConfig:
     return _validate(AppConfig(
         base_url=base_url,
         directories=directories,
+        force_start=force_start,
         local_url=local_url,
         remote_url=remote_url,
         **options,
@@ -402,6 +416,7 @@ def save(config: AppConfig, path: str | Path) -> None:
         "connection_mode": validated.connection_mode,
         "setup_completed": validated.setup_completed,
         "query_on_startup": validated.query_on_startup,
+        "force_start": validated.force_start,
         "local_url": validated.local_url,
         "remote_url": validated.remote_url,
         "directories": [

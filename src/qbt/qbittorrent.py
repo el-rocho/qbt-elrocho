@@ -15,6 +15,9 @@ MAX_ENTRIES = 2_000
 _VERSION_TEXT = re.compile(r"^v?\d+(?:\.\d+){1,3}$")
 # Primer WebAPI con `app/getDirectoryContent?withMetadata` (changelog oficial 2.11.8).
 _MIN_WEBAPI_DIRECTORY_METADATA = (2, 11, 8)
+# Primer WebAPI que interpreta `forced` en `torrents/add`: qBittorrent 5.1.0
+# (WebAPI 2.11.4). Las 5.0.x (2.11.2) aceptan `stopped` pero ignoran `forced`.
+_MIN_WEBAPI_FORCE_START = (2, 11, 4)
 
 
 class QBittorrentError(RuntimeError):
@@ -36,15 +39,20 @@ class ServerCapabilities:
     """Capacidades derivadas de la versión de WebAPI, no de permisos probados.
 
     ``torrents`` indica que la API v2 de torrents existe en ese servidor y
-    ``directories`` que ``getDirectoryContent`` acepta ``withMetadata``. Ninguno
-    de los dos afirma que el usuario autenticado tenga permiso para usarlos:
-    eso solo se comprueba al llamar al endpoint correspondiente.
+    ``directories`` que ``getDirectoryContent`` acepta ``withMetadata``.
+    ``force_start`` indica que ``torrents/add`` interpreta ``forced`` y
+    ``stopped`` (qBittorrent 5.1+, WebAPI 2.11.4+). Es informativa: cada envío
+    forzado vuelve a leer la versión justo antes del ``POST`` para no decidir
+    con capacidades obsoletas. Ninguna de las tres afirma que el usuario
+    autenticado tenga permiso para usarlas: eso solo se comprueba al llamar al
+    endpoint correspondiente.
     """
 
     version: str
     webapi_version: str
     torrents: bool
     directories: bool
+    force_start: bool = False
 
 
 class _RejectRedirects(HTTPRedirectHandler):
@@ -183,7 +191,7 @@ class QBittorrentClient:
             raise QBittorrentAuthError(message, status_code=code) from None
         if 300 <= code < 400:
             raise QBittorrentError(
-                f"qBittorrent devolvió una redirección (HTTP {code}) para {endpoint}; "
+                f"qBitTorrent devolvió una redirección (HTTP {code}) para {endpoint}; "
                 "no se sigue para no exponer credenciales",
                 status_code=code,
             ) from None
@@ -211,11 +219,11 @@ class QBittorrentClient:
             ) from None
         if endpoint == "torrents/add" and code == 415:
             raise QBittorrentError(
-                "qBittorrent rechazó el archivo: no es un torrent válido (HTTP 415)",
+                "qBitTorrent rechazó el archivo: no es un torrent válido (HTTP 415)",
                 status_code=code,
             ) from None
         raise QBittorrentError(
-            f"qBittorrent devolvió HTTP {code} para {endpoint}", status_code=code
+            f"qBitTorrent devolvió HTTP {code} para {endpoint}", status_code=code
         ) from None
 
     def _request(
@@ -253,13 +261,13 @@ class QBittorrentClient:
             exc.close()
             self._raise_http_error(code, endpoint)
         except (URLError, TimeoutError, OSError) as exc:
-            raise QBittorrentError(f"No se pudo conectar con qBittorrent ({type(exc).__name__})") from None
+            raise QBittorrentError(f"No se pudo conectar con qBitTorrent ({type(exc).__name__})") from None
         if len(content) > self.max_response_bytes:
             raise QBittorrentError(
                 f"La respuesta de {endpoint} supera el límite de {self.max_response_bytes} bytes"
             )
         if not content and not allow_empty:
-            raise QBittorrentError(f"Respuesta vacía de qBittorrent para {endpoint}")
+            raise QBittorrentError(f"Respuesta vacía de qBitTorrent para {endpoint}")
         return status, content
 
     def _get(self, endpoint: str, params: dict[str, str] | None = None) -> bytes:
@@ -292,14 +300,14 @@ class QBittorrentClient:
         if not accepted:
             self.clear_session()
             raise QBittorrentAuthError(
-                f"qBittorrent rechazó las credenciales en {endpoint}"
+                f"qBitTorrent rechazó las credenciales en {endpoint}"
             ) from None
         probe = Request(f"{self.base_url}/api/v2/app/version")
         self._cookies.add_cookie_header(probe)
         if not probe.has_header("Cookie"):
             self.clear_session()
             raise QBittorrentAuthError(
-                f"qBittorrent aceptó {endpoint} pero no entregó una cookie utilizable para la API"
+                f"qBitTorrent aceptó {endpoint} pero no entregó una cookie utilizable para la API"
             ) from None
         self._authenticated = True
 
@@ -308,7 +316,7 @@ class QBittorrentClient:
         try:
             return content.decode("utf-8").strip()
         except UnicodeDecodeError:
-            raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}") from None
+            raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}") from None
 
     def _json_list(self, endpoint: str, params: dict[str, str], *, post: bool = False) -> list[dict]:
         if post:
@@ -318,9 +326,9 @@ class QBittorrentClient:
         try:
             data = json.loads(content)
         except (UnicodeDecodeError, json.JSONDecodeError):
-            raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}") from None
+            raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}") from None
         if not isinstance(data, list):
-            raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: se esperaba una lista")
+            raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: se esperaba una lista")
         if len(data) > self.max_entries:
             raise QBittorrentError(
                 f"La respuesta de {endpoint} supera el límite de {self.max_entries} entradas"
@@ -331,14 +339,14 @@ class QBittorrentClient:
         endpoint = "app/version"
         text = self._decode_text(self._get(endpoint), endpoint)
         if not _VERSION_TEXT.match(text):
-            raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}")
+            raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}")
         return text
 
     def webapi_version(self) -> str:
         endpoint = "app/webapiVersion"
         text = self._decode_text(self._get(endpoint), endpoint)
         if not _VERSION_TEXT.match(text):
-            raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}")
+            raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}")
         return text
 
     def capabilities(self) -> ServerCapabilities:
@@ -352,11 +360,13 @@ class QBittorrentClient:
         components = _version_components(webapi_version)
         torrents = components[0] == 2
         directories = torrents and components >= _MIN_WEBAPI_DIRECTORY_METADATA
+        force_start = torrents and components >= _MIN_WEBAPI_FORCE_START
         return ServerCapabilities(
             version=version,
             webapi_version=webapi_version,
             torrents=torrents,
             directories=directories,
+            force_start=force_start,
         )
 
     def torrents_info(self, include_files: bool = False) -> list[dict]:
@@ -365,15 +375,15 @@ class QBittorrentClient:
         entries = self._json_list(endpoint, params)
         for entry in entries:
             if not isinstance(entry, dict):
-                raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: entrada no es objeto")
+                raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: entrada no es objeto")
             if not isinstance(entry.get("name"), str) or not entry["name"].strip():
-                raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: falta el nombre")
+                raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: falta el nombre")
             if "state" in entry and not isinstance(entry["state"], str):
-                raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: estado no válido")
+                raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: estado no válido")
             if "progress" in entry and not _is_valid_progress(entry["progress"]):
-                raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: progreso no válido")
+                raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: progreso no válido")
             if "save_path" in entry and not isinstance(entry["save_path"], str):
-                raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: destino no válido")
+                raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: destino no válido")
         return entries
 
     def directory_content(self, path: str, with_metadata: bool = True, mode: str = "all") -> list[dict]:
@@ -394,33 +404,71 @@ class QBittorrentClient:
             for entry in entries:
                 if not isinstance(entry, dict):
                     raise QBittorrentError(
-                        f"Respuesta no válida de qBittorrent para {endpoint}: entrada no es objeto"
+                        f"Respuesta no válida de qBitTorrent para {endpoint}: entrada no es objeto"
                     )
                 if not isinstance(entry.get("name"), str) or not entry["name"].strip():
-                    raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: falta el nombre")
+                    raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: falta el nombre")
                 if not isinstance(entry.get("type"), str) or entry["type"] not in {"dir", "file"}:
-                    raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: tipo no válido")
+                    raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: tipo no válido")
                 if "size" in entry and (
                     isinstance(entry["size"], bool) or not isinstance(entry["size"], int) or entry["size"] < 0
                 ):
-                    raise QBittorrentError(f"Respuesta no válida de qBittorrent para {endpoint}: tamaño no válido")
+                    raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: tamaño no válido")
         return entries
 
-    def add_torrent(self, content: bytes, filename: str, save_path: str) -> None:
+    def _require_force_start_support(self) -> None:
+        """Comprueba ahora que ``torrents/add`` interpretará ``forced``.
+
+        Consulta ``app/webapiVersion`` justo antes de cada POST forzado y no
+        reutiliza ninguna versión cacheada: bajo la misma URL el servidor pudo
+        actualizarse, degradarse o cambiar de instalación desde la última
+        comprobación. Si la consulta falla (401, red, respuesta inválida) o la
+        versión es anterior a 2.11.4, se propaga el error y no se envía el
+        archivo, nunca un cuerpo que aparente forzar el inicio.
+        """
+        webapi_version = self.webapi_version()
+        components = _version_components(webapi_version)
+        if components[0] != 2 or components < _MIN_WEBAPI_FORCE_START:
+            raise QBittorrentError(
+                "El servidor no admite inicio forzado al añadir torrents: requiere "
+                "qBitTorrent 5.1 o superior (Web API 2.11.4) y usa Web API "
+                f"{webapi_version}; no se envió el torrent"
+            )
+
+    def add_torrent(self, content: bytes, filename: str, save_path: str, *,
+                    force_start: bool = False) -> None:
         """Envía un archivo .torrent a ``torrents/add`` con su destino elegido.
 
         El archivo viaja como ``multipart/form-data`` en el campo ``torrents``;
         ``savepath`` es el destino y ``autoTMM=false`` asegura que qBittorrent
-        respete esa ruta en lugar de aplicar su gestión automática. Acepta como
-        éxito tanto ``Ok.`` (API antigua) como el JSON de la API moderna
-        (``success_count`` mayor que cero). ``Fails.``, 415 (torrent inválido),
-        409 (ya está en el servidor) y los demás errores HTTP se traducen en
-        excepciones; un 401/403 invalida la sesión como en el resto de la API.
+        respete esa ruta en lugar de aplicar su gestión automática.
+
+        ``force_start`` es opcional y, cuando se pide, añade ``forced=true`` y
+        ``stopped=false`` para que el torrent arranque forzado e ignore la cola
+        y los límites de ratio/tiempo de siembra. La versión de Web API se
+        consulta de nuevo justo antes de cada POST forzado y solo se acepta si
+        es qBittorrent 5.1+ (WebAPI 2.11.4+); en versiones anteriores o si la
+        consulta falla, se aborta antes de enviar el archivo. Así un servidor
+        degradado bajo la misma URL no recibe un ``forced`` que ignoraría en
+        silencio.
+
+        Acepta como éxito tanto ``Ok.`` (API antigua) como el JSON de la API
+        moderna (``success_count`` mayor que cero). ``Fails.``, 415 (torrent
+        inválido), 409 (ya está en el servidor) y los demás errores HTTP se
+        traducen en excepciones; un 401/403 invalida la sesión como en el resto
+        de la API.
         """
         endpoint = "torrents/add"
+        fields = {"savepath": save_path, "autoTMM": "false"}
+        if force_start:
+            self._require_force_start_support()
+            fields["forced"] = "true"
+            # `stopped=false` evita que la preferencia global de añadir en
+            # pausa deje el torrent detenido tras el inicio forzado.
+            fields["stopped"] = "false"
         boundary = f"----qbt-elrocho-{secrets.token_hex(16)}"
         body = _multipart_body(
-            {"savepath": save_path, "autoTMM": "false"},
+            fields,
             "torrents", filename, content, "application/x-bittorrent", boundary,
         )
         status, response = self._request(
@@ -431,14 +479,14 @@ class QBittorrentClient:
         if status == 200 and text == "Ok.":
             return
         if text == "Fails.":
-            raise QBittorrentError("qBittorrent rechazó el torrent (Fails.)")
+            raise QBittorrentError("qBitTorrent rechazó el torrent (Fails.)")
         added = _parse_add_result(response)
         if added is not None:
             if added["failure_count"] == 0 and added["success_count"] > 0:
                 return
             raise QBittorrentError(
-                "qBittorrent no añadió el torrent: no es válido o ya está en el servidor"
+                "qBitTorrent no añadió el torrent: no es válido o ya está en el servidor"
             )
         raise QBittorrentError(
-            f"Respuesta inesperada de qBittorrent para {endpoint}: {text or 'vacía'}"
+            f"Respuesta inesperada de qBitTorrent para {endpoint}: {text or 'vacía'}"
         )

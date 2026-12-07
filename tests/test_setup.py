@@ -190,6 +190,31 @@ class SetupTests(unittest.TestCase):
         self.assertIsNone(reopened._setup_dialog)
         self.assertTrue(reopened.torrents_button.isEnabled())
 
+    def test_force_start_defaults_off_and_persists_across_reopen(self):
+        window = self.window()
+        window.startup_query()
+        dialog = window._setup_dialog
+        assert dialog is not None
+        self.assertFalse(dialog.force_start_check.isChecked())
+        dialog.force_start_check.setChecked(True)
+        dialog.save_button.click()
+        self.assertTrue(load(self.path).force_start)
+
+        # La preferencia global se conserva al reabrir la ventana.
+        window.close()
+        reopened = self.window()
+        with mock.patch("qbt.app.QBittorrentClient") as client:
+            reopened.startup_query()
+        client.assert_not_called()
+        reopened.connection_config_button.click()
+        assert reopened._setup_dialog is not None
+        self.assertTrue(reopened._setup_dialog.force_start_check.isChecked())
+
+        # Desmarcarla también se persiste; los envíos nuevos dejan de forzar.
+        reopened._setup_dialog.force_start_check.setChecked(False)
+        reopened._setup_dialog.save_button.click()
+        self.assertFalse(load(self.path).force_start)
+
     def test_failed_save_keeps_dialog_open_and_does_not_apply_draft(self):
         window = self.window()
         window.startup_query()

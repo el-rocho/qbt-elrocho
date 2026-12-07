@@ -40,7 +40,9 @@ from qbt.app import (
 from qbt.catalog import CatalogError
 from qbt.config import AppConfig, DirectoryConfig, save as save_config
 from qbt.directory_index import DirectoryIndex, IndexLimits
-from qbt.qbittorrent import QBittorrentAuthError, QBittorrentError
+from qbt.qbittorrent import (
+    QBittorrentAuthError, QBittorrentError, ServerCapabilities,
+)
 from qbt.torrent import read_torrent
 
 # Fixtures explícitos: la aplicación ya no siembra rutas ni servidores.
@@ -1591,6 +1593,9 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn(b"DEMO.Serie.S02E01.torrent", posts[0]["body"])
         self.assertIn(b"/library/series", posts[0]["body"])
         self.assertIn(b'name="autoTMM"', posts[0]["body"])
+        # Sin la preferencia no se añade ningún campo de la API 2.11.4.
+        self.assertNotIn(b'name="forced"', posts[0]["body"])
+        self.assertNotIn(b'name="stopped"', posts[0]["body"])
         sends = self.window.local_group._catalog.list_sends()
         self.assertEqual(len(sends), 1)
         self.assertEqual(sends[0].result, "ok")
@@ -1609,6 +1614,189 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(status.flags() & Qt.ItemIsEditable)
         self.assertFalse(self.window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
         self.assertFalse(self.window.local_table.item(0, 7).flags() & Qt.ItemIsEnabled)
+
+    def test_send_force_start_warns_in_confirmation_and_posts_forced_true(self):
+        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self._import_included()
+        self.route("/api/v2/app/webapiVersion", "2.11.4")
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch(
+            "qbt.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        # La confirmación advierte del alcance antes de enviar nada: la marcha
+        # forzada ignora la cola y los límites de ratio/tiempo de siembra, no
+        # los límites de velocidad.
+        prompt = question.call_args[0][2]
+        self.assertIn("«Forzar inicio» está activado", prompt)
+        self.assertIn("marcha forzada", prompt)
+        self.assertIn("ya existentes en el servidor no se modifican", prompt)
+        self.assertIn("límites de ratio y de tiempo de siembra", prompt)
+        self.assertIn("compartir indefinidamente", prompt)
+        self.assertIn("no ignora los límites de velocidad", prompt)
+        self.assertNotIn("sin respetar la cola ni los límites de velocidad", prompt)
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        body = posts[0]["body"]
+        self.assertIn(b'name="forced"\r\n\r\ntrue\r\n', body)
+        self.assertIn(b'name="stopped"\r\n\r\nfalse\r\n', body)
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.assertEqual([s.result for s in catalog.list_sends()], ["ok"])
+        # El éxito solo afirma que se solicitó el inicio forzado: la
+        # aplicación no comprueba el estado resultante en el servidor.
+        self.assertIn(
+            "Enviado; inicio forzado solicitado",
+            self.window.local_status_label.text(),
+        )
+        # La fila enviada deja de estar incluida; no se reenvía.
+        included = self.window.local_table.item(0, 7)
+        assert included is not None
+        self.assertEqual(included.checkState(), Qt.CheckState.Unchecked)
+
+    def test_send_force_start_is_snapshotted_at_confirmation(self):
+        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self._import_included()
+        self.route("/api/v2/app/webapiVersion", "2.11.4")
+        self.route("/api/v2/torrents/add", "Ok.")
+        window = self.window
+
+        def confirm_and_disable(*_args, **_kwargs):
+            # Cambiar la preferencia con la confirmación ya abierta no debe
+            # convertir el lote aprobado en un envío sin forzar.
+            window._app_config = replace(window._app_config, force_start=False)
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question",
+                        side_effect=confirm_and_disable):
+            window._send_torrents()
+            self.assertTrue(wait_until(lambda: not window.busy))
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertIn(b'name="forced"\r\n\r\ntrue\r\n', posts[0]["body"])
+
+    def test_send_force_start_without_server_support_sends_nothing_and_audits_error(self):
+        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self._import_included()
+        # qBittorrent 5.0.x (WebAPI 2.11.2) ignora `forced`: ni un POST.
+        self.route("/api/v2/app/webapiVersion", "2.11.2")
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(posts, [])
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        sends = catalog.list_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0].result, "error")
+        self.assertIn("inicio forzado", sends[0].message)
+        self.assertIn("2.11.4", sends[0].message)
+        # El fallo no se presenta como éxito ni desmarca la fila.
+        self.assertTrue(self.window.local_group._records[0].included)
+        self.assertNotIn("Enviado", self.window.local_status_label.text())
+
+    def test_send_force_start_uses_server_version_even_if_cached_capabilities_are_old(self):
+        self.window._app_config = replace(self.window._app_config, force_start=True)
+        # La capacidad comprobada antes decía 5.0.3, pero el servidor se
+        # actualizó bajo la misma URL: el precheck obsoleto no debe bloquear.
+        self.window._capabilities = ServerCapabilities(
+            version="5.0.3", webapi_version="2.11.2",
+            torrents=True, directories=False, force_start=False,
+        )
+        self._import_included()
+        self.route("/api/v2/app/webapiVersion", "2.11.4")
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch(
+            "qbt.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        question.assert_called_once()
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertIn(b'name="forced"\r\n\r\ntrue\r\n', posts[0]["body"])
+        self.assertIn(
+            "Enviado; inicio forzado solicitado",
+            self.window.local_status_label.text(),
+        )
+
+    def test_send_force_start_rechecks_server_version_even_if_cached_capabilities_are_new(self):
+        self.window._app_config = replace(self.window._app_config, force_start=True)
+        # La capacidad cacheada decía 2.11.4, pero bajo la misma URL el
+        # servidor pasó a 2.11.2, que ignora `forced` en silencio.
+        self.window._capabilities = ServerCapabilities(
+            version="5.1.0", webapi_version="2.11.4",
+            torrents=True, directories=True, force_start=True,
+        )
+        self._import_included()
+        self.route("/api/v2/app/webapiVersion", "2.11.2")
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual(
+            [r["path"] for r in self.requests()
+             if r["method"] == "GET" and r["path"].startswith("/api/v2/app/webapiVersion")],
+            ["/api/v2/app/webapiVersion"],
+        )
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(posts, [])
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        sends = catalog.list_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0].result, "error")
+        self.assertIn("2.11.4", sends[0].message)
+        self.assertTrue(self.window.local_group._records[0].included)
+        self.assertNotIn("Enviado", self.window.local_status_label.text())
+
+    def test_send_force_start_auth_failure_before_post_sends_nothing(self):
+        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self._import_included()
+        self.route("/api/v2/app/webapiVersion", b"", status=401)
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        self.assertEqual(
+            [r for r in self.requests() if r["method"] == "POST"], []
+        )
+        self.assertTrue(self.window.local_group._records[0].included)
+        self.assertIn("Error", self.window.local_status_label.text())
+
+    def test_send_force_start_queries_version_before_each_sequential_post(self):
+        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self._import_included()
+        self._import_included("DEMO.Serie.S02E02.torrent", byte=b"b")
+        self.route("/api/v2/app/webapiVersion", "2.11.4")
+        self.route("/api/v2/torrents/add", "Ok.")
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        paths = [r["path"] for r in self.requests() if r["method"] == "GET"]
+        # Una comprobación fresca por cada POST forzado del lote secuencial.
+        self.assertEqual(paths.count("/api/v2/app/webapiVersion"), 2)
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 2)
+        for post in posts:
+            self.assertIn(b'name="forced"\r\n\r\ntrue\r\n', post["body"])
 
     def test_sent_row_shows_history_destination_when_another_window_changes_it_during_post(self):
         # El POST viaja al destino aprobado. Otra ventana lo cambia mientras

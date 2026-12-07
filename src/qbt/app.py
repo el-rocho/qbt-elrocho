@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .backup import BackupSources
 from .catalog import CatalogError, LocalRecord
 from .config import (
     AppConfig,
@@ -422,7 +423,7 @@ class _QueryTask(QRunnable):
                 self._signals.failed.emit(
                     self.request_id,
                     self._context,
-                    "Error inesperado al consultar qBittorrent",
+                    "Error inesperado al consultar qBitTorrent",
                 )
         else:
             if not self._cancelled.is_set():
@@ -603,6 +604,23 @@ def _valid_stored_widths(raw, defaults: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(widths)
 
 
+def _catalog_path_for(settings, catalog_path) -> Path | None:
+    """Ruta del catálogo en disco, o ``None`` si vive en memoria.
+
+    Repite la resolución que usa el panel de revisión local: sin ruta explícita
+    el catálogo acompaña al archivo de preferencias; ``:memory:`` y las URI de
+    SQLite no tienen archivo que copiar.
+    """
+    if catalog_path is None:
+        if settings is None or not hasattr(settings, "fileName"):
+            return None
+        return Path(settings.fileName()).with_suffix(".sqlite3")
+    text = str(catalog_path)
+    if text in ("", ":memory:") or text.startswith("file:"):
+        return None
+    return Path(text).expanduser()
+
+
 class _HistoryAwareReviewPanel(LocalReviewPanel):
     """Panel de revisión que muestra los hechos del envío, no solo el catálogo.
 
@@ -692,6 +710,7 @@ class MainWindow(QMainWindow):
         self._settings = settings if settings is not None else _create_settings()
         self._import_log_path = import_log_path_for(self._settings, catalog_path)
         self._config_path: Path | None = None
+        self._catalog_path = _catalog_path_for(self._settings, catalog_path)
         self._app_config = AppConfig()
         self._config_load_error = ""
         self._setup_dialog: ConnectionDialog | None = None
@@ -747,6 +766,10 @@ class MainWindow(QMainWindow):
         # Registros del lote de envío activo (clave: ruta de origen), para
         # poder registrar el historial cuando llega el resultado de cada uno.
         self._send_records: dict[str, LocalRecord] = {}
+        # Valor de «Forzar inicio» aprobado en la confirmación del lote activo.
+        # Se congela al confirmar: cambiar la preferencia mientras se envía no
+        # altera los envíos ya aprobados.
+        self._send_force_start = False
         # Grupo propio (no el global) para que la ventana no arrastre trabajos
         # ajenos y para que el cierre no dependa de un waitForDone global.
         self._pool = QThreadPool(self)
@@ -1160,7 +1183,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Sin conexión",
-                "Configure una conexión a qBittorrent para examinar las carpetas del servidor.",
+                "Configure una conexión a qBitTorrent para examinar las carpetas del servidor.",
             )
             return None
         client = self._client_for_url(server)
@@ -1448,7 +1471,7 @@ class MainWindow(QMainWindow):
 
     def query_version(self) -> None:
         self._start_query(
-            lambda client: client.version(), "version", "Consultando versión de qBittorrent…"
+            lambda client: client.version(), "version", "Consultando versión de qBitTorrent…"
         )
 
     def query_torrents(self) -> None:
@@ -1687,6 +1710,14 @@ class MainWindow(QMainWindow):
                 "Hay torrents marcados sin destino elegido. Elija un destino antes de enviar."
             )
             return
+        # Preferencia global de envío, congelada ahora: la confirmación y el
+        # despacho usan el mismo valor aunque se cambie la configuración con el
+        # lote en curso. Solo se aplica a torrents nuevos, nunca a los ya
+        # existentes en el servidor. El soporte del servidor no se decide con
+        # las capacidades cacheadas de la ventana: el cliente vuelve a leer
+        # app/webapiVersion antes de cada POST forzado, porque el mismo URL
+        # puede haberse actualizado o degradado desde la última comprobación.
+        force_start = self._app_config.force_start
         details = "\n".join(
             f"• {record.title} → {record.destination}" for record in records
         )
@@ -1699,19 +1730,34 @@ class MainWindow(QMainWindow):
                 f"\n{hidden} de las marcadas {stays} fuera de los filtros "
                 f"actuales y también {sends}."
             )
+        force_note = ""
+        if force_start:
+            force_note = (
+                "\nATENCIÓN: «Forzar inicio» está activado. Los torrents de este "
+                "envío se añadirán en marcha forzada: qBitTorrent ignora la cola "
+                "y los límites de ratio y de tiempo de siembra, por lo que pueden "
+                "compartir indefinidamente; no ignora los límites de velocidad. "
+                "Los torrents ya existentes en el servidor no se modifican. "
+                "Antes de cada envío forzado se vuelve a comprobar la versión de "
+                "Web API; si no la admite, ese torrent no se envía.\n"
+            )
         answer = QMessageBox.question(
             self,
             "Enviar torrents",
             f"{'Se enviará' if len(records) == 1 else 'Se enviarán'} "
             f"{len(records)} {'torrent' if len(records) == 1 else 'torrents'} "
             f"al servidor:\n\n{details}\n"
-            f"{hidden_note}\n"
+            f"{hidden_note}{force_note}\n"
             "Solo se envían los marcados «Incluir». ¿Confirmar el envío?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        # Se congela el valor tal como se mostró en la confirmación. Cambiar la
+        # casilla o la configuración durante el lote no altera los envíos ya
+        # aprobados, y desmarcarla tampoco los convierte en envíos forzados.
+        self._send_force_start = force_start
         # Entre abrir el diálogo y confirmar, otra ventana o proceso pudo
         # enviar alguno de estos torrents, desmarcarlo, quitarlo o cambiar sus
         # datos. Se relee el catálogo solo para descartar filas que ya no
@@ -1862,7 +1908,10 @@ class MainWindow(QMainWindow):
                 f"La identidad de {path.name} ya no coincide con la revisión "
                 "guardada; vuelva a añadir el archivo antes de enviarlo"
             )
-        client.add_torrent(content, path.name, record.destination)
+        client.add_torrent(
+            content, path.name, record.destination,
+            force_start=self._send_force_start,
+        )
         return record
 
     def _record_send(self, record, result: str, message: str = "") -> bool:
@@ -1889,7 +1938,12 @@ class MainWindow(QMainWindow):
             if self._setup_dialog is not None:
                 self._setup_dialog.deleteLater()
             self._setup_dialog = ConnectionDialog(
-                self._app_config, self, import_log_path=self._import_log_path
+                self._app_config, self, import_log_path=self._import_log_path,
+                backup_sources=BackupSources(
+                    config_path=self._config_path,
+                    catalog_path=self._catalog_path,
+                    app_version=__version__,
+                ),
             )
             self._setup_dialog.save_button.clicked.connect(self._save_connection_config)
             self._setup_dialog.access_button.clicked.connect(self._check_access)
@@ -1928,8 +1982,12 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             dialog.status_label.setText(str(exc))
             return
-        updated = replace(self._app_config, base_url=url, connection_mode=mode,
-                          setup_completed=True, query_on_startup=dialog.startup_check.isChecked())
+        updated = replace(
+            self._app_config, base_url=url, connection_mode=mode,
+            setup_completed=True,
+            query_on_startup=dialog.startup_check.isChecked(),
+            force_start=dialog.force_start_check.isChecked(),
+        )
         # El valor ajustado se recuerda como defecto de ese modo, para que
         # reaparezca la próxima vez que se elija.
         if mode == "local":
@@ -2287,14 +2345,14 @@ class MainWindow(QMainWindow):
             self._setup_capabilities = payload
             access = "Sesión autenticada" if self._setup_client.authenticated else "Acceso sin credenciales"
             self._show_status(
-                f"{access}. qBittorrent {payload.version}; Web API {payload.webapi_version}. "
+                f"{access}. qBitTorrent {payload.version}; Web API {payload.webapi_version}. "
                 f"Torrents: {'compatible' if payload.torrents else 'no compatible'}. "
                 f"Directorios: {'compatible' if payload.directories else 'no compatible'}. "
                 "Compatibilidad según versión; no comprueba permisos de carpetas ni de escritura. "
                 "Pulse Guardar para aplicar esta conexión.", context,
             )
         elif context == "version":
-            self._show_status(f"Conectado. Versión de qBittorrent: {payload}", context)
+            self._show_status(f"Conectado. Versión de qBitTorrent: {payload}", context)
         elif context == "torrents":
             self._fill_torrents(payload)
             noun = "torrent" if len(payload) == 1 else "torrents"
@@ -2316,8 +2374,14 @@ class MainWindow(QMainWindow):
                     self.local_group._clear_included(record.source, record.server)
                     self.local_group._render()
                 if audited and self.local_group._last_save_error is None:
+                    # No se verifica que qBitTorrent haya aplicado el estado
+                    # forzado: solo consta que se solicitó en el POST.
+                    prefix = (
+                        "Enviado; inicio forzado solicitado"
+                        if self._send_force_start else "Enviado"
+                    )
                     self._show_status(
-                        f"Enviado: {record.title} → {record.destination}", context
+                        f"{prefix}: {record.title} → {record.destination}", context
                     )
                 elif not audited:
                     # El POST llegó al servidor, pero sin historial no hay

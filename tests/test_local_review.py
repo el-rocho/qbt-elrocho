@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QAbstractItemView, QComboBox, QLineE
 from PySide6.QtTest import QTest
 
 from qbt.app import MainWindow
+from qbt.local_review import confidence_label
 
 DEFAULT_PATHS = ("/library/movies", "/library/series", "/library/books")
 from qbt.catalog import CatalogError
@@ -26,6 +27,32 @@ def make_torrent(path: Path, name: str = "DEMO Serie", byte: bytes = b"a") -> by
     content = b"d4:info" + info + b"e"
     path.write_bytes(content)
     return content
+
+
+class ConfidenceLabelTests(unittest.TestCase):
+    """La columna visible solo expone Alta, Media o Baja.
+
+    El nivel interno («alta», «media», «baja») y la procedencia («manual»,
+    «catálogo», «título») siguen guardados en el registro; esta función es
+    únicamente la traducción a la etiqueta de la tabla.
+    """
+
+    def test_high_medium_and_low_keep_their_level_with_capital_letter(self):
+        self.assertEqual(confidence_label("alta", "/series/a/T"), "Alta")
+        self.assertEqual(confidence_label("media", "/mnt/general"), "Media")
+        self.assertEqual(confidence_label("baja", "/series/a"), "Baja")
+
+    def test_manual_choice_is_high_but_a_missing_destination_is_low(self):
+        self.assertEqual(confidence_label("manual", "/series/b"), "Alta")
+        self.assertEqual(confidence_label("manual", ""), "Baja")
+
+    def test_catalog_and_title_are_high_when_destination_is_unambiguous(self):
+        self.assertEqual(confidence_label("catálogo", "/series/a/T"), "Alta")
+        self.assertEqual(confidence_label("título", "/series/a/T"), "Alta")
+
+    def test_unknown_confidence_fails_closed_to_low(self):
+        self.assertEqual(confidence_label("", "/series/a"), "Baja")
+        self.assertEqual(confidence_label("desconocida", "/series/a"), "Baja")
 
 
 class LocalReviewTests(unittest.TestCase):
@@ -236,6 +263,12 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(window.local_group._records[1].title, "Mi Serie")
         self.assertEqual(window.local_group._records[1].confidence, "título")
         self.assertEqual(window.local_group._records[1].destination, "/library/series")
+        # La coincidencia por título conserva la confianza alta del destino;
+        # esto no acredita identidad exacta.
+        confidence_item = window.local_table.item(1, 4)
+        assert confidence_item is not None
+        self.assertEqual(confidence_item.text(), "Alta")
+        self.assertEqual(confidence_item.toolTip(), "Alta")
 
     def test_new_season_selects_series_catalog_title_across_character_variants(self):
         first = self.root / "Miénteme.S01.1080p.AMZN.WEB-DL.torrent"
@@ -670,7 +703,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(combo.currentText(), DEFAULT_PATHS[1])
         self.assertEqual({combo.itemText(i) for i in range(combo.count())},
                          {DEFAULT_PATHS[1], "/archivo/series"})
-        self.assertEqual(window.local_table.item(1, 4).text(), "baja")
+        self.assertEqual(window.local_table.item(1, 4).text(), "Baja")
         self.assertNotIn("Elegir destino", window.local_table.item(1, 8).text())
         window.local_table.cellWidget(1, 1).setCurrentText("Película")
         self.assertEqual(window.local_table.cellWidget(1, 5).currentText(), DEFAULT_PATHS[0])
@@ -1360,7 +1393,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(record.kind, "Sin determinar")
         self.assertEqual(record.destination, "/mnt/general")
         self.assertEqual(record.confidence, "alta")
-        self.assertEqual(window.local_table.item(0, 4).text(), "alta")
+        self.assertEqual(window.local_table.item(0, 4).text(), "Alta")
 
     def test_multiple_roots_pick_the_first_with_low_confidence_and_manual_choice_wins(self):
         source = self.root / "Demo.S01E01.torrent"
@@ -1475,7 +1508,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(record.confidence, "baja")
         confidence_item = window.local_table.item(0, 4)
         assert confidence_item is not None
-        self.assertEqual(confidence_item.text(), "baja")
+        self.assertEqual(confidence_item.text(), "Baja")
 
     def test_editing_title_keeps_low_confidence_and_the_next_season_inherits_it(self):
         first = self.root / "Demo.Serie.S01E01.torrent"
@@ -1503,7 +1536,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(inherited.confidence, "baja")
         inherited_confidence = window.local_table.item(1, 4)
         assert inherited_confidence is not None
-        self.assertEqual(inherited_confidence.text(), "baja")
+        self.assertEqual(inherited_confidence.text(), "Baja")
 
     def test_editing_kind_keeps_low_confidence_when_the_new_kind_is_ambiguous(self):
         source = self.root / "Demo.Serie.S01E01.torrent"
@@ -1526,7 +1559,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(record.confidence, "baja")
         confidence_item = window.local_table.item(0, 4)
         assert confidence_item is not None
-        self.assertEqual(confidence_item.text(), "baja")
+        self.assertEqual(confidence_item.text(), "Baja")
 
     def test_editing_title_marks_manual_when_the_destination_is_unambiguous(self):
         source = self.root / "Demo.Serie.S01E01.torrent"
@@ -1540,6 +1573,11 @@ class LocalReviewTests(unittest.TestCase):
         record = window.local_group._records[0]
         self.assertEqual(record.destination, DEFAULT_PATHS[1])
         self.assertEqual(record.confidence, "manual")
+        # Una decisión del usuario sobre un destino inequívoco se presenta
+        # como Alta; la procedencia «manual» solo vive en el registro.
+        confidence_item = window.local_table.item(0, 4)
+        assert confidence_item is not None
+        self.assertEqual(confidence_item.text(), "Alta")
 
     def test_manual_destination_choice_survives_a_season_edit(self):
         source = self.root / "Demo.Serie.S01E01.torrent"
@@ -1577,6 +1615,11 @@ class LocalReviewTests(unittest.TestCase):
         editor.editingFinished.emit()
         self.assertEqual(window.local_group._records[0].destination, "")
         self.assertEqual(window.local_group._records[0].confidence, "manual")
+        # Sin destino la etiqueta vuelve a Baja aunque la procedencia siga
+        # siendo «manual»: la columna nunca promete más de lo que hay.
+        empty_confidence = window.local_table.item(0, 4)
+        assert empty_confidence is not None
+        self.assertEqual(empty_confidence.text(), "Baja")
         title_item = window.local_table.item(0, 2)
         assert title_item is not None
         title_item.setText("Título corregido")

@@ -119,7 +119,7 @@ class DirectoryBrowserDialog(QDialog):
         layout = QVBoxLayout(self)
 
         hint = QLabel(
-            "Navegue por las carpetas que qBittorrent puede leer. Una carpeta "
+            "Navegue por las carpetas que qBitTorrent puede leer. Una carpeta "
             "protegida aparece vacía, igual que una realmente vacía. Para una "
             "unidad de Windows escriba, por ejemplo, D:\\ y pulse «Ir»."
         )
@@ -253,7 +253,7 @@ class DirectoryBrowserDialog(QDialog):
         self._current_path = self._active_path
         if self.list_widget.count() == 0:
             self.status_label.setText(
-                "Carpeta vacía o sin permiso de lectura para qBittorrent; "
+                "Carpeta vacía o sin permiso de lectura para qBitTorrent; "
                 "no se puede distinguir una de otra."
             )
         else:

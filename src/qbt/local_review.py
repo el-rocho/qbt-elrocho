@@ -97,6 +97,33 @@ _TYPE_FILTER_KINDS = {
     TYPE_FILTER_OTHER: {"Otros", "Sin determinar"},
 }
 
+# La columna «Confianza» solo muestra Alta, Media o Baja. El registro y el
+# catálogo conservan el valor interno completo (incluida la procedencia:
+# «catálogo», «título» o «manual»); este mapa es solo presentación. Un destino
+# manual equivale a una decisión del usuario; «catálogo» y «título» se
+# almacenan solo si el destino propuesto tenía confianza alta. Cualquier valor
+# desconocido (catálogos antiguos o editados) falla cerrado a Baja, igual que
+# una fila sin destino.
+_CONFIDENCE_HIGH = frozenset({"alta", "manual", "catálogo", "título"})
+_CONFIDENCE_MEDIUM = frozenset({"media"})
+
+
+def confidence_label(confidence: str, destination: str = "") -> str:
+    """Etiqueta visible de la columna «Confianza»: Alta, Media o Baja.
+
+    ``confidence`` es el valor interno del registro y no se modifica; la
+    función solo traduce a la presentación. Sin destino no hay propuesta que
+    respalde ninguna confianza, así que se muestra Baja aunque el valor
+    interno sea «manual» (destino borrado por el usuario).
+    """
+    if not destination:
+        return "Baja"
+    if confidence in _CONFIDENCE_HIGH:
+        return "Alta"
+    if confidence in _CONFIDENCE_MEDIUM:
+        return "Media"
+    return "Baja"
+
 
 # Etiquetas del registro diagnóstico. Solo presentación: los códigos guardados
 # son cerrados y no incluyen texto libre.
@@ -630,6 +657,11 @@ class LocalReviewPanel(QGroupBox):
         if order_header is not None:
             order_header.setToolTip(
                 "Orden de incorporación en el catálogo: 1 = primero añadido."
+            )
+        confidence_header = self.table.horizontalHeaderItem(4)
+        if confidence_header is not None:
+            confidence_header.setToolTip(
+                "Confianza del destino: Alta, Media o Baja."
             )
         # La casilla de «Incluir» se dibuja centrada sin sustituir el item: el
         # estado sigue viajando con el registro al ordenar la tabla.
@@ -1462,8 +1494,9 @@ class LocalReviewPanel(QGroupBox):
             destination_proposal = self._proposed_destination(
                 proposal.kind, proposal.title, proposal.season, exclude_source=source
             )
-            # La columna Confianza describe el destino. La procedencia del
-            # título solo se muestra cuando el destino también es inequívoco;
+            # El valor interno de confianza califica el destino y, cuando este
+            # es inequívoco, conserva la procedencia del título («catálogo» o
+            # «título»). La columna la resume a Alta/Media/Baja al dibujar;
             # una raíz ambigua o el respaldo rebajan la confianza aunque el
             # título proceda del catálogo.
             confidence = (
@@ -1752,7 +1785,8 @@ class LocalReviewPanel(QGroupBox):
                 status = self.status(record)
                 values = [Path(record.source).name, record.kind, record.title,
                           f"{record.season:02d}" if record.season is not None else "—",
-                          record.confidence, record.destination, status, "",
+                          confidence_label(record.confidence, record.destination),
+                          record.destination, status, "",
                           self._warnings(record), orders[record.source]]
                 for column, value in enumerate(values):
                     # Las celdas con desplegable (1 y 5) no duplican el texto en
