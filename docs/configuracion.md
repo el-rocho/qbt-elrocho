@@ -770,9 +770,14 @@ Al confirmar:
    revertir cambios posteriores. Si la recuperación no se puede verificar, se
    muestran las rutas de la solicitud y de la copia previa, sin tocar los datos.
 
-Si el arranque no puede abrir la ventana (porque la recuperación no se puede
-verificar o porque la solicitud no se puede retirar), no hay interfaz para
-cancelar. Con la aplicación cerrada, desde la carpeta del proyecto:
+Si el arranque no puede completar la restauración, muestra un aviso con las
+opciones disponibles. Según el caso, permite descartar la solicitud no aplicada
+o apartar la carpeta de restauración sin borrar su contenido. Si se indica que
+los archivos actuales pueden haber quedado a medio restaurar o mezclados, no
+continúe hasta revisar la copia previa y los archivos conservados.
+
+Para una instalación desde el código fuente, también se puede consultar el
+estado desde una terminal, con la aplicación cerrada:
 
 ```bash
 python -m qbt.restore status "RUTA/qbt-elrocho.ini"

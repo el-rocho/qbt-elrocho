@@ -15,7 +15,7 @@ forma parte del catálogo: no aparece, no se clasifica, no se envía y no
 interviene en el estado, los filtros ni las acciones. Consultar qBitTorrent o
 las carpetas del servidor tampoco incorpora torrents a la lista local.
 
-**Versión 0.2.4 en prueba.** La interfaz mantiene la revisión local de
+**Versión 0.2.4.** La interfaz mantiene la revisión local de
 `.torrent`, las consultas de solo lectura a la Web API (versión, lista de
 torrents, contenido del nivel inmediato de los directorios configurados y un
 índice recursivo temporal de hasta tres niveles) y el envío de torrents
