@@ -49,10 +49,12 @@ class ConnectionDialogDiagnosticsTests(unittest.TestCase):
         self.assertFalse(any(text.startswith("Elija dónde se ejecuta") for text in labels))
         self.assertFalse(any(text.startswith("Las direcciones") for text in labels))
         self.assertEqual(dialog.status_label.text(), "")
+        self.assertFalse(any(text.startswith("La copia incluye") for text in labels))
+        self.assertEqual(dialog.later_button.text(), "Cancelar")
 
     def test_force_start_checkbox_is_global_defaults_off_and_reflects_config(self):
         dialog = self.dialog()
-        self.assertEqual(dialog.force_start_check.text(), "Forzar inicio")
+        self.assertEqual(dialog.force_start_check.text(), "Forzar inicio (F)")
         self.assertFalse(dialog.force_start_check.isChecked())
         self.assertEqual(
             dialog.force_start_check.accessibleName(),

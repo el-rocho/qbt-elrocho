@@ -382,6 +382,50 @@ class LocalFilterTests(unittest.TestCase):
                              source)
 
 
+    def test_search_filters_filenames_and_destinations_and_clears(self):
+        first = self.root / "Alfa.torrent"
+        second = self.root / "Beta.torrent"
+        make_torrent(first, "Demo Uno", byte=b"a")
+        make_torrent(second, "Demo Dos", byte=b"b")
+        window = self.window()
+        window.import_files([str(first), str(second)])
+        group = window.local_group
+        group._change(str(second), destination="/library/series/Carpeta especial")
+
+        group.search_edit.setText("ALFA")
+        self.assertEqual(self.visible_names(window), [first.name])
+        self.assertEqual(group.count_label.text(), "Mostrando 1 de 2")
+        group.search_edit.setText("CARPETA ESPECIAL")
+        self.assertEqual(self.visible_names(window), [second.name])
+        QTest.mouseClick(group.search_clear_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(group.search_edit.text(), "")
+        self.assertEqual(set(self.visible_names(window)), {first.name, second.name})
+
+    def test_search_combines_with_filters_sort_and_hidden_send_confirmation(self):
+        first = self.root / "alpha.S01E01.torrent"
+        second = self.root / "beta.S02E01.torrent"
+        make_torrent(first, "Demo Serie S01E01", byte=b"a")
+        make_torrent(second, "Demo Serie S02E01", byte=b"b")
+        window = self.window()
+        window.import_files([str(first), str(second)])
+        group = window.local_group
+        for record in group._records:
+            group._change(record.source, destination="/library/series/demo")
+        group.type_filter.setCurrentText(TYPE_FILTER_SERIES)
+        window.local_table.sortItems(0, Qt.SortOrder.DescendingOrder)
+        group.search_edit.setText("alpha")
+        self.assertEqual(self.visible_names(window), [first.name])
+        group.type_filter.setCurrentText(TYPE_FILTER_BOOKS)
+        self.assertEqual(self.visible_names(window), [])
+        group.type_filter.setCurrentText(TYPE_FILTER_SERIES)
+        with mock.patch.object(QMessageBox, "question",
+                               return_value=QMessageBox.StandardButton.No) as question:
+            window._send_torrents()
+        self.assertIn("fuera de los filtros", question.call_args.args[2])
+        self.assertEqual(len(group._records), 2)
+        group.search_clear_button.click()
+        self.assertEqual(self.visible_names(window), [second.name, first.name])
+
     # --- filtros de estado ----------------------------------------------
 
     def test_status_filter_options_cover_every_state(self):

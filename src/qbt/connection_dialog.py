@@ -32,11 +32,6 @@ URL_PLACEHOLDER = "http(s)://servidor:puerto"
 DIAGNOSTICS_TITLE = "Registro de importaciones"
 BACKUP_TITLE = "Copia de seguridad"
 RESTORE_TITLE = "Restaurar copia"
-BACKUP_NOTE = (
-    "La copia incluye el archivo de configuración y el catálogo local tal como "
-    "están en disco. No incluye archivos .torrent ni descargas. Revise la "
-    "carpeta antes de compartirla."
-)
 RESTORE_PENDING_NOTE = (
     "Hay una restauración preparada. Se aplicará la próxima vez que abra "
     "qbt-elrocho, antes de cargar la configuración y el catálogo. Guardar el "
@@ -107,7 +102,7 @@ class ConnectionDialog(QDialog):
         startup_row.addWidget(self.startup_check)
         # Preferencia global de envío: solo afecta a los torrents que se añadan
         # con esta opción activada; nunca modifica los ya existentes.
-        self.force_start_check = QCheckBox("Forzar inicio")
+        self.force_start_check = QCheckBox("Forzar inicio (F)")
         self.force_start_check.setAccessibleName("Forzar inicio de los torrents enviados")
         self.force_start_check.setChecked(config.force_start)
         self.force_start_check.setToolTip(
@@ -138,7 +133,7 @@ class ConnectionDialog(QDialog):
             backup_row.addWidget(button)
         backup_row.addStretch(1)
         layout.addLayout(backup_row)
-        self.backup_note = QLabel(BACKUP_NOTE)
+        self.backup_note = QLabel("")
         self.backup_note.setTextFormat(Qt.PlainText)
         self.backup_note.setWordWrap(True)
         layout.addWidget(self.backup_note)
@@ -154,7 +149,7 @@ class ConnectionDialog(QDialog):
         )
         self.diagnostic_button.clicked.connect(self.show_diagnostics)
         self.save_button = QPushButton("Guardar")
-        self.later_button = QPushButton("Configurar más tarde")
+        self.later_button = QPushButton("Cancelar")
         self.later_button.clicked.connect(self.reject)
         for button in (self.diagnostic_button, self.save_button, self.later_button):
             # Intro en la URL no debe activar una consulta o guardar el borrador.
@@ -305,7 +300,7 @@ class ConnectionDialog(QDialog):
         # El botón sigue disponible para poder cancelar la solicitud pendiente.
         self.restore_button.setEnabled(True)
         self.backup_note.setText(
-            RESTORE_PENDING_NOTE if self._restore_pending else BACKUP_NOTE
+            RESTORE_PENDING_NOTE if self._restore_pending else ""
         )
 
     def _on_mode_changed(self, _index):

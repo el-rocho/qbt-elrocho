@@ -10,7 +10,7 @@ import unicodedata
 from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QGroupBox,
-    QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
     QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -646,6 +646,17 @@ class LocalReviewPanel(QGroupBox):
         info_row.addWidget(self.count_label)
         info_row.addWidget(self.status_label, 1)
         layout.addLayout(info_row)
+        search_row = QHBoxLayout()
+        search_row.addWidget(QLabel("Buscar:"))
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Nombre del archivo .torrent o ruta de destino")
+        self.search_edit.setAccessibleName("Buscar por nombre de archivo o ruta de destino")
+        self.search_edit.textChanged.connect(self._on_filters_changed)
+        search_row.addWidget(self.search_edit, 1)
+        self.search_clear_button = QPushButton("Limpiar búsqueda")
+        self.search_clear_button.clicked.connect(self.search_edit.clear)
+        search_row.addWidget(self.search_clear_button)
+        layout.addLayout(search_row)
         self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
             ["Archivo", "Tipo", "Título", "Temporada", "Confianza", "Destino",
@@ -897,10 +908,15 @@ class LocalReviewPanel(QGroupBox):
         return send[1].astimezone().date() >= self._date_filter_start(days)
 
     def _matches_filters(self, record: LocalRecord) -> bool:
+        search = self.search_edit.text().strip().casefold()
         return (
             self._matches_status_filter(record)
             and self._matches_type_filter(record)
             and self._matches_date_filter(record)
+            and (
+                search in Path(record.source).name.casefold()
+                or search in record.destination.casefold()
+            )
         )
 
     def _filtered_records(self) -> list[LocalRecord]:

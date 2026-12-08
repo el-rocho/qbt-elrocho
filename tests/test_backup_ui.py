@@ -91,13 +91,7 @@ class BackupUiTests(unittest.TestCase):
         self.assertTrue(dialog.backup_button.isEnabled())
         self.assertTrue(dialog.restore_button.isEnabled())
         self.assertEqual(dialog.backup_button.accessibleName(), "Crear copia de seguridad local")
-        note = dialog.backup_note.text()
-        self.assertIn(".torrent", note)
-        self.assertIn("catálogo", note)
-        # Texto cautelar: la copia es literal y hay que revisarla; no se
-        # prometen credenciales ausentes.
-        self.assertIn("revise", note.lower())
-        self.assertNotIn("sin contraseñas", note)
+        self.assertEqual(dialog.backup_note.text(), "")
         self.assertNotIn("sin contraseñas", dialog.backup_button.toolTip())
 
     def test_backup_buttons_work_without_connection(self):

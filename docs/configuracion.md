@@ -83,7 +83,7 @@ deshabilitados hasta que confirme una conexión.
 4. Pulse **Guardar**. Se conserva la configuración, sin lanzar el lote inicial en
    ese momento. Puede consultar desde las pestañas o reabrir la aplicación.
 
-**Configurar más tarde**, Esc y el aspa cierran el diálogo sin guardar. Puede
+**Cancelar**, Esc y el aspa cierran el diálogo sin guardar. Puede
 seguir revisando archivos locales; si no completó la configuración, la bienvenida
 reaparecerá en el próximo inicio. **Sin conexión + Guardar** es una
 preferencia persistente: no hay consulta inicial y los botones remotos quedan
@@ -602,8 +602,10 @@ se superpone a esos mensajes.
   los seis días anteriores. Un registro nunca enviado correctamente no tiene
   fecha y no coincide cuando el filtro está activo.
 
-Los tres filtros se combinan con «y». Para recuperar todas las revisiones del
-servidor activo, devuelva cada desplegable a «Todos los estados», «Todos los
+**Buscar:** escriba parte del nombre del archivo `.torrent` o de la ruta de destino. La tabla se actualiza al escribir, sin distinguir mayúsculas de minúsculas. **Limpiar búsqueda** borra el texto sin cambiar los desplegables. La búsqueda solo afecta al catálogo del servidor activo, no consulta archivos del disco ni del servidor.
+
+La búsqueda y los tres filtros se combinan con «y». Para recuperar todas las revisiones del
+servidor activo, limpie la búsqueda y devuelva cada desplegable a «Todos los estados», «Todos los
 tipos» y «Cualquier fecha». Filtrar no modifica el catálogo, el historial,
 «Incluir», los destinos ni los bloqueos, y no lanza consultas al servidor.
 
