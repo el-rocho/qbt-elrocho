@@ -71,6 +71,33 @@ class CatalogPerformanceTests(unittest.TestCase):
         assert first is not None
         self.assertEqual(first.text(), "DEMO 023.torrent")
 
+    def test_clearing_search_reuses_cached_combos_for_reappearing_rows(self):
+        panel = self.panel
+        table = panel.table
+        table.sortItems(0, Qt.SortOrder.AscendingOrder)
+        item = table.item(0, 0)
+        assert item is not None
+        source = item.data(Qt.ItemDataRole.UserRole)
+        combo_before = table.cellWidget(0, 5)
+        assert combo_before is not None
+        other = table.item(1, 0)
+        assert other is not None
+        other_source = other.data(Qt.ItemDataRole.UserRole)
+        # La fila 0 sale de la vista (se guarda su desplegable) y otra queda sola.
+        panel.search_edit.setText(Path(other_source).name)
+        self.assertEqual(table.rowCount(), 1)
+        panel.search_clear_button.click()
+        self.assertEqual(table.rowCount(), 24)
+        combo_after = None
+        for row in range(table.rowCount()):
+            candidate = table.item(row, 0)
+            assert candidate is not None
+            if candidate.data(Qt.ItemDataRole.UserRole) == source:
+                combo_after = table.cellWidget(row, 5)
+                break
+        self.assertIsNotNone(combo_after)
+        self.assertIs(combo_after, combo_before)
+
     def make_torrents(self):
         files = []
         for number in range(12):

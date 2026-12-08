@@ -11,8 +11,8 @@ from PySide6.QtCore import QEvent, QRect, QStringListModel, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
-    QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QProgressDialog, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .catalog import Catalog, CatalogError, LocalRecord, SendRecord
@@ -596,6 +596,9 @@ class LocalReviewPanel(QGroupBox):
         self._remote_matches = MatchIndex()
         self._warning_text: dict[tuple[str, str], str] = {}
         self._row_signatures: dict[tuple[str, str], tuple] = {}
+        # Desplegables desprendidos de filas filtradas, listos para reaparecer
+        # sin reconstruir el widget (y sin perder sus señales ya conectadas).
+        self._combo_cache: dict[tuple[str, str], tuple[QComboBox, QComboBox]] = {}
         self._destination_models: dict[str, QStringListModel] = {}
         self._last_save_error: str | None = None
         # Una restauración preparada sustituirá el catálogo al arrancar.
@@ -1502,6 +1505,15 @@ class LocalReviewPanel(QGroupBox):
         imported: list[str] = []
         unchanged: list[str] = []
         outcomes: dict[str, tuple[str, str]] = {}
+        progress = QProgressDialog(
+            f"Importando {len(files)} archivo(s)…", "", 0, len(files), self
+        )
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setCancelButton(None)
+        progress.setWindowTitle("Importando")
+        progress.setMinimumDuration(400)
+        progress.setAutoClose(True)
+        progress.setAutoReset(False)
         try:
             # Una transacción, no un fsync por archivo. Releer bajo el bloqueo
             # conserva las correcciones de otras ventanas ya confirmadas.
@@ -1514,7 +1526,7 @@ class LocalReviewPanel(QGroupBox):
                     self._log_imports(files, EVENT_SKIPPED, "history_read_failed")
                     self._render()
                     return
-                self._import_into_batch(files, imported, unchanged, outcomes)
+                self._import_into_batch(files, imported, unchanged, outcomes, progress)
         except CatalogError as exc:
             # Ningún resultado provisional puede anunciarse como guardado si
             # falla el COMMIT. Releer incluso si hubo escrituras en memoria.
@@ -1524,6 +1536,8 @@ class LocalReviewPanel(QGroupBox):
             self._reject(str(exc))
             self._log_imports(files, EVENT_ERROR, "catalog_write_failed")
             return
+        finally:
+            progress.close()
         # Un corte por fallo deja sin intentar los archivos restantes; se
         # registran como omitidos en vez de desaparecer del diagnóstico.
         for filename in files:
@@ -1536,7 +1550,7 @@ class LocalReviewPanel(QGroupBox):
 
     def _import_into_batch(
         self, files: list[str], imported: list[str], unchanged: list[str],
-        outcomes: dict[str, tuple[str, str]],
+        outcomes: dict[str, tuple[str, str]], progress: QProgressDialog,
     ) -> None:
         """Procesa archivos; el llamador confirma antes de informar resultados."""
         server = self._server()
@@ -1545,8 +1559,14 @@ class LocalReviewPanel(QGroupBox):
             self._remote_torrents or []
             if self._remote_checked and self._remote_server == server else []
         )
-        for filename in files:
+        total = len(files)
+        for position, filename in enumerate(files, 1):
             source = str(Path(filename).expanduser().resolve())
+            progress.setLabelText(
+                f"Importando {position}/{total}: {Path(filename).name}"
+            )
+            progress.setValue(position)
+            QApplication.processEvents()
             # La fila previa es la de este servidor, no «la primera con esta
             # ruta»: la misma ruta puede estar revisada en otra instalación y
             # reimportarla aquí debe crear una fila propia sin tocar la ajena.
@@ -1883,6 +1903,7 @@ class LocalReviewPanel(QGroupBox):
         sorting_enabled = self.table.isSortingEnabled()
         self.table.setSortingEnabled(False)
         self.table.blockSignals(True)
+        self.table.setUpdatesEnabled(False)
         try:
             all_records = self._visible_records()
             self._prepare_warnings(all_records)
@@ -1911,11 +1932,31 @@ class LocalReviewPanel(QGroupBox):
             # Sin sustituir filas supervivientes: conserva editores, selección
             # e identidad incluso tras ordenar. Solo retira las filtradas.
             wanted = {(r.server, r.source) for r in records}
+            all_keys = {(r.server, r.source) for r in all_records}
+            for stale_key in [key for key in self._combo_cache if key not in all_keys]:
+                kind, destination = self._combo_cache.pop(stale_key)
+                kind.deleteLater()
+                destination.deleteLater()
             for row in range(self.table.rowCount() - 1, -1, -1):
                 item = self.table.item(row, 0)
                 assert item is not None
                 key = (item.data(_SERVER_ROLE), item.data(Qt.ItemDataRole.UserRole))
                 if key not in wanted:
+                    # Conservar los desplegables para reutilizarlos al reaparecer
+                    # la fila: reconstruirlos es el coste dominante al limpiar
+                    # una búsqueda o un filtro. Si la fila se eliminó del
+                    # catálogo, se descartan con ella (no deben quedar huérfanos).
+                    if key in all_keys:
+                        kind = self.table.cellWidget(row, 1)
+                        destination = self.table.cellWidget(row, 5)
+                        if kind is not None or destination is not None:
+                            self.table.removeCellWidget(row, 1)
+                            self.table.removeCellWidget(row, 5)
+                            assert isinstance(kind, QComboBox)
+                            assert isinstance(destination, QComboBox)
+                            kind.hide()
+                            destination.hide()
+                            self._combo_cache[key] = (kind, destination)
                     self.table.removeRow(row)
                     self._row_signatures.pop(key, None)
             rows = {}
@@ -1996,44 +2037,47 @@ class LocalReviewPanel(QGroupBox):
                         item.setToolTip(
                             f"Orden de incorporación: {value} (1 = primero)"
                         )
+                cached_kind, cached_destination = self._combo_cache.get(key, (None, None))
                 kind = self.table.cellWidget(row, 1)
-                new_kind = kind is None
-                if new_kind:
-                    kind = QComboBox()
-                    kind.addItems(KINDS)
+                if kind is None:
+                    kind = cached_kind if cached_kind is not None else QComboBox()
+                    if cached_kind is None:
+                        kind.addItems(KINDS)
+                        kind.currentTextChanged.connect(
+                            lambda text, source=record.source, server=record.server:
+                            self._change(source, server, kind=text)
+                        )
+                    self.table.setCellWidget(row, 1, kind)
                 assert isinstance(kind, QComboBox)
                 kind.setCurrentText(record.kind)
                 kind.setEnabled(not edit_locked)
-                if new_kind:
-                    kind.currentTextChanged.connect(
-                        lambda text, source=record.source, server=record.server:
-                        self._change(source, server, kind=text)
-                    )
-                    self.table.setCellWidget(row, 1, kind)
                 destination = self.table.cellWidget(row, 5)
-                new_destination = destination is None
-                if new_destination:
-                    destination = QComboBox()
-                    destination.setEditable(True)
-                    destination.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                if destination is None:
+                    destination = cached_destination if cached_destination is not None else QComboBox()
+                    if cached_destination is None:
+                        destination.setEditable(True)
+                        destination.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                        destination.activated.connect(
+                            lambda _index, source=record.source, server=record.server,
+                            combo=destination:
+                            self._choose_destination(source, server, combo.currentText().strip())
+                        )
+                        line_edit = destination.lineEdit()
+                        assert line_edit is not None
+                        line_edit.editingFinished.connect(
+                            lambda source=record.source, server=record.server, combo=destination:
+                            self._change(source, server, destination=combo.currentText().strip())
+                        )
+                    self.table.setCellWidget(row, 5, destination)
                 assert isinstance(destination, QComboBox)
                 destination.setModel(self._destination_models[record.kind])
                 destination.setEditText(record.destination)
                 destination.setEnabled(not edit_locked)
-                if new_destination:
-                    destination.activated.connect(
-                        lambda _index, source=record.source, server=record.server,
-                        combo=destination:
-                        self._choose_destination(source, server, combo.currentText().strip())
-                    )
-                    line_edit = destination.lineEdit()
-                    assert line_edit is not None
-                    line_edit.editingFinished.connect(
-                        lambda source=record.source, server=record.server, combo=destination:
-                        self._change(source, server, destination=combo.currentText().strip())
-                    )
-                    self.table.setCellWidget(row, 5, destination)
-                self.table.resizeRowToContents(row)
+                if cached_kind is not None or cached_destination is not None:
+                    self._combo_cache.pop(key, None)
+            # Una sola pasada de alturas al final evita un repintado por fila;
+            # los combos de una línea no cambian de alto entre filas.
+            self.table.resizeRowsToContents()
             # Sin una ordenación elegida, recuperar el orden de incorporación
             # también al reaparecer filas tras limpiar un filtro.
             header = self.table.horizontalHeader()
@@ -2041,6 +2085,7 @@ class LocalReviewPanel(QGroupBox):
                 self.table.sortItems(9, Qt.SortOrder.AscendingOrder)
                 header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         finally:
+            self.table.setUpdatesEnabled(True)
             self.table.blockSignals(False)
             self.table.setSortingEnabled(sorting_enabled)
             self._rendering = False
