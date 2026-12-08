@@ -1,8 +1,6 @@
-# qbt-elrocho — Gestión qBitTorrent
+# qbt-elrocho — Gestión simplificada de qBitTorrent
 
 ![Logo de qbt-elrocho](src/qbt/assets/qbt-elrocho.png)
-
-**qBitTorrent simple**
 
 Aplicación de escritorio para Windows y Linux que organiza los archivos
 `.torrent` descargados a mano y los envía a una instancia local o remota de
