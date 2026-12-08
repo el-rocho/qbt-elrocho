@@ -6,11 +6,15 @@ import os
 import sqlite3
 import stat
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 SCHEMA_VERSION = 5
 _SIDECARS = ("-wal", "-shm", "-journal")
+# Nombre fijo del SAVEPOINT por operación. Los lotes no se anidan, así que una
+# sola pila de un nivel basta; se reutiliza el mismo nombre en cada escritura.
+_BATCH_SAVEPOINT = "qbt_batch_op"
 
 # La identidad de una fila es la pareja (servidor, ruta): dos servidores pueden
 # ofrecer la misma ruta de origen sin pisarse. El orden de columnas se conserva
@@ -206,6 +210,9 @@ class Catalog:
         raw = str(path)
         self._closed = False
         self._conn: sqlite3.Connection | None = None
+        # ``True`` solo mientras dura un ``with catalog.batch()``: entonces las
+        # escrituras no confirman solas y cada una se aísla en un SAVEPOINT.
+        self._batch_active = False
         # Un catálogo WAL de solo lectura no se puede consolidar y, si se
         # abre con una conexión normal, SQLite crea -wal/-shm que quedan como
         # restos. Se abre ``immutable`` únicamente cuando no hay sidecars: en
@@ -251,6 +258,148 @@ class Catalog:
         if self._conn is not None:
             self._conn.close()
         self._closed = True
+
+    # --- escrituras y lotes ------------------------------------------------
+
+    @contextmanager
+    def batch(self):
+        """Agrupa muchas escrituras en una sola transacción.
+
+        Al entrar se toma el bloqueo de escritura con ``BEGIN IMMEDIATE`` y al
+        salir se confirma una única vez; si el cuerpo lanza una excepción se
+        deshace todo. Dentro del lote cada ``save``/``update_import_state``/
+        ``clear_included``/``delete`` (y el resto de escrituras) abre su propio
+        ``SAVEPOINT``: un error que el llamador atrape deshace solo esa
+        operación y conserva las anteriores, sin confirmar nada por el camino.
+
+        Garantías de fallo:
+
+        * un fallo del ``COMMIT`` final se presenta como ``CatalogError`` y no
+          deja escrituras parciales (se deshace la transacción);
+        * si un error grave hizo que SQLite deshiciera la transacción, se falla
+          cerrado: al salir se lanza ``CatalogError`` en vez de confirmar algo
+          distinto del lote completo;
+        * si ni siquiera se puede deshacer, la conexión se descarta para que
+          ninguna escritura posterior confirme trabajo parcial.
+
+        No se admite anidamiento: entrar en un lote ya activo lanza
+        ``CatalogError`` sin alterar el lote externo. El lote se confirma
+        siempre como una unidad; un padre que atrape el ``CatalogError`` del
+        cierre debe releer el catálogo antes de informar del estado.
+        """
+        self._ensure_open()
+        conn = self._conn
+        if conn is None:  # pragma: no cover - _ensure_open ya lo rechazó
+            raise CatalogError("El catálogo está cerrado")
+        if self._batch_active:
+            raise CatalogError(
+                "El catálogo ya está en un lote; no se admite anidamiento"
+            )
+        if conn.in_transaction:
+            raise CatalogError(
+                "El catálogo ya tiene una transacción abierta; no se puede "
+                "iniciar un lote"
+            )
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error as exc:
+            raise CatalogError(
+                f"No se pudo iniciar el lote del catálogo: {exc}"
+            ) from None
+        self._batch_active = True
+        try:
+            yield self
+        except BaseException:
+            self._batch_active = False
+            self._abort_batch()
+            raise
+        else:
+            self._batch_active = False
+            try:
+                alive = conn.in_transaction
+            except sqlite3.Error as exc:
+                raise CatalogError(
+                    f"El lote del catálogo se cerró antes de confirmar: {exc}"
+                ) from None
+            if not alive:
+                # Un error grave (E/S, disco lleno…) ya deshizo la transacción:
+                # no se puede afirmar que el lote se guardó entero.
+                raise CatalogError(
+                    "La transacción del lote se perdió por un error grave y no "
+                    "se confirmó nada. Vuelva a intentarlo."
+                )
+            try:
+                conn.execute("COMMIT")
+            except sqlite3.Error as exc:
+                self._abort_batch()
+                raise CatalogError(
+                    f"No se pudo confirmar el lote del catálogo: {exc}"
+                ) from None
+
+    def _run_write(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        """Ejecuta una escritura con la atomicidad que corresponda.
+
+        Fuera de un lote conserva el contrato histórico: la sentencia se
+        confirma sola (``with self._conn``) y el error de SQLite se traduce en
+        el llamador. Dentro de un lote no se confirma nada: se abre un
+        ``SAVEPOINT`` por operación y, si falla, se vuelve a él para conservar
+        las escrituras anteriores que el lote ya hizo.
+        """
+        self._ensure_open()
+        conn = self._conn
+        if conn is None:  # pragma: no cover - _ensure_open ya lo rechazó
+            raise CatalogError("El catálogo está cerrado")
+        if not self._batch_active:
+            with conn:
+                return conn.execute(sql, params)
+        # Si la transacción externa se perdió, escribir aquí acabaría
+        # confirmando trabajo fuera del lote: se falla cerrado.
+        if not conn.in_transaction:
+            raise CatalogError(
+                "La transacción del lote se perdió por un error grave; no se "
+                "confirma nada. Vuelva a intentarlo."
+            )
+        conn.execute(f"SAVEPOINT {_BATCH_SAVEPOINT}")
+        try:
+            cursor = conn.execute(sql, params)
+        except BaseException:
+            self._rollback_operation()
+            raise
+        try:
+            conn.execute(f"RELEASE SAVEPOINT {_BATCH_SAVEPOINT}")
+        except sqlite3.Error:
+            self._rollback_operation()
+            raise
+        return cursor
+
+    def _rollback_operation(self) -> None:
+        """Deshace solo la operación en curso, conservando el resto del lote."""
+        conn = self._conn
+        if conn is None:
+            return
+        try:
+            if conn.in_transaction:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {_BATCH_SAVEPOINT}")
+                conn.execute(f"RELEASE SAVEPOINT {_BATCH_SAVEPOINT}")
+        except sqlite3.Error:
+            # Si no se puede aislar la operación fallida, no se puede confirmar
+            # el lote: el INSERT pudo ejecutarse antes de fallar RELEASE.
+            self._abort_batch()
+
+    def _abort_batch(self) -> None:
+        """Deshace la transacción del lote; si no puede, descarta la conexión.
+
+        Descartar es la última red: dejar una transacción abierta permitiría
+        que una escritura posterior, ya fuera del lote, la confirmara entera.
+        """
+        conn = self._conn
+        if conn is None:
+            return
+        try:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            self._discard()
 
     def _read_version(self, conn: sqlite3.Connection) -> int:
         return int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -548,12 +697,11 @@ class Catalog:
             record.server,
         )
         try:
-            with self._conn:
-                self._conn.execute(
-                    f"INSERT INTO records ({_COLUMNS}) VALUES ({_PLACEHOLDERS}) "
-                    f"ON CONFLICT (server, source) DO UPDATE SET {_UPDATE_ASSIGNMENTS}",
-                    values,
-                )
+            self._run_write(
+                f"INSERT INTO records ({_COLUMNS}) VALUES ({_PLACEHOLDERS}) "
+                f"ON CONFLICT (server, source) DO UPDATE SET {_UPDATE_ASSIGNMENTS}",
+                values,
+            )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo guardar {record.source}: {exc}") from None
 
@@ -574,11 +722,10 @@ class Catalog:
         if not isinstance(server, str):
             raise CatalogError("El campo server debe ser texto")
         try:
-            with self._conn:
-                cursor = self._conn.execute(
-                    "UPDATE records SET included = 0 WHERE server = ? AND source = ?",
-                    (server, source),
-                )
+            cursor = self._run_write(
+                "UPDATE records SET included = 0 WHERE server = ? AND source = ?",
+                (server, source),
+            )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo actualizar {source}: {exc}") from None
         return cursor.rowcount > 0
@@ -596,11 +743,10 @@ class Catalog:
         if not isinstance(server, str):
             raise CatalogError("El campo server debe ser texto")
         try:
-            with self._conn:
-                cursor = self._conn.execute(
-                    "DELETE FROM records WHERE server = ? AND source = ?",
-                    (server, source),
-                )
+            cursor = self._run_write(
+                "DELETE FROM records WHERE server = ? AND source = ?",
+                (server, source),
+            )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo eliminar {source}: {exc}") from None
         return cursor.rowcount > 0
@@ -615,10 +761,9 @@ class Catalog:
         if not isinstance(server, str):
             raise CatalogError("El campo server debe ser texto")
         try:
-            with self._conn:
-                cursor = self._conn.execute(
-                    "DELETE FROM records WHERE server = ?", (server,)
-                )
+            cursor = self._run_write(
+                "DELETE FROM records WHERE server = ?", (server,)
+            )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo limpiar el servidor: {exc}") from None
         return cursor.rowcount
@@ -644,14 +789,13 @@ class Catalog:
         if not isinstance(included, bool):
             raise CatalogError("El campo included debe ser booleano")
         try:
-            with self._conn:
-                cursor = self._conn.execute(
-                    "UPDATE records SET error = ?, included = ? "
-                    "WHERE source = ? AND server = ? "
-                    "AND info_hash_v1 IS ? AND info_hash_v2 IS ?",
-                    (error, int(included), source, server,
-                     info_hash_v1, info_hash_v2),
-                )
+            cursor = self._run_write(
+                "UPDATE records SET error = ?, included = ? "
+                "WHERE source = ? AND server = ? "
+                "AND info_hash_v1 IS ? AND info_hash_v2 IS ?",
+                (error, int(included), source, server,
+                 info_hash_v1, info_hash_v2),
+            )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo actualizar {source}: {exc}") from None
         return cursor.rowcount > 0
@@ -660,8 +804,7 @@ class Catalog:
         """Elimina todos los registros y devuelve cuántos había."""
         self._ensure_open()
         try:
-            with self._conn:
-                cursor = self._conn.execute("DELETE FROM records")
+            cursor = self._run_write("DELETE FROM records")
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo limpiar el catálogo: {exc}") from None
         return cursor.rowcount
@@ -688,14 +831,13 @@ class Catalog:
             record.destination, server, sent_at, result, message,
         )
         try:
-            with self._conn:
-                self._conn.execute(
-                    "INSERT INTO send_history "
-                    "(source, info_hash_v1, info_hash_v2, title, destination, "
-                    "server, sent_at, result, message) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    values,
-                )
+            self._run_write(
+                "INSERT INTO send_history "
+                "(source, info_hash_v1, info_hash_v2, title, destination, "
+                "server, sent_at, result, message) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                values,
+            )
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo guardar el historial del envío: {exc}") from None
 

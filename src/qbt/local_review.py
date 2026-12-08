@@ -7,7 +7,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import unicodedata
 
-from PySide6.QtCore import QEvent, QRect, Qt
+from PySide6.QtCore import QEvent, QRect, QStringListModel, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
@@ -39,8 +39,10 @@ from .import_diagnostics import (
     log_path_for_catalog,
 )
 from .torrent import TorrentError, read_torrent
-from .review import find_matches
+from .review import MatchIndex
 from .status import (
+    IdentityIndex,
+    RemoteSnapshot,
     MAX_REMOTE_TORRENTS,
     PENDING,
     PRESENT,
@@ -49,9 +51,6 @@ from .status import (
     UNCHECKED,
     complete_hashes,
     identities_match,
-    remote_has_identity,
-    remote_may_be_identity,
-    snapshot_identities_complete,
     status_for,
 )
 from .style import SEND_BUTTON_QSS, TABLE_SELECTION_QSS
@@ -592,6 +591,12 @@ class LocalReviewPanel(QGroupBox):
         self._browser_opener = browser_opener
         self._send_callback = send_callback
         self._rendering = False
+        self._warning_snapshot = None
+        self._local_matches = MatchIndex()
+        self._remote_matches = MatchIndex()
+        self._warning_text: dict[tuple[str, str], str] = {}
+        self._row_signatures: dict[tuple[str, str], tuple] = {}
+        self._destination_models: dict[str, QStringListModel] = {}
         self._last_save_error: str | None = None
         # Una restauración preparada sustituirá el catálogo al arrancar.
         # Mientras esté pendiente, esta sesión no debe escribir en él: los
@@ -605,6 +610,8 @@ class LocalReviewPanel(QGroupBox):
         self._remote_checked = False
         self._remote_server = ""
         self._sends: list[SendRecord] = []
+        self._send_indexes: dict[str, IdentityIndex] = {}
+        self._remote_snapshot = RemoteSnapshot(None)
         # Identidades enviadas con éxito después de la última fotografía remota
         # fiable. Ninguna de esas identidades puede calificarse de presente ni
         # de ausente con una lista anterior al envío.
@@ -731,6 +738,7 @@ class LocalReviewPanel(QGroupBox):
             self.set_restore_locked(True)
 
     def _verify_sources(self) -> None:
+        updates = []
         for record in list(self._records):
             try:
                 identity = read_torrent(record.source)
@@ -741,8 +749,19 @@ class LocalReviewPanel(QGroupBox):
                          if (identity.info_hash_v1, identity.info_hash_v2)
                          != (record.info_hash_v1, record.info_hash_v2) else "")
             updated = replace(record, error=error, included=False if error else record.included)
-            if updated != record and not self._save(updated):
-                break
+            if updated != record:
+                updates.append(updated)
+        if not updates or self._catalog is None:
+            return
+        try:
+            with self._catalog.batch():
+                for updated in updates:
+                    if not self._save(updated):
+                        break
+        except CatalogError as exc:
+            self._records = []
+            self._reload_records()
+            self._reject(str(exc))
 
     # --- filtros de solo vista ------------------------------------------
 
@@ -849,16 +868,7 @@ class LocalReviewPanel(QGroupBox):
         campo ``sent_at`` (UTC) y se devuelve también como instante UTC.
         """
         latest: tuple[SendRecord, datetime] | None = None
-        for send in self._sends:
-            if (
-                send.result != "ok"
-                or send.server != record.server
-                or not identities_match(
-                    record.info_hash_v1, record.info_hash_v2,
-                    send.info_hash_v1, send.info_hash_v2,
-                )
-            ):
-                continue
+        for send in self._matching_sends(record.info_hash_v1, record.info_hash_v2, record.server):
             sent_at = _parse_sent_at(send.sent_at)
             if sent_at is None:
                 continue
@@ -949,9 +959,21 @@ class LocalReviewPanel(QGroupBox):
         """
         if self._catalog is None:
             self._sends = []
+            self._send_indexes = {}
             return True
         try:
-            self._sends = self._catalog.list_sends()
+            sends = self._catalog.list_sends()
+            if sends != self._sends:
+                self._sends = sends
+                grouped: dict[str, list] = {}
+                for send in sends:
+                    if send.result == "ok":
+                        grouped.setdefault(send.server, []).append(
+                            (send.info_hash_v1, send.info_hash_v2, send)
+                        )
+                self._send_indexes = {
+                    server: IdentityIndex(entries) for server, entries in grouped.items()
+                }
         except CatalogError as exc:
             # No se vacía la copia anterior: un fallo transitorio de lectura no
             # debe desbloquear un envío ya auditado.
@@ -998,29 +1020,18 @@ class LocalReviewPanel(QGroupBox):
 
     def _sent_identity(self, record: LocalRecord) -> SendRecord | None:
         """Envío correcto al mismo servidor con identidad completa coincidente."""
-        for send in self._sends:
-            if (
-                send.result == "ok"
-                and send.server == record.server
-                and identities_match(
-                    record.info_hash_v1, record.info_hash_v2,
-                    send.info_hash_v1, send.info_hash_v2,
-                )
-            ):
-                return send
-        return None
+        sends = self._matching_sends(record.info_hash_v1, record.info_hash_v2, record.server)
+        return sends[0] if sends else None
+
+    def _matching_sends(self, v1, v2, server: str) -> list[SendRecord]:
+        index = self._send_indexes.get(server)
+        return index.matching(v1, v2) if index is not None else []
 
     def _has_sent_identity(
         self, info_hash_v1: str | None, info_hash_v2: str | None, server: str,
     ) -> bool:
         """Variante por identidad para comprobaciones sin un registro completo."""
-        return any(
-            send.result == "ok"
-            and send.server == server
-            and identities_match(info_hash_v1, info_hash_v2,
-                                 send.info_hash_v1, send.info_hash_v2)
-            for send in self._sends
-        )
+        return bool(self._matching_sends(info_hash_v1, info_hash_v2, server))
 
     def _is_sent(self, record: LocalRecord) -> bool:
         if self._sent_identity(record) is not None:
@@ -1049,21 +1060,21 @@ class LocalReviewPanel(QGroupBox):
                 return None
             if not complete_hashes(record.info_hash_v1, record.info_hash_v2):
                 return None
-            present = remote_has_identity(
-                record.info_hash_v1, record.info_hash_v2, self._remote_torrents
+            present = self._remote_snapshot.has_identity(
+                record.info_hash_v1, record.info_hash_v2
             )
             if present:
                 return True
             # Un hash genérico de 40 caracteres puede ser un v2 truncado del
             # torrent buscado. Si coincide con su v1 o con el prefijo de su v2,
             # la foto no demuestra la ausencia.
-            if remote_may_be_identity(
-                record.info_hash_v1, record.info_hash_v2, self._remote_torrents
+            if self._remote_snapshot.may_be_identity(
+                record.info_hash_v1, record.info_hash_v2
             ):
                 return None
             # Una entrada remota sin hash completo no puede descartarse como
             # el torrent buscado: la lista no demuestra su ausencia.
-            if not snapshot_identities_complete(self._remote_torrents):
+            if not self._remote_snapshot.complete:
                 return None
             return False
         return None
@@ -1103,10 +1114,21 @@ class LocalReviewPanel(QGroupBox):
             return True
         if not self._reload_records():
             return False
-        for record in list(self._visible_records()):
-            if record.included and self._send_locked(record):
-                if not self._clear_included(record.source, record.server):
+        if not any(r.included and self._send_locked(r) for r in self._visible_records()):
+            return True
+        try:
+            with self._catalog.batch():
+                if not self._reload_records():
                     return False
+                for record in list(self._visible_records()):
+                    if record.included and self._send_locked(record):
+                        if not self._clear_included(record.source, record.server):
+                            return False
+        except CatalogError as exc:
+            self._records = []
+            self._reload_records()
+            self._reject(str(exc))
+            return False
         return True
 
     def record_send(
@@ -1474,31 +1496,55 @@ class LocalReviewPanel(QGroupBox):
         if self._restore_locked:
             self._error(self._restore_locked_message())
             return
-        # Otra ventana pudo crear, corregir, enviar o quitar filas desde el
-        # último dibujo. Se decide sobre el catálogo y el historial recién
-        # leídos; una lectura fallida no importa nada (falla cerrado).
-        # Límite real: entre esa lectura y cada escritura no hay transacción
-        # común con las demás ventanas, así que una edición concurrente en ese
-        # intervalo puede perderse. Las escrituras dirigidas de abajo reducen
-        # el daño, pero no prometen atomicidad entre ventanas.
         if self._catalog is None:
             self._log_imports(files, EVENT_SKIPPED, "catalog_unavailable")
             return
-        if not self._reload_records():
-            self._log_imports(files, EVENT_SKIPPED, "catalog_read_failed")
-            self._render()
-            return
-        if not self._reload_sends():
-            self._log_imports(files, EVENT_SKIPPED, "history_read_failed")
-            self._render()
-            return
         imported: list[str] = []
         unchanged: list[str] = []
-        # Resultado por archivo pedido, para el mensaje y el registro. La
-        # ocultación real (filtros o servidor) se decide al final, sobre las
-        # filas ya guardadas; aquí solo consta el hecho de la importación.
         outcomes: dict[str, tuple[str, str]] = {}
+        try:
+            # Una transacción, no un fsync por archivo. Releer bajo el bloqueo
+            # conserva las correcciones de otras ventanas ya confirmadas.
+            with self._catalog.batch():
+                if not self._reload_records():
+                    self._log_imports(files, EVENT_SKIPPED, "catalog_read_failed")
+                    self._render()
+                    return
+                if not self._reload_sends():
+                    self._log_imports(files, EVENT_SKIPPED, "history_read_failed")
+                    self._render()
+                    return
+                self._import_into_batch(files, imported, unchanged, outcomes)
+        except CatalogError as exc:
+            # Ningún resultado provisional puede anunciarse como guardado si
+            # falla el COMMIT. Releer incluso si hubo escrituras en memoria.
+            self._records = []
+            self._reload_records()
+            self._render()
+            self._reject(str(exc))
+            self._log_imports(files, EVENT_ERROR, "catalog_write_failed")
+            return
+        # Un corte por fallo deja sin intentar los archivos restantes; se
+        # registran como omitidos en vez de desaparecer del diagnóstico.
+        for filename in files:
+            source = str(Path(filename).expanduser().resolve())
+            outcomes.setdefault(source, (EVENT_SKIPPED, "aborted"))
+        self._reload_sends()
+        self._reconcile_locks()
+        self._render()
+        self._report_import_outcome(imported, unchanged, outcomes)
+
+    def _import_into_batch(
+        self, files: list[str], imported: list[str], unchanged: list[str],
+        outcomes: dict[str, tuple[str, str]],
+    ) -> None:
+        """Procesa archivos; el llamador confirma antes de informar resultados."""
         server = self._server()
+        local_matches = MatchIndex(asdict(r) for r in self._records if r.server == server)
+        remote_matches = MatchIndex(
+            self._remote_torrents or []
+            if self._remote_checked and self._remote_server == server else []
+        )
         for filename in files:
             source = str(Path(filename).expanduser().resolve())
             # La fila previa es la de este servidor, no «la primera con esta
@@ -1549,10 +1595,7 @@ class LocalReviewPanel(QGroupBox):
                     continue
                 proposal = classify(source)
                 v1, v2, error = identity.info_hash_v1, identity.info_hash_v2, ""
-                matches, _ = find_matches(v1, v2, proposal.title, [
-                    asdict(r) for r in self._records
-                    if r.source != source and r.server == server
-                ])
+                matches = local_matches.exact(v1, v2, exclude_source=source)
                 if len(matches) == 1:
                     match = matches[0]
                     kind = match["kind"] if match["kind"] != "Sin determinar" else proposal.kind
@@ -1588,16 +1631,8 @@ class LocalReviewPanel(QGroupBox):
                                  destination_proposal.destination,
                                  included, error,
                                  server=server)
-            remote_candidates = (
-                self._remote_torrents or []
-                if self._remote_checked and self._remote_server == server
-                else []
-            )
-            exact, _similar = find_matches(v1, v2, record.title,
-                                            [asdict(r) for r in self._records
-                                             if r.source != source and r.server == server]
-                                            + remote_candidates)
-            if exact:
+            if (local_matches.exact(v1, v2, exclude_source=source)
+                    or remote_matches.exact(v1, v2)):
                 record = replace(record, included=False)
             outcomes[source] = (
                 (EVENT_ERROR, "torrent_unreadable") if error
@@ -1607,15 +1642,12 @@ class LocalReviewPanel(QGroupBox):
                 outcomes[source] = (EVENT_ERROR, "catalog_write_failed")
                 break
             imported.append(source)
-        # Un corte por fallo deja sin intentar los archivos restantes; se
-        # registran como omitidos en vez de desaparecer del diagnóstico.
-        for filename in files:
-            source = str(Path(filename).expanduser().resolve())
-            outcomes.setdefault(source, (EVENT_SKIPPED, "aborted"))
-        self._reload_sends()
-        self._reconcile_locks()
-        self._render()
-        self._report_import_outcome(imported, unchanged, outcomes)
+            if previous is None:
+                local_matches.add(asdict(record))
+            else:
+                # Sustituir una identidad debe retirar también la anterior del
+                # índice; no puede excluir indebidamente el siguiente archivo.
+                local_matches = MatchIndex(asdict(r) for r in self._records if r.server == server)
 
     def _report_import_outcome(
         self, imported: list[str], unchanged: list[str],
@@ -1786,20 +1818,14 @@ class LocalReviewPanel(QGroupBox):
     def _warnings(self, record: LocalRecord) -> str:
         if record.error:
             return record.error
-        exact, similar = find_matches(
+        exact, similar = self._local_matches.warnings(
             record.info_hash_v1, record.info_hash_v2, record.title,
-            [asdict(r) for r in self._visible_records() if r.source != record.source],
+            exclude_source=record.source,
         )
         # La lista anterior a una consulta fallida no demuestra presencia ni
         # ausencia; tampoco debe producir avisos de duplicado remoto.
-        remote = (
-            self._remote_torrents
-            if self._remote_checked and self._remote_server == record.server
-            else []
-        )
-        remote_exact, remote_similar = find_matches(
+        remote_exact, remote_similar = self._remote_matches.warnings(
             record.info_hash_v1, record.info_hash_v2, record.title,
-            remote or [],
         )
         messages = []
         if remote_exact:
@@ -1818,6 +1844,35 @@ class LocalReviewPanel(QGroupBox):
         # aquí para no duplicar el mismo aviso en cada consulta.
         return "; ".join(messages)
 
+    def _prepare_warnings(self, records: list[LocalRecord]) -> None:
+        # Las marcas (included), filtros, temporada, calidad y confianza no
+        # cambian las comparaciones: `_warnings` solo usa identidad, título y
+        # error. Por eso la fotografía omite esos campos; añadir aquí una
+        # dependencia nueva exigiría incluirla también, o los avisos quedarían
+        # obsoletos sin invalidar la caché. Se conserva solo la fotografía
+        # actual, nunca una caché de pares O(N²).
+        snapshot = (
+            self._server(),
+            tuple((r.source, r.info_hash_v1, r.info_hash_v2, r.title,
+                   r.kind, r.destination, r.error) for r in records),
+            self._remote_checked, self._remote_server,
+            tuple(tuple(t.get(key) for key in (
+                "hash", "info_hash_v1", "info_hash_v2", "infohash_v1",
+                "infohash_v2", "name", "title",
+            )) for t in self._remote_torrents or []),
+        )
+        if snapshot != self._warning_snapshot:
+            self._local_matches = MatchIndex(asdict(r) for r in records)
+            self._remote_matches = MatchIndex(
+                self._remote_torrents or []
+                if self._remote_checked and self._remote_server == self._server()
+                else []
+            )
+            self._warning_text = {
+                (r.server, r.source): self._warnings(r) for r in records
+            }
+            self._warning_snapshot = snapshot
+
     def _render(self) -> None:
         # El historial compartido puede haber cambiado en otra ventana. Se
         # relee antes de dibujar para que el estado y los bloqueos no queden
@@ -1830,6 +1885,7 @@ class LocalReviewPanel(QGroupBox):
         self.table.blockSignals(True)
         try:
             all_records = self._visible_records()
+            self._prepare_warnings(all_records)
             records = [record for record in all_records if self._matches_filters(record)]
             # Los registros de otros servidores no se listan aquí, pero el
             # contador los nombra: sin ese dato, cambiar de servidor (o abrir
@@ -1852,13 +1908,42 @@ class LocalReviewPanel(QGroupBox):
                 tip += (f" Fuera de la vista: {detail}. Cambie la URL para "
                         "consultarlas.")
             self.count_label.setToolTip(tip)
-            self.table.setRowCount(len(records))
+            # Sin sustituir filas supervivientes: conserva editores, selección
+            # e identidad incluso tras ordenar. Solo retira las filtradas.
+            wanted = {(r.server, r.source) for r in records}
+            for row in range(self.table.rowCount() - 1, -1, -1):
+                item = self.table.item(row, 0)
+                assert item is not None
+                key = (item.data(_SERVER_ROLE), item.data(Qt.ItemDataRole.UserRole))
+                if key not in wanted:
+                    self.table.removeRow(row)
+                    self._row_signatures.pop(key, None)
+            rows = {}
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                assert item is not None
+                rows[(item.data(_SERVER_ROLE), item.data(Qt.ItemDataRole.UserRole))] = row
+            choices_by_kind = {
+                kind: self._destination_options(kind) for kind in {r.kind for r in records}
+            }
+            for kind, choices in choices_by_kind.items():
+                model = self._destination_models.get(kind)
+                if model is None:
+                    model = QStringListModel(self)
+                    self._destination_models[kind] = model
+                if model.stringList() != choices:
+                    model.setStringList(choices)
             # El número identifica la incorporación en el catálogo del servidor
             # activo, antes de aplicar los filtros de vista: ocultar filas no
             # renumera las visibles ni cambia su orden de alta.
             orders = {record.source: position
                       for position, record in enumerate(all_records, 1)}
-            for row, record in enumerate(records):
+            for record in records:
+                key = (record.server, record.source)
+                row = rows.get(key)
+                if row is None:
+                    row = self.table.rowCount()
+                    self.table.insertRow(row)
                 edit_locked = self._edit_locked(record)
                 send_locked = self._send_locked(record)
                 status = self.status(record)
@@ -1866,17 +1951,31 @@ class LocalReviewPanel(QGroupBox):
                           f"{record.season:02d}" if record.season is not None else "—",
                           confidence_label(record.confidence, record.destination),
                           record.destination, status, "",
-                          self._warnings(record), orders[record.source]]
+                          self._warning_text[key], orders[record.source]]
+                signature = (record, edit_locked, send_locked, status,
+                             self._warning_text[key], orders[record.source],
+                             tuple(choices_by_kind[record.kind]))
+                if self._row_signatures.get(key) == signature:
+                    continue
+                self._row_signatures[key] = signature
                 for column, value in enumerate(values):
                     # Las celdas con desplegable (1 y 5) no duplican el texto en
                     # el item: lo dibuja el propio desplegable. Evita el texto
                     # fantasma por superposición.
-                    if column == 7:
-                        item = IncludeSortItem("")
-                    elif column == 9:
-                        item = OrderSortItem(value)
-                    else:
-                        item = QTableWidgetItem("" if column in (1, 5) else value)
+                    item = self.table.item(row, column)
+                    if item is None:
+                        if column == 7:
+                            item = IncludeSortItem("")
+                        elif column == 9:
+                            item = OrderSortItem(value)
+                        else:
+                            item = QTableWidgetItem()
+                        self.table.setItem(row, column, item)
+                    item.setText("" if column in (1, 5, 7) else str(value))
+                    if column == 9:
+                        item.setData(_ORDER_ROLE, value)
+                    item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
+                                  | Qt.ItemFlag.ItemIsEditable)
                     item.setData(Qt.ItemDataRole.UserRole, record.source)
                     item.setData(_SERVER_ROLE, record.server)
                     if column not in (2, 3) or edit_locked:
@@ -1897,34 +1996,50 @@ class LocalReviewPanel(QGroupBox):
                         item.setToolTip(
                             f"Orden de incorporación: {value} (1 = primero)"
                         )
-                    self.table.setItem(row, column, item)
-                kind = QComboBox()
-                kind.addItems(KINDS)
+                kind = self.table.cellWidget(row, 1)
+                new_kind = kind is None
+                if new_kind:
+                    kind = QComboBox()
+                    kind.addItems(KINDS)
+                assert isinstance(kind, QComboBox)
                 kind.setCurrentText(record.kind)
                 kind.setEnabled(not edit_locked)
-                kind.currentTextChanged.connect(
-                    lambda text, source=record.source, server=record.server:
-                    self._change(source, server, kind=text)
-                )
-                self.table.setCellWidget(row, 1, kind)
-                destination = QComboBox()
-                destination.setEditable(True)
-                destination.setInsertPolicy(QComboBox.NoInsert)
-                choices = self._destination_options(record.kind)
-                destination.addItems([choice for choice in choices if choice])
+                if new_kind:
+                    kind.currentTextChanged.connect(
+                        lambda text, source=record.source, server=record.server:
+                        self._change(source, server, kind=text)
+                    )
+                    self.table.setCellWidget(row, 1, kind)
+                destination = self.table.cellWidget(row, 5)
+                new_destination = destination is None
+                if new_destination:
+                    destination = QComboBox()
+                    destination.setEditable(True)
+                    destination.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                assert isinstance(destination, QComboBox)
+                destination.setModel(self._destination_models[record.kind])
                 destination.setEditText(record.destination)
                 destination.setEnabled(not edit_locked)
-                destination.activated.connect(
-                    lambda _index, source=record.source, server=record.server,
-                    combo=destination:
-                    self._choose_destination(source, server, combo.currentText().strip())
-                )
-                destination.lineEdit().editingFinished.connect(
-                    lambda source=record.source, server=record.server, combo=destination:
-                    self._change(source, server, destination=combo.currentText().strip())
-                )
-                self.table.setCellWidget(row, 5, destination)
-            self.table.resizeRowsToContents()
+                if new_destination:
+                    destination.activated.connect(
+                        lambda _index, source=record.source, server=record.server,
+                        combo=destination:
+                        self._choose_destination(source, server, combo.currentText().strip())
+                    )
+                    line_edit = destination.lineEdit()
+                    assert line_edit is not None
+                    line_edit.editingFinished.connect(
+                        lambda source=record.source, server=record.server, combo=destination:
+                        self._change(source, server, destination=combo.currentText().strip())
+                    )
+                    self.table.setCellWidget(row, 5, destination)
+                self.table.resizeRowToContents(row)
+            # Sin una ordenación elegida, recuperar el orden de incorporación
+            # también al reaparecer filas tras limpiar un filtro.
+            header = self.table.horizontalHeader()
+            if header.sortIndicatorSection() == -1:
+                self.table.sortItems(9, Qt.SortOrder.AscendingOrder)
+                header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         finally:
             self.table.blockSignals(False)
             self.table.setSortingEnabled(sorting_enabled)
@@ -1944,6 +2059,7 @@ class LocalReviewPanel(QGroupBox):
         target = self._server() if server is None else server
         if target != self._server():
             return
+        self._row_signatures.pop((target, source), None)
         # Un destino indicado por el llamador no es una propuesta automática:
         # el recálculo por título, tipo o temporada no debe descartarlo.
         explicit_destination = "destination" in changes
@@ -2073,6 +2189,9 @@ class LocalReviewPanel(QGroupBox):
         if record is None:
             return
         column, text = item.column(), item.text().strip()
+        # La celda puede contener una edición que será rechazada: hay que
+        # reponer su valor incluso si el registro persistido no cambia.
+        self._row_signatures.pop((server, source), None)
         changes = {}
         if column == 2:
             if not text:
@@ -2232,6 +2351,7 @@ class LocalReviewPanel(QGroupBox):
         self.commit_edits()
         rejected = self._last_save_error
         self._remote_torrents = torrents
+        self._remote_snapshot = RemoteSnapshot(torrents)
         self._remote_server = self._server() if torrents is not None else ""
         self._remote_checked = (
             torrents is not None

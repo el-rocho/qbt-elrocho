@@ -157,6 +157,59 @@ def snapshot_identities_complete(torrents: object) -> bool:
     return all(torrent_identity(torrent) != (None, None) for torrent in torrents)
 
 
+class IdentityIndex:
+    """Índice inmutable por familia; los híbridos conservan sus conflictos.
+
+    La unión de las coincidencias de hash solo selecciona candidatos. Después
+    se comprueban todas las familias compartidas, igual que identities_match.
+    Los ordinales mantienen el orden de entrada y los duplicados legítimos.
+    """
+
+    def __init__(self, entries=()) -> None:
+        self._entries = []
+        self._by_hash: dict[tuple[str, str], list[int]] = {}
+        for v1, v2, payload in entries:
+            hashes = complete_hashes(v1, v2)
+            position = len(self._entries)
+            self._entries.append((hashes, payload))
+            for key, value in hashes.items():
+                self._by_hash.setdefault((key, value), []).append(position)
+
+    def matching(self, v1, v2) -> list:
+        hashes = complete_hashes(v1, v2)
+        candidates = set()
+        for key, value in hashes.items():
+            candidates.update(self._by_hash.get((key, value), ()))
+        result = []
+        for position in sorted(candidates):
+            other, payload = self._entries[position]
+            if all(hashes[key] == other[key] for key in hashes.keys() & other.keys()):
+                result.append(payload)
+        return result
+
+
+class RemoteSnapshot:
+    """Prepara una respuesta sin cambiar las reglas de presencia o ausencia."""
+
+    def __init__(self, torrents) -> None:
+        valid = isinstance(torrents, list) and len(torrents) <= MAX_REMOTE_TORRENTS
+        entries = torrents if valid else []
+        identities = [torrent_identity(torrent) for torrent in entries]
+        self._identities = IdentityIndex((v1, v2, True) for v1, v2 in identities)
+        self.complete = valid and all(pair != (None, None) for pair in identities)
+        self._generic = {
+            value for torrent in entries if isinstance(torrent, dict)
+            if (value := _full_hash(torrent.get("hash"), 40)) is not None
+        }
+
+    def has_identity(self, v1, v2) -> bool:
+        return bool(self._identities.matching(v1, v2))
+
+    def may_be_identity(self, v1, v2) -> bool:
+        hashes = complete_hashes(v1, v2)
+        return any(value[:40] in self._generic for value in hashes.values())
+
+
 def status_for(sent: bool, present: bool | None) -> str:
     """Traduce historial y presencia remota al estado visible.
 
