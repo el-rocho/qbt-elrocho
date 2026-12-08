@@ -54,7 +54,27 @@ from .directory_index import (
     merge_indexes,
 )
 from .local_review import LocalReviewPanel, import_log_path_for
+from .instance_lock import (
+    InstanceAlreadyActive,
+    InstanceLock,
+    InstanceLockError,
+    instance_lock_path,
+)
 from .qbittorrent import QBittorrentAuthError, QBittorrentClient, QBittorrentError
+from .restore import (
+    RestoreError,
+    RestoreRecoveryError,
+    _abandon_restore_locked,
+    apply_pending_restore,
+    cancel_pending_restore,
+    inspect_backup,
+    pending_restore,
+    prepare_restore,
+    restore_cli_command,
+    restore_destinations,
+    restore_directory,
+    startup_recovery_hint,
+)
 from .style import TABLE_SELECTION_QSS
 from .status import MAX_REMOTE_TORRENTS, identities_match
 from .torrent import MAX_TORRENT_BYTES, TorrentError, identify_torrent
@@ -62,6 +82,7 @@ from .torrent import MAX_TORRENT_BYTES, TorrentError, identify_torrent
 # Icono de la aplicación (logo .torrent incluido en el paquete).
 ASSETS_DIR = Path(__file__).parent / "assets"
 APP_ICON_PATH = ASSETS_DIR / "qbt-elrocho.png"
+RESTORE_TITLE = "Restaurar copia"
 
 
 def _load_app_icon() -> QIcon:
@@ -69,6 +90,66 @@ def _load_app_icon() -> QIcon:
     if APP_ICON_PATH.is_file():
         return QIcon(str(APP_ICON_PATH))
     return QIcon()
+
+
+# Aceptación de la restauración: breve, con las condiciones que el usuario
+# debe cumplir antes de prepararla. No repite los detalles del manifiesto.
+RESTORE_CONDITIONS = (
+    "• Cierre todas las ventanas y versiones de qbt-elrocho.",
+    "• Cierre los programas que accedan a la configuración o al catálogo.",
+    "• La aplicación se cerrará ahora; al abrirla se aplicará y se guardará "
+    "una copia previa verificada.",
+)
+RESTORE_CONNECTION_NOTE = (
+    "• La conexión (URL y credenciales) será la de la copia; no se tocan "
+    "archivos .torrent, descargas ni datos del servidor."
+)
+
+
+def restore_acceptance_text(folder, inspection, destinations) -> str:
+    """Texto del modal de aceptación: destinos, condiciones y pregunta."""
+    labels = {
+        "config.json": ("Configuración", "config"),
+        "catalog.sqlite3": ("Catálogo", "catalog"),
+    }
+    included = [name for name in inspection.names if name in labels]
+    lines = [f"Copia: {folder}", "", "Se sustituirán al reiniciar:"]
+    lines.extend(
+        f"• {labels[name][0]}: {destinations[labels[name][1]]}"
+        for name in included
+    )
+    missing = [
+        name for name in labels if name not in inspection.names
+    ]
+    if missing:
+        lines.append(f"No incluye {', '.join(missing)}: no se tocará.")
+    lines.extend(["", "Condiciones:", *RESTORE_CONDITIONS])
+    if "config.json" in included:
+        lines.append(RESTORE_CONNECTION_NOTE)
+    lines.extend(["", "¿Restaurar esta copia?"])
+    return "\n".join(lines)
+
+
+def ask_restore_acceptance(parent, text: str) -> bool:
+    """Modal con aceptación explícita; Cancelar es la opción predeterminada.
+
+    Los botones propios evitan el «Yes/No» en inglés de los botones estándar
+    y dejan claro que aceptar restaura y cierra la aplicación.
+    """
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle(RESTORE_TITLE)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text)
+    accept = box.addButton(
+        "Restaurar y cerrar", QMessageBox.ButtonRole.AcceptRole
+    )
+    cancel = box.addButton("Cancelar", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    return box.clickedButton() is accept
+
 
 # Estilos y atributos nativos para limpiar el marco de Windows.
 WTA_NONCLIENT = 1  # WINDOWTHEMEATTRIBUTETYPE
@@ -714,6 +795,18 @@ class MainWindow(QMainWindow):
         self._app_config = AppConfig()
         self._config_load_error = ""
         self._setup_dialog: ConnectionDialog | None = None
+        # Una solicitud de restauración preparada bloquea guardar el borrador,
+        # consultar y enviar: el catálogo vigente será sustituido al arrancar.
+        # Se detecta también en disco por si otra sesión la dejó pendiente.
+        self._restore_pending = False
+        if hasattr(self._settings, "fileName"):
+            try:
+                self._restore_pending = (
+                    pending_restore(self._settings.fileName()) is not None
+                )
+            except (RestoreError, OSError):
+                # Solicitud ilegible: se falla cerrado y no se toca nada.
+                self._restore_pending = True
         self._client: QBittorrentClient | None = None
         self._capabilities = None
         self._setup_client: QBittorrentClient | None = None
@@ -797,8 +890,12 @@ class MainWindow(QMainWindow):
             self._settings, self._directories, self._dir_cache, catalog_path,
             self._current_server, browser_opener=self._open_directory_browser,
             send_callback=self._send_torrents,
+            restore_locked=self._restore_pending,
         )
         self.local_group = local_group
+        # Con una restauración preparada no se escribe en el catálogo local: se
+        # sustituirá al arrancar y cualquier cambio de esta sesión se perdería.
+        local_group.set_restore_locked(self._restore_pending)
         self.local_status_label = local_group.status_label
         self.send_button = local_group.send_button
         self.local_table = local_group.table
@@ -1199,6 +1296,15 @@ class MainWindow(QMainWindow):
         self.local_group.choose_files()
 
     def import_files(self, files: list[str]) -> None:
+        if self._restore_pending:
+            QMessageBox.warning(
+                self,
+                RESTORE_TITLE,
+                "Hay una restauración preparada. No se añaden archivos ni se "
+                "modifica el catálogo hasta aplicarla o cancelarla: esos "
+                "cambios se perderían al sustituirlo en el siguiente arranque.",
+            )
+            return
         self.local_group.import_files(files)
 
     # --- consultas remotas ---------------------------------------------
@@ -1441,6 +1547,12 @@ class MainWindow(QMainWindow):
 
     def _start_query(self, operation, context: str, busy_text: str) -> None:
         if self.busy or self._closing or self._app_config.connection_mode == "offline":
+            return
+        if self._restore_pending:
+            self._show_neutral(
+                "Hay una restauración preparada; no se consultan datos hasta "
+                "aplicarla o cancelarla."
+            )
             return
         try:
             base_url = validate_base_url(self.url_edit.text())
@@ -1689,6 +1801,18 @@ class MainWindow(QMainWindow):
 
     def _send_torrents(self) -> None:
         """Aprueba y envía los torrents marcados «Incluir» en un lote."""
+        if self._restore_pending:
+            QMessageBox.warning(
+                self,
+                RESTORE_TITLE,
+                "Hay una restauración preparada. No se envían torrents ni se "
+                "modifica el catálogo hasta aplicarla o cancelarla: la "
+                "restauración sustituirá el catálogo al arrancar y el "
+                "historial de envíos debe conservarse íntegro. Cancele la "
+                "restauración desde Configurar qBitTorrent si desea enviar "
+                "antes.",
+            )
+            return
         if self.busy or self._closing or self._app_config.connection_mode == "offline":
             return
         if not self.local_group.commit_edits():
@@ -1947,6 +2071,10 @@ class MainWindow(QMainWindow):
             )
             self._setup_dialog.save_button.clicked.connect(self._save_connection_config)
             self._setup_dialog.access_button.clicked.connect(self._check_access)
+            self._setup_dialog.restore_requested.connect(self._restore_from_folder)
+            self._setup_dialog.restore_cancel_requested.connect(
+                self._cancel_prepared_restore
+            )
             for signal in (
                 self._setup_dialog.url_edit.textChanged,
                 self._setup_dialog.mode_combo.currentIndexChanged,
@@ -1956,6 +2084,7 @@ class MainWindow(QMainWindow):
             ):
                 signal.connect(self._discard_setup_session)
             self._setup_dialog.rejected.connect(self._cancel_connection_test)
+            self._setup_dialog.set_restore_pending(self._restore_pending)
         self._setup_dialog.show()
         self._setup_dialog.raise_()
 
@@ -1968,6 +2097,15 @@ class MainWindow(QMainWindow):
     def _save_connection_config(self) -> None:
         dialog = self._setup_dialog
         if dialog is None or self.busy or self._closing:
+            return
+        if self._restore_pending:
+            QMessageBox.information(
+                self,
+                RESTORE_TITLE,
+                "Hay una restauración preparada. El borrador no se guarda para "
+                "que la restauración no aplique datos no revisados. Cancele la "
+                "restauración antes de guardar cambios de configuración.",
+            )
             return
         mode = dialog.mode_combo.currentData()
         if (mode != "offline" and dialog.auth_check.isChecked()
@@ -2023,9 +2161,143 @@ class MainWindow(QMainWindow):
         )
         dialog.accept()
 
+    def _restore_profile_paths(self) -> tuple[Path, Path | None, Path | None]:
+        """Perfil, configuración y catálogo derivados de esta ventana."""
+        if not hasattr(self._settings, "fileName"):
+            raise RestoreError(
+                "Esta ventana no tiene un perfil en disco donde preparar la "
+                "restauración."
+            )
+        profile = Path(self._settings.fileName()).expanduser()
+        return (
+            profile,
+            self._config_path,
+            self._catalog_path,
+        )
+
+    def _restore_from_folder(self, folder) -> None:
+        """Valida, confirma y prepara la restauración; no sustituye archivos."""
+        dialog = self._setup_dialog
+        if self.busy:
+            QMessageBox.information(
+                self,
+                RESTORE_TITLE,
+                "Hay una consulta o un envío en curso. Espere a que termine "
+                "para preparar la restauración; no se sustituirá nada mientras "
+                "la ventana siga abierta.",
+            )
+            return
+        if self._closing or self._restore_pending:
+            if self._restore_pending and dialog is not None:
+                dialog.set_restore_pending(True)
+            return
+        try:
+            settings_path, config_path, catalog_path = self._restore_profile_paths()
+            destinations = restore_destinations(
+                settings_path,
+                config_path=config_path,
+                catalog_path=catalog_path,
+            )
+            inspection = inspect_backup(
+                folder, work_root=settings_path.parent
+            )
+        except (RestoreError, OSError) as exc:
+            QMessageBox.warning(
+                self,
+                RESTORE_TITLE,
+                f"No se puede restaurar esa copia:\n{exc}\n\n"
+                "No se ha modificado la configuración ni el catálogo.",
+            )
+            return
+        try:
+            text = restore_acceptance_text(
+                inspection.folder, inspection, destinations
+            )
+            if not ask_restore_acceptance(self, text):
+                return
+            request = prepare_restore(
+                settings_path,
+                inspection,
+                config_path=config_path,
+                catalog_path=catalog_path,
+            )
+        except (RestoreError, OSError) as exc:
+            QMessageBox.warning(
+                self,
+                RESTORE_TITLE,
+                f"No se preparó la restauración:\n{exc}\n\n"
+                "No se ha modificado la configuración ni el catálogo.",
+            )
+            return
+        finally:
+            inspection.discard()
+        self._restore_pending = True
+        self.local_group.set_restore_locked(True)
+        if dialog is not None:
+            dialog.set_restore_pending(True)
+        QMessageBox.information(
+            self,
+            RESTORE_TITLE,
+            "Restauración preparada:\n"
+            f"{request.path}\n\n"
+            "Se aplicará la próxima vez que abra qbt-elrocho, antes de cargar "
+            "datos, y se conservará una copia previa verificada. La aplicación "
+            "se cerrará ahora para aplicarla. Si el cierre no puede completarse "
+            "(por ejemplo, con un envío en curso), la solicitud queda pendiente "
+            "y puede cancelarla desde esta ventana.",
+        )
+        if self.close():
+            return
+        answer = QMessageBox.question(
+            self,
+            RESTORE_TITLE,
+            "El cierre no se completó; la restauración queda pendiente hasta "
+            "que cierre todas las ventanas. ¿Cancelar la restauración preparada?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._cancel_prepared_restore()
+
+    def _cancel_prepared_restore(self) -> None:
+        """Cancela la solicitud pendiente; nunca toca los datos actuales."""
+        try:
+            cancelled = cancel_pending_restore(self._settings.fileName())
+        except (RestoreError, OSError) as exc:
+            QMessageBox.warning(self, RESTORE_TITLE, str(exc))
+            # Refleja el estado real: quizá la solicitud ya no se aplica aunque
+            # el borrado de restos haya fallado, o sigue pendiente.
+            try:
+                self._restore_pending = (
+                    pending_restore(self._settings.fileName()) is not None
+                )
+            except (RestoreError, OSError):
+                self._restore_pending = True
+            if self._setup_dialog is not None:
+                self._setup_dialog.set_restore_pending(self._restore_pending)
+            return
+        self._restore_pending = False
+        if self._setup_dialog is not None:
+            self._setup_dialog.set_restore_pending(False)
+        self.local_group.set_restore_locked(False)
+        QMessageBox.information(
+            self,
+            RESTORE_TITLE,
+            "La restauración preparada se canceló."
+            if cancelled else
+            "No había una restauración preparada que cancelar.",
+        )
+
     def startup_query(self) -> None:
         """Configura el primer inicio; solo consulta una conexión confirmada."""
         if self.busy or self._closing:
+            return
+        if self._restore_pending:
+            self._show_neutral(
+                "Hay una restauración preparada; no se consultan datos hasta "
+                "aplicarla o cancelarla."
+            )
             return
         if self._config_load_error:
             return
@@ -2602,16 +2874,190 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
 
+class _QtNotifier:
+    """Avisos del arranque antes de que exista una ventana principal."""
+
+    def warning(self, title: str, text: str) -> None:
+        QMessageBox.warning(None, title, text)
+
+    def information(self, title: str, text: str) -> None:
+        QMessageBox.information(None, title, text)
+
+    def critical(self, title: str, text: str) -> None:
+        QMessageBox.critical(None, title, text)
+
+    def offer_restore_recovery(self, title: str, text: str) -> bool:
+        """Acción de recuperación en la propia interfaz, sin CLI.
+
+        La versión empaquetada no dispone de ``python -m qbt.restore``. Este
+        diálogo se muestra antes de ``MainWindow`` y aparta la carpeta completa
+        sin borrar nada; el texto debe advertir de una posible mezcla.
+        """
+        answer = QMessageBox.question(
+            None,
+            title,
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+
+def _run_under_instance_lock(
+    settings,
+    *,
+    notify=None,
+    lock_factory=InstanceLock,
+    window_factory=MainWindow,
+    run_event_loop=None,
+):
+    """Exclusión, recuperación/restauración y ventana, todo bajo el bloqueo.
+
+    El bloqueo se adquiere antes de leer JSON/SQLite y se libera solo al salir
+    del bucle de eventos (o si la ventana no llega a construirse). Una
+    restauración preparada se aplica aquí, antes de ``MainWindow``, de modo que
+    ninguna conexión propia tenga abierto el catálogo.
+    """
+    notifier = notify or _QtNotifier()
+    try:
+        settings_name = settings.fileName()
+    except AttributeError:
+        notifier.critical(
+            "qbt-elrocho",
+            "No se pudo localizar el perfil de configuración; no se abre la "
+            "ventana para no arriesgar los datos.",
+        )
+        return 2
+    lock = lock_factory(instance_lock_path(settings_name))
+    try:
+        lock.acquire()
+    except InstanceAlreadyActive:
+        notifier.warning(
+            "qbt-elrocho",
+            "Ya hay otra ventana de qbt-elrocho abierta con este perfil. "
+            "Ciérrela antes de abrir otra; no se abrirá esta ventana para no "
+            "arriesgar la configuración ni el catálogo.",
+        )
+        return 1
+    except InstanceLockError as exc:
+        notifier.critical(
+            "qbt-elrocho",
+            "No se pudo bloquear el perfil:\n"
+            f"{exc}\n\n"
+            "La aplicación no se abrirá para no arriesgar los datos. Revise "
+            "los permisos de la carpeta del perfil.",
+        )
+        return 2
+    try:
+        outcome = None
+        try:
+            outcome = apply_pending_restore(settings_name)
+        except RestoreRecoveryError as exc:
+            message = (
+                "La restauración no pudo completarse y la recuperación no se "
+                "pudo verificar. La aplicación no abrirá los datos y no se "
+                "sobrescribirá ni borrará ningún archivo de los destinos.\n\n"
+                f"{exc}\n\n"
+                f"Carpeta de restauración: {exc.restore_dir}\n"
+                f"Copia previa: {exc.rollback_dir}\n\n"
+                + startup_recovery_hint(settings_name)
+            )
+            offer = getattr(notifier, "offer_restore_recovery", None)
+            if callable(offer) and offer(
+                RESTORE_TITLE,
+                message
+                + "\n\n¿Apartar la restauración sin borrar nada? Los archivos "
+                "actuales pueden estar restaurados a medias o mezclados con un "
+                "WAL ajeno; no se abrirá la aplicación automáticamente.",
+            ):
+                try:
+                    target = _abandon_restore_locked(settings_name)
+                except (RestoreError, OSError) as move_exc:
+                    notifier.critical(
+                        RESTORE_TITLE,
+                        "No se pudo apartar la restauración y no se modificó "
+                        f"ningún archivo: {move_exc}\n\n{message}",
+                    )
+                    return 3
+                notifier.information(
+                    RESTORE_TITLE,
+                    "Restauración apartada sin borrar nada:\n"
+                    f"{target}\n\n"
+                    "Los archivos actuales pueden estar a medias o mezclados; "
+                    "no se abre la aplicación para no escribir sobre ellos. "
+                    "Revise esa carpeta antes de volver a intentarlo.",
+                )
+                return 5
+            notifier.critical(RESTORE_TITLE, message)
+            return 3
+        except RestoreError as exc:
+            message = (
+                "No se aplicó la restauración preparada; no se sustituyó nada.\n\n"
+                f"{exc}\n\n"
+                f"Solicitud preparada: {restore_directory(settings_name)}\n\n"
+                "Con la aplicación cerrada:\n"
+                f"• {restore_cli_command('status', settings_name)}\n"
+                f"• {restore_cli_command('cancel', settings_name)}\n"
+                f"• {restore_cli_command('abandon', settings_name)}\n\n"
+                "La aplicación no abrirá los datos hasta resolverlo."
+            )
+            offer = getattr(notifier, "offer_restore_recovery", None)
+            if callable(offer) and offer(
+                RESTORE_TITLE,
+                message
+                + "\n\n¿Descartar la restauración preparada y abrir con los "
+                "datos actuales? Se aparta sin borrar nada y no se abre ningún "
+                "catálogo restaurado.",
+            ):
+                try:
+                    target = _abandon_restore_locked(settings_name)
+                except (RestoreError, OSError) as move_exc:
+                    notifier.critical(
+                        RESTORE_TITLE,
+                        "No se pudo apartar la restauración y no se modificó "
+                        f"ningún archivo: {move_exc}\n\n{message}",
+                    )
+                    return 4
+                notifier.information(
+                    RESTORE_TITLE,
+                    "Restauración apartada sin borrar nada:\n"
+                    f"{target}\n\n"
+                    "Se abre la aplicación con los archivos actuales, que no "
+                    "se han modificado.",
+                )
+            else:
+                notifier.critical(RESTORE_TITLE, message)
+                return 4
+        except OSError as exc:
+            notifier.critical(
+                RESTORE_TITLE,
+                "No se pudo comprobar ni aplicar la restauración preparada "
+                f"por un error del sistema de archivos:\n{exc}\n\n"
+                f"Solicitud preparada: {restore_directory(settings_name)}\n"
+                "La aplicación no abrirá los datos para no arriesgarlos. "
+                "Revise los permisos y el espacio libre de la carpeta del "
+                "perfil y vuelva a abrirla.",
+            )
+            return 4
+        window = window_factory(settings=settings)
+        if outcome is not None:
+            notifier.information(RESTORE_TITLE, outcome.message())
+        window.show()
+        QTimer.singleShot(0, window.startup_query)
+        if run_event_loop is not None:
+            return run_event_loop(window)
+        return QApplication.instance().exec()
+    finally:
+        lock.release()
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     # El estilo nativo de Windows dibuja los QComboBox embebidos en la tabla con
     # un texto fantasma (doble render). Fusion es consistente y lo evita.
     app.setStyle("Fusion")
     app.setWindowIcon(_load_app_icon())
-    window = MainWindow()
-    window.show()
-    QTimer.singleShot(0, window.startup_query)
-    return app.exec()
+    return _run_under_instance_lock(_create_settings())
 
 
 if __name__ == "__main__":

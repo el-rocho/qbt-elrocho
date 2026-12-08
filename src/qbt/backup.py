@@ -7,10 +7,13 @@ La copia es un directorio nuevo, publicado de forma atómica, con:
   JSON ya contenía claves sensibles (manualmente o por una versión ajena),
   viajan con la copia. No se afirma que esté libre de credenciales.
 * ``catalog.sqlite3``: instantánea del catálogo y del historial de envíos
-  obtenida con la API de respaldo de SQLite. No modifica el archivo de origen,
-  pero la instantánea puede retener un bloqueo de lectura mientras copia y
-  esperar o fallar si otra ventana mantiene una escritura; no se promete que
-  los escritores concurrentes no se vean afectados.
+  obtenida con la API de respaldo de SQLite, que incluye las transacciones
+  confirmadas que viven en el WAL del origen. Se publica normalizada en modo
+  rollback, como un único archivo sin ``-wal``/``-shm``, aunque el origen esté
+  en WAL. No modifica el archivo de origen, pero la instantánea puede retener
+  un bloqueo de lectura mientras copia y esperar o fallar si otra ventana
+  mantiene una escritura; no se promete que los escritores concurrentes no se
+  vean afectados.
 * ``manifest.json``: formato, fecha UTC, rutas de origen, tamaños, SHA-256,
   versión de esquema, recuentos y avisos. ``credentials_stored`` vale ``null``:
   no se inspecciona el contenido para demostrar que no haya credenciales.
@@ -20,11 +23,11 @@ Límites deliberados:
 * No copia archivos ``.torrent``, descargas ni el registro de importaciones.
 * Si no hay ni configuración ni catálogo en disco, no se crea una copia vacía:
   se informa del error.
-* La restauración automática no está implementada. Sustituir la configuración
-  o el catálogo mientras hay otras ventanas abiertas puede perder cambios o
-  dañar SQLite, y la aplicación no tiene un bloqueo de instancia única que
-  permita demostrar lo contrario. ``restore_supported`` queda en ``False`` en
-  el manifiesto para que la copia no se presente como restaurable desde aquí.
+* La restauración se prepara desde «Restaurar copia» y se aplica en el
+  siguiente arranque, con la aplicación cerrada. Esa versión soporta
+  restauración, así que ``restore_supported`` vale ``True`` en las copias
+  nuevas; el campo describe la capacidad de la versión que creó la copia, no
+  la validez del contenido. Las copias antiguas con ``False`` se aceptan.
 
 El destino debe existir y ser escribible. El nombre del directorio incluye la
 fecha UTC y un sufijo si ya existe, de modo que dos copias del mismo segundo no
@@ -148,8 +151,9 @@ class BackupResult:
         if self.warnings:
             lines.extend(f"Aviso: {warning}" for warning in self.warnings)
         lines.append(
-            "La restauración automática no está disponible: conserve esta carpeta "
-            "y restaure a mano con todas las ventanas cerradas."
+            "Puede preparar su restauración con «Restaurar copia»: se aplicará "
+            "en el siguiente arranque, con la aplicación cerrada. Revise antes "
+            "las rutas de .torrent y descargas, que no se copian ni se revierten."
         )
         return "\n".join(lines)
 
@@ -281,8 +285,76 @@ def _copy_config(source: Path, target: Path) -> tuple[dict, bool, list[str]]:
     )
 
 
-def _sqlite_uri(path: Path) -> str:
-    return path.as_uri() + "?mode=ro"
+def _sqlite_uri(path: Path, *, immutable: bool = False) -> str:
+    suffix = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    return path.as_uri() + suffix
+
+
+def _sidecars(path: Path) -> list[Path]:
+    found = []
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(str(path) + suffix)
+        if sidecar.exists() or sidecar.is_symlink():
+            found.append(sidecar)
+    return found
+
+
+def _journal_header(path: Path) -> bytes:
+    """Bytes 18-19 de la cabecera: ``b"\\x01\\x01"`` es modo rollback."""
+    try:
+        with open(path, "rb") as handle:
+            header = handle.read(20)
+    except OSError as exc:
+        raise BackupError(f"No se pudo leer el catálogo: {exc}") from None
+    return header[18:20] if len(header) == 20 else b""
+
+
+def _normalize_catalog(path: Path) -> None:
+    """Consolida la instantánea en un único archivo en modo rollback.
+
+    La API de respaldo copia la cabecera del origen: si el catálogo estaba en
+    WAL, la copia nace marcada como WAL y solo abrirla en modo lectura crearía
+    ``-wal``/``-shm`` en la carpeta publicada. Se pasa a modo ``DELETE`` y se
+    comprueba la cabecera. Los sidecars que aparezcan son de esta misma
+    instantánea (el destino es un archivo nuevo de la carpeta temporal), así
+    que se retiran; nunca se toca el origen.
+    """
+    connection = None
+    try:
+        connection = sqlite3.connect(
+            str(path), timeout=BUSY_TIMEOUT_MS / 1000
+        )
+        row = connection.execute("PRAGMA journal_mode").fetchone()
+        mode = str(row[0]).lower() if row and row[0] is not None else ""
+        if mode != "delete":
+            changed = connection.execute("PRAGMA journal_mode=DELETE").fetchone()
+            if not changed or str(changed[0]).lower() != "delete":
+                actual = changed[0] if changed else "desconocido"
+                raise BackupError(
+                    "La copia del catálogo no se pudo normalizar a modo "
+                    f"rollback (modo resultante: {actual})."
+                )
+    except sqlite3.Error as exc:
+        raise BackupError(
+            f"La copia del catálogo no se pudo normalizar: {exc}"
+        ) from None
+    finally:
+        if connection is not None:
+            connection.close()
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(str(path) + suffix)
+        try:
+            sidecar.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise BackupError(
+                f"La copia del catálogo dejó un archivo auxiliar: {exc}"
+            ) from None
+    if _journal_header(path) != b"\x01\x01":
+        raise BackupError(
+            "La copia del catálogo no quedó en modo rollback; no se publica."
+        )
 
 
 def _copy_catalog(source: Path, target: Path) -> None:
@@ -291,6 +363,16 @@ def _copy_catalog(source: Path, target: Path) -> None:
     La instantánea retiene un bloqueo de lectura del origen mientras copia, de
     modo que un escritor concurrente puede esperar o provocar un error de
     bloqueo. El origen no se modifica.
+
+    Si el origen no tiene sidecars, se abre con ``immutable=1`` para no crear
+    ``-wal``/``-shm`` en el perfil: abrir en ``mode=ro`` un catálogo WAL limpio
+    los fabricaría y luego bloquearía la restauración. Queda una carrera
+    irreducible (otro programa puede crear el WAL justo después); por eso se
+    vuelve a comprobar el origen al terminar y se falla cerrado si cambió.
+
+    El volcado hereda la cabecera WAL del origen: antes de publicarlo se
+    normaliza a modo rollback para que la copia sea un único archivo y para que
+    abrirla en modo lectura no cree sidecars en su carpeta.
     """
     try:
         with open(source, "rb") as handle:
@@ -301,8 +383,17 @@ def _copy_catalog(source: Path, target: Path) -> None:
         raise BackupError(
             "El catálogo indicado no es una base de datos SQLite; no se copia."
         )
+    quiescent = not _sidecars(source)
     try:
-        origin = sqlite3.connect(_sqlite_uri(source), uri=True, timeout=BUSY_TIMEOUT_MS / 1000)
+        before = (source.stat().st_size, _sha256(source))
+    except OSError as exc:
+        raise BackupError(f"No se pudo leer el catálogo: {exc}") from None
+    try:
+        origin = sqlite3.connect(
+            _sqlite_uri(source, immutable=quiescent),
+            uri=True,
+            timeout=BUSY_TIMEOUT_MS / 1000,
+        )
         try:
             origin.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
             destination = sqlite3.connect(str(target))
@@ -314,6 +405,20 @@ def _copy_catalog(source: Path, target: Path) -> None:
             origin.close()
     except sqlite3.Error as exc:
         raise BackupError(f"No se pudo copiar el catálogo: {exc}") from None
+    # La cabecera heredada del origen puede marcar WAL: se consolida la
+    # instantánea en un único archivo antes de medirla y publicarla.
+    _normalize_catalog(target)
+    if quiescent:
+        try:
+            after = (source.stat().st_size, _sha256(source))
+        except OSError as exc:
+            raise BackupError(f"No se pudo releer el catálogo: {exc}") from None
+        if _sidecars(source) or after != before:
+            raise BackupError(
+                "El catálogo cambió o aparecieron archivos auxiliares durante "
+                "la copia; la instantánea podría no incluir transacciones "
+                "confirmadas y no se publica."
+            )
     try:
         os.chmod(target, 0o600)
     except OSError:
@@ -321,9 +426,27 @@ def _copy_catalog(source: Path, target: Path) -> None:
 
 
 def _verify_catalog(path: Path) -> dict:
-    """Comprueba la copia y devuelve versión y recuentos reales."""
+    """Comprueba la copia y devuelve versión y recuentos reales.
+
+    Se abre como inmutable: la copia recién creada no tiene escritores y la
+    verificación no debe dejar ``-wal``/``-shm`` en la carpeta publicada. Antes
+    se exige que sea un único archivo en modo rollback: un sidecar junto a ella
+    indicaría que la instantánea no se consolidó y que abrirla fabricaría
+    archivos auxiliares que otra restauración rechazaría.
+    """
+    present = _sidecars(path)
+    if present:
+        raise BackupError(
+            "La copia del catálogo no es un único archivo: "
+            + ", ".join(sidecar.name for sidecar in present)
+            + "."
+        )
+    if _journal_header(path) != b"\x01\x01":
+        raise BackupError(
+            "La copia del catálogo no quedó en modo rollback; no se publica."
+        )
     try:
-        connection = sqlite3.connect(str(path))
+        connection = sqlite3.connect(_sqlite_uri(path, immutable=True), uri=True)
         try:
             integrity = connection.execute("PRAGMA integrity_check").fetchone()
             if not integrity or integrity[0] != "ok":
@@ -512,7 +635,7 @@ def create_backup(
             # evita afirmar que la copia no contiene credenciales.
             "credentials_stored": None,
             "config_caution": CONFIG_CAUTION,
-            "restore_supported": False,
+            "restore_supported": True,
             "excludes": list(EXCLUDES),
             "warnings": warnings,
             "contents": contents,

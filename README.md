@@ -301,7 +301,9 @@ los destinos de las filas revisadas.
 - **Copia de seguridad:** **Configuración → «Crear copia»** guarda una carpeta
   con `config.json` (copia literal del JSON), una instantánea verificada de
   `catalog.sqlite3` y un `manifest.json` con rutas de origen, tamaños, SHA-256 y
-  versiones. No incluye archivos `.torrent`, descargas ni el registro de
+  versiones. El catálogo se publica normalizado a modo rollback, como un único
+  archivo sin `-wal`/`-shm`, aunque el origen esté en WAL. No incluye archivos
+  `.torrent`, descargas ni el registro de
   importaciones, y no añade credenciales propias. La configuración viaja tal
   como está: revísela antes de compartir la copia, porque podría contener datos
   sensibles añadidos a mano o por otra versión. Funciona sin conexión y con
@@ -310,11 +312,23 @@ los destinos de las filas revisadas.
   otra ventana está escribiendo. La copia se publica de forma atómica (un fallo
   no deja restos) y, si no hay configuración ni catálogo en disco, se informa de
   un error en vez de crear una copia vacía. El mensaje y la ayuda emergente
-  muestran las rutas efectivas. **«Restaurar copia» no restaura:** explica que la
-  sustitución automática está bloqueada porque la aplicación no tiene un bloqueo
-  de instancia única; el procedimiento es manual y exige cerrar todas las
-  ventanas. La copia usa `config.json` y `catalog.sqlite3`; la instalación
-  conserva `qbt-elrocho.json` y `qbt-elrocho.sqlite3` como destino.
+  muestran las rutas efectivas. **«Restaurar copia»** valida la carpeta elegida,
+  muestra un modal breve con los componentes, los destinos y las condiciones
+  (cerrar ventanas, versiones y programas que usen los datos; cierre y
+  reinicio; copia previa verificada; conexión de la copia sin tocar el
+  servidor) y pide confirmación explícita (Cancelar es lo predeterminado);
+  después prepara una solicitud privada y pide cerrar la aplicación
+  normalmente. La restauración se aplica en el siguiente arranque,
+  antes de abrir los datos y bajo un bloqueo de instancia por perfil, con copia
+  previa verificada y diario recuperable. Una copia parcial no borra el
+  componente ausente ni revisa sus archivos auxiliares; no se restauran
+  `.torrent`, descargas, registro ni INI. La recuperación solo revierte los
+  destinos que aún coinciden con lo preparado: un cambio externo se conserva y
+  detiene la recuperación en lugar de borrarse. Si el arranque queda bloqueado,
+  `python -m qbt.restore status|cancel|abandon <INI>` permite revisar, cancelar
+  o apartar la restauración sin borrar datos.
+  El bloqueo solo coordina esta versión y el mismo perfil: cierre versiones
+  antiguas y programas que usen el catálogo.
 - **Correcciones:** Tipo es un selector; Título y Temporada se editan con doble
   clic o F2. La clasificación parte del nombre del archivo y es conservadora:
   no decide que un nombre desconocido sea una película. Reconoce una serie por
@@ -626,11 +640,16 @@ comparte con el navegador.
   impone un plazo duro a cada operación; al agotarse, el índice se marca
   parcial. No hay tope específico de número de carpetas. Se muestra el tiempo
   empleado. Permanecen los límites por respuesta de 2 000 entradas y 2 MB.
-- **Restauración:** no hay restauración automática. El botón «Restaurar copia»
-  solo explica el procedimiento manual: la aplicación no puede demostrar que no
-  queden otras ventanas con la configuración o el catálogo abiertos, y
-  sustituirlos en marcha podría perder cambios o dañar SQLite. Una copia incluye
-  rutas y URL personales: protégela.
+- **Restauración:** «Restaurar copia» valida la copia y prepara una solicitud
+  privada; se aplica en el siguiente arranque, con un bloqueo de instancia por
+  perfil, copia previa verificada y diario recuperable. No sustituye archivos
+  mientras la ventana está abierta y no es atómica entre dos archivos: si el
+  proceso se interrumpe, el arranque siguiente recupera y verifica el estado
+  anterior. La recuperación solo revierte los destinos que siguen coincidiendo
+  con los bytes preparados: un cambio externo se conserva y detiene la
+  recuperación en lugar de borrarse. Una copia incluye rutas y URL personales:
+  protégela. Solo coordina esta versión y el mismo perfil; cierre versiones
+  antiguas y programas que usen el catálogo.
 - **Examinar carpetas:** el navegador recorre un nivel por consulta con
   `mode=dirs` (solo carpetas) y depende de los permisos del proceso que ejecuta
   qBitTorrent, no de la sesión de la WebUI. Una carpeta que ese proceso no

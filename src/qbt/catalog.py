@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 SCHEMA_VERSION = 5
+_SIDECARS = ("-wal", "-shm", "-journal")
 
 # La identidad de una fila es la pareja (servidor, ruta): dos servidores pueden
 # ofrecer la misma ruta de origen sin pisarse. El orden de columnas se conserva
@@ -114,6 +117,40 @@ def _is_lock_error(exc: sqlite3.Error) -> bool:
     return "locked" in text or "busy" in text
 
 
+def _wal_header(path: Path) -> bool:
+    """Indica si la cabecera del catálogo declara modo WAL (bytes 18-19)."""
+    try:
+        with open(path, "rb") as handle:
+            header = handle.read(20)
+    except OSError:
+        return False
+    return len(header) >= 20 and header[18:20] == b"\x02\x02"
+
+
+def _sqlite_sidecars(path: Path) -> list[Path]:
+    return [
+        candidate
+        for suffix in _SIDECARS
+        if (candidate := Path(str(path) + suffix)).exists()
+        or candidate.is_symlink()
+    ]
+
+
+def _is_readonly_file(path: Path) -> bool:
+    """Detecta un archivo que el proceso no puede escribir.
+
+    Se combinan la comprobación efectiva (``os.access``) y los bits de modo:
+    así un archivo con permisos 0444 se considera de solo lectura incluso si
+    el proceso corre con privilegios que ignoran esos bits.
+    """
+    if not os.access(path, os.W_OK):
+        return True
+    try:
+        return not (stat.S_IMODE(os.stat(path).st_mode) & 0o222)
+    except OSError:
+        return False
+
+
 _HASH_LENGTHS = {"info_hash_v1": 40, "info_hash_v2": 64}
 _HEX = frozenset("0123456789abcdef")
 
@@ -169,6 +206,12 @@ class Catalog:
         raw = str(path)
         self._closed = False
         self._conn: sqlite3.Connection | None = None
+        # Un catálogo WAL de solo lectura no se puede consolidar y, si se
+        # abre con una conexión normal, SQLite crea -wal/-shm que quedan como
+        # restos. Se abre ``immutable`` únicamente cuando no hay sidecars: en
+        # ese caso el archivo principal contiene todas las transacciones
+        # confirmadas y la lectura no escribe sidecars.
+        self._readonly_immutable = False
         if _is_memory(raw):
             self.path = raw
         else:
@@ -179,9 +222,22 @@ class Catalog:
                 raise CatalogError(
                     f"No se pudo crear la carpeta del catálogo: {exc}"
                 ) from None
+            target = Path(self.path)
+            if (
+                _wal_header(target)
+                and not _sqlite_sidecars(target)
+                and _is_readonly_file(target)
+            ):
+                self._readonly_immutable = True
         try:
-            self._conn = sqlite3.connect(self.path, uri=self.path.startswith("file:"))
-        except sqlite3.Error as exc:
+            if self._readonly_immutable:
+                uri = Path(self.path).resolve().as_uri() + "?mode=ro&immutable=1"
+                self._conn = sqlite3.connect(uri, uri=True)
+            else:
+                self._conn = sqlite3.connect(
+                    self.path, uri=self.path.startswith("file:")
+                )
+        except (sqlite3.Error, OSError) as exc:
             self._closed = True
             raise CatalogError(f"No se pudo abrir el catálogo: {exc}") from None
         self._conn.row_factory = sqlite3.Row
@@ -214,6 +270,21 @@ class Catalog:
             # dentro de la transacción, ya con el bloqueo.
             conn.execute(f"PRAGMA busy_timeout={self._BUSY_TIMEOUT_MS}")
             deadline = time.monotonic() + self._MIGRATION_WAIT_SECONDS
+            if self._readonly_immutable:
+                # Ya está abierto en ``mode=ro&immutable=1``: no se puede
+                # consolidar ni migrar. La lectura es válida solo si el
+                # esquema ya está al día; si no, se falla sin tocar el archivo.
+                version = self._wait_for_version(conn, deadline)
+                if version == SCHEMA_VERSION:
+                    return
+                self._reject_unknown_version(version)
+                raise CatalogError(
+                    "El catálogo es de solo lectura y necesita actualizarse "
+                    f"de la versión {version} a {SCHEMA_VERSION}; no se "
+                    "modifica. Ábralo con permiso de escritura."
+                )
+            self._check_compatible_before_journal(conn, deadline)
+            self._single_file_journal(conn)
             version = self._wait_for_version(conn, deadline)
             if version == SCHEMA_VERSION:
                 return
@@ -241,6 +312,98 @@ class Catalog:
             # pero la conexión no debe quedar abierta.
             self._discard()
             raise
+
+    def _check_compatible_before_journal(
+        self, conn: sqlite3.Connection, deadline: float
+    ) -> None:
+        """Rechaza versiones incompatibles antes de cambiar el modo de diario.
+
+        Si el catálogo está en WAL y no tiene sidecars, la versión se lee con
+        una conexión ``immutable`` aparte: consultar ``user_version`` con una
+        conexión normal fabricaría ``-wal``/``-shm`` y luego el cambio a
+        ``DELETE`` modificaría la cabecera. Un catálogo de una versión futura
+        debe quedar byte a byte intacto, aunque se rechace.
+
+        Con sidecars ya presentes se lee con la conexión normal (sin cambiar
+        el modo de diario): así se ven las transacciones confirmadas del WAL y
+        una versión futura se rechaza sin consolidar ni reescribir la
+        cabecera.
+        """
+        if not _wal_header(Path(self.path)):
+            return
+        target = Path(self.path)
+        if _sqlite_sidecars(target):
+            version = self._wait_for_version(conn, deadline)
+            if version != SCHEMA_VERSION:
+                self._reject_unknown_version(version)
+            return
+        version = self._read_version_read_only()
+        if version != SCHEMA_VERSION:
+            self._reject_unknown_version(version)
+
+    def _read_version_read_only(self) -> int:
+        """Lee ``user_version`` sin escribir ni crear sidecars."""
+        uri = Path(self.path).resolve().as_uri() + "?mode=ro&immutable=1"
+        try:
+            connection = sqlite3.connect(uri, uri=True)
+        except sqlite3.Error as exc:
+            raise CatalogError(
+                f"No se pudo leer la versión del catálogo: {exc}"
+            ) from None
+        try:
+            return self._read_version(connection)
+        except sqlite3.Error as exc:
+            raise CatalogError(
+                f"No se pudo leer la versión del catálogo: {exc}"
+            ) from None
+        finally:
+            connection.close()
+
+    def _single_file_journal(self, conn: sqlite3.Connection) -> None:
+        """Deja el catálogo en modo rollback: un solo archivo, sin sidecars.
+
+        La ventana mantiene esta conexión abierta. En modo WAL, mientras siga
+        abierta, existen ``-wal`` y ``-shm``; preparar una restauración desde
+        esa misma ventana los rechazaría como si fueran de otro programa. El
+        catálogo es un único archivo en las copias y en la restauración, así
+        que se normaliza al abrirlo (WAL se consolida en el archivo principal).
+
+        Si otro programa mantiene el catálogo abierto en WAL, el cambio no se
+        puede completar sin arriesgar sus transacciones: se falla cerrado y no
+        se borra ni se adopta ningún sidecar.
+        """
+        # El modo WAL está en la cabecera (bytes 18-19). Leerla no toma el
+        # bloqueo que otra ventana pueda retener mientras migra; consultar
+        # ``PRAGMA journal_mode`` sí lo pediría y rompería esa espera.
+        if not _wal_header(Path(self.path)):
+            # ``delete``, ``memory``, ``off``…: no dejan -wal/-shm persistentes.
+            return
+        target = Path(self.path)
+        if _sqlite_sidecars(target) and _is_readonly_file(target):
+            raise CatalogError(
+                "El catálogo está en modo WAL de solo lectura y conserva "
+                "archivos auxiliares de SQLite; no se puede consolidar en un "
+                "único archivo sin permiso de escritura. No se ha modificado "
+                "ni borrado nada."
+            )
+        try:
+            changed = conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        except sqlite3.OperationalError as exc:
+            if _is_lock_error(exc):
+                raise CatalogError(
+                    "El catálogo está abierto en modo WAL por otro programa; "
+                    "ciérrelo para que qbt-elrocho pueda consolidarlo en un "
+                    "único archivo. No se ha modificado ni borrado nada."
+                ) from None
+            raise CatalogError(
+                f"No se pudo normalizar el catálogo a un único archivo: {exc}"
+            ) from None
+        if not changed or str(changed[0]).lower() != "delete":
+            actual = changed[0] if changed else "desconocido"
+            raise CatalogError(
+                "El catálogo no se pudo consolidar en un único archivo "
+                f"(modo de diario resultante: {actual})."
+            )
 
     def _wait_for_version(
         self, conn: sqlite3.Connection, deadline: float

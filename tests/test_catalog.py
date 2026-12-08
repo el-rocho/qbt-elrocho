@@ -395,6 +395,93 @@ class CatalogFileTests(CatalogTempDir):
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertEqual(tables, {"marcador"})
 
+    def test_rejects_unknown_schema_version_in_wal_without_rewriting(self):
+        path = self.dir / "futura-wal.sqlite3"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE records (x INTEGER)")
+            conn.execute("INSERT INTO records VALUES (42)")
+            conn.execute("PRAGMA user_version=99")
+
+        before = path.read_bytes()
+        self.assertEqual(before[18:20], b"\x02\x02")
+        self.assertFalse(Path(str(path) + "-wal").exists())
+        self.assertFalse(Path(str(path) + "-shm").exists())
+
+        with self.assertRaises(CatalogError) as caught:
+            Catalog(path)
+
+        self.assertIn("99", str(caught.exception))
+        # El catálogo incompatible queda byte a byte intacto: no se consolida
+        # el WAL ni se reescribe la cabecera antes de rechazarlo.
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(path.read_bytes()[18:20], b"\x02\x02")
+        self.assertFalse(Path(str(path) + "-wal").exists())
+        self.assertFalse(Path(str(path) + "-shm").exists())
+        with closing(sqlite3.connect(path)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 99)
+
+    def test_rejects_unknown_schema_version_with_a_live_wal_without_consolidating(self):
+        path = self.dir / "futura-wal-viva.sqlite3"
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE records (x INTEGER)")
+            conn.execute("PRAGMA user_version=99")
+        writer = sqlite3.connect(path)
+        self.addCleanup(writer.close)
+        writer.execute("INSERT INTO records VALUES (1)")
+        writer.commit()
+        before_header = path.read_bytes()[18:20]
+        before_sidecars = sorted(
+            item.name
+            for suffix in ("-wal", "-shm")
+            if (item := Path(str(path) + suffix)).exists()
+        )
+        self.assertTrue(before_sidecars)
+
+        with self.assertRaises(CatalogError):
+            Catalog(path)
+
+        # Leer la versión no consolida ni cambia el modo del WAL ajeno.
+        self.assertEqual(path.read_bytes()[18:20], before_header)
+        self.assertEqual(
+            sorted(
+                item.name
+                for suffix in ("-wal", "-shm")
+                if (item := Path(str(path) + suffix)).exists()
+            ),
+            before_sidecars,
+        )
+
+    def test_read_only_wal_catalog_opens_without_creating_sidecars(self):
+        path = self.dir / "wal-solo-lectura.sqlite3"
+        catalog = Catalog(path)
+        catalog.save(record("a.torrent"))
+        catalog.close()
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+        self.assertEqual(path.read_bytes()[18:20], b"\x02\x02")
+        self.assertFalse(Path(str(path) + "-wal").exists())
+
+        path.chmod(0o444)
+        self.addCleanup(path.chmod, 0o644)
+        if os.access(path, os.W_OK):
+            self.skipTest("el proceso puede escribir pese a 0444")
+
+        readonly = Catalog(path)
+        try:
+            self.assertEqual([item.source for item in readonly.list_records()], ["a.torrent"])
+            # Abrir un WAL de solo lectura no debe fabricar sidecars propios.
+            self.assertFalse(Path(str(path) + "-wal").exists())
+            self.assertFalse(Path(str(path) + "-shm").exists())
+            with self.assertRaises(CatalogError) as caught:
+                readonly.save(record("b.torrent"))
+            self.assertIn("readonly", str(caught.exception).lower())
+        finally:
+            readonly.close()
+        self.assertFalse(Path(str(path) + "-wal").exists())
+        self.assertFalse(Path(str(path) + "-shm").exists())
+
     def test_corrupt_record_is_rejected_on_read_instead_of_crashing_the_interface(self):
         path = self.dir / "corrupt.sqlite3"
         catalog = Catalog(path)

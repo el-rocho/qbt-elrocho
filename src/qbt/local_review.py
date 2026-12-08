@@ -584,7 +584,7 @@ def _remote_destination(
 
 class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
-                 browser_opener=None, send_callback=None) -> None:
+                 browser_opener=None, send_callback=None, restore_locked=False) -> None:
         super().__init__("Archivos locales")
         self._directories = directories
         self._dir_cache = dir_cache
@@ -593,6 +593,11 @@ class LocalReviewPanel(QGroupBox):
         self._send_callback = send_callback
         self._rendering = False
         self._last_save_error: str | None = None
+        # Una restauración preparada sustituirá el catálogo al arrancar.
+        # Mientras esté pendiente, esta sesión no debe escribir en él: los
+        # cambios se perderían o se mezclarían con la copia restaurada.
+        self._restore_locked = bool(restore_locked)
+        self._catalog_error = ""
         self._records: list[LocalRecord] = []
         self._remote_torrents: list[dict] | None = None
         # Solo una respuesta completa y dentro del límite puede demostrar
@@ -698,7 +703,8 @@ class LocalReviewPanel(QGroupBox):
                 self._catalog = None
             self.add_button.setEnabled(False)
             self.send_button.setEnabled(False)
-            self._error(f"No se pudo abrir el catálogo. No se sobrescribe: {exc}")
+            self._catalog_error = f"No se pudo abrir el catálogo. No se sobrescribe: {exc}"
+            self._error(self._catalog_error)
         else:
             self.status_label.setToolTip(
                 f"Catálogo: {catalog_path}\nRegistro: {self.import_log_path or 'no disponible'}"
@@ -708,6 +714,10 @@ class LocalReviewPanel(QGroupBox):
             self._verify_sources()
             self._reconcile_locks()
         self._render()
+        if self._restore_locked:
+            # Deshabilita los controles ya en el primer dibujo: la ventana puede
+            # abrirse con una solicitud pendiente de otra sesión.
+            self.set_restore_locked(True)
 
     def _verify_sources(self) -> None:
         for record in list(self._records):
@@ -1096,6 +1106,8 @@ class LocalReviewPanel(QGroupBox):
         """
         if self._catalog is None:
             raise CatalogError("El catálogo está cerrado")
+        if self._restore_locked:
+            raise CatalogError(self._restore_locked_message())
         self._catalog.record_send(record, server, sent_at, result, message)
         if not self._reload_sends():
             raise CatalogError(
@@ -1133,6 +1145,9 @@ class LocalReviewPanel(QGroupBox):
         """
         if self._catalog is None:
             return True
+        if self._restore_locked:
+            self._error(self._restore_locked_message())
+            return False
         try:
             self._catalog.clear_included(source, server)
         except CatalogError as exc:
@@ -1263,6 +1278,45 @@ class LocalReviewPanel(QGroupBox):
             return
         self.status_label.setStyleSheet("")
         self.status_label.clear()
+
+    def set_restore_locked(self, locked: bool) -> None:
+        """Bloquea las escrituras locales mientras hay una restauración pendiente.
+
+        La ventana puede seguir abierta si el cierre no se completó. En ese
+        estado el catálogo será sustituido en el próximo arranque, así que
+        añadir, editar, quitar o enviar perdería esos cambios o los mezclaría
+        con la copia restaurada. Se deshabilitan los controles y, además, cada
+        método que escribe comprueba el bloqueo por si se invoca por código.
+        """
+        self._restore_locked = bool(locked)
+        available = not self._restore_locked and self._catalog is not None
+        for button in (
+            self.add_button, self.remove_button, self.clear_button,
+            self.send_button,
+        ):
+            button.setEnabled(available)
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+            if self._restore_locked else
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
+        if self._restore_locked:
+            self._error(
+                "Restauración preparada: no se modifica el catálogo hasta "
+                "aplicarla o cancelarla."
+            )
+        elif self._catalog is None and self._catalog_error:
+            # Al desbloquear no se debe borrar el error de catálogo ilegible.
+            self._error(self._catalog_error)
+        elif not self._restore_locked:
+            self._summary()
+
+    def _restore_locked_message(self) -> str:
+        return (
+            "Hay una restauración preparada; no se modifica el catálogo local "
+            "hasta aplicarla o cancelarla."
+        )
 
     def choose_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
@@ -1401,6 +1455,9 @@ class LocalReviewPanel(QGroupBox):
         self._change(source, server, destination=chosen or "")
 
     def import_files(self, files: list[str]) -> None:
+        if self._restore_locked:
+            self._error(self._restore_locked_message())
+            return
         # Otra ventana pudo crear, corregir, enviar o quitar filas desde el
         # último dibujo. Se decide sobre el catálogo y el historial recién
         # leídos; una lectura fallida no importa nada (falla cerrado).
@@ -1660,6 +1717,9 @@ class LocalReviewPanel(QGroupBox):
         """
         if self._catalog is None:
             return True
+        if self._restore_locked:
+            self._error(self._restore_locked_message())
+            return False
         try:
             matched = self._catalog.update_import_state(
                 record.source, record.server, record.info_hash_v1,
@@ -1687,6 +1747,9 @@ class LocalReviewPanel(QGroupBox):
         return True
 
     def _save(self, record: LocalRecord) -> bool:
+        if self._restore_locked:
+            self._error(self._restore_locked_message())
+            return False
         try:
             self._catalog.save(record)
         except CatalogError as exc:
@@ -1854,6 +1917,10 @@ class LocalReviewPanel(QGroupBox):
     def _change(self, source: str, server: str | None = None, **changes) -> None:
         if self._rendering or self._catalog is None:
             return
+        if self._restore_locked:
+            self._error(self._restore_locked_message())
+            self._render()
+            return
         # Las devoluciones de llamada capturan el servidor de la fila dibujada.
         # Si la URL activa ya no coincide, la acción es obsoleta: una URL
         # distinta es otra instalación y no puede editar sus filas aunque la
@@ -2013,6 +2080,8 @@ class LocalReviewPanel(QGroupBox):
             self._change(record.source, record.server, **changes)
 
     def commit_edits(self) -> bool:
+        if self._restore_locked:
+            return True
         focused = QApplication.focusWidget()
         if focused is not None and self.table.isAncestorOf(focused):
             self._last_save_error = None
@@ -2041,6 +2110,9 @@ class LocalReviewPanel(QGroupBox):
 
     def remove_selected(self) -> None:
         """Quita de la revisión local las filas seleccionadas; no toca el disco."""
+        if self._restore_locked:
+            self._error(self._restore_locked_message())
+            return
         if self._catalog is None or not self.commit_edits():
             return
         selected = self._selected_sources()
@@ -2074,6 +2146,9 @@ class LocalReviewPanel(QGroupBox):
 
     def clear_all(self) -> None:
         """Vacía la revisión del servidor activo tras confirmar; no borra .torrent."""
+        if self._restore_locked:
+            self._error(self._restore_locked_message())
+            return
         if self._catalog is None or not self.commit_edits():
             return
         # Se parte del catálogo actual, no de la copia dibujada: otra ventana

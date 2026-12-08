@@ -8,14 +8,16 @@ prueba de acceso autenticada.
 «Crear copia» guarda un directorio con el archivo de configuración copiado
 literalmente, el catálogo SQLite verificado y un manifiesto; no añade
 credenciales propias ni incluye archivos ``.torrent``, pero la configuración
-debe revisarse antes de compartir la copia. «Restaurar copia» explica por qué
-la restauración automática está bloqueada en esta versión en lugar de simular
-un éxito.
+debe revisarse antes de compartir la copia. «Restaurar copia» solo selecciona
+la carpeta y emite ``restore_requested``: la validación, la confirmación y la
+preparación las hace ``MainWindow``, que conoce el perfil y el catálogo. Una
+solicitud preparada se aplica en el siguiente arranque, nunca desde este
+diálogo abierto.
 """
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout,
@@ -35,21 +37,11 @@ BACKUP_NOTE = (
     "están en disco. No incluye archivos .torrent ni descargas. Revise la "
     "carpeta antes de compartirla."
 )
-RESTORE_BLOCKED_TEXT = (
-    "La restauración automática no está disponible en esta versión.\n\n"
-    "Sustituir qbt-elrocho.json o el catálogo (qbt-elrocho.sqlite3) mientras "
-    "otra ventana de qbt-elrocho los tiene abiertos puede perder cambios o "
-    "dañar la base de datos. La aplicación no tiene un bloqueo de instancia "
-    "única que permita demostrar que no queda ninguna ventana abierta, así "
-    "que no se restaura nada desde aquí.\n\n"
-    "Para restaurar a mano:\n"
-    "1. Cierre todas las ventanas de qbt-elrocho y compruebe que no queda el "
-    "proceso en marcha.\n"
-    "2. Haga antes una copia del estado actual.\n"
-    "3. En esta instalación, sustituya qbt-elrocho.json por config.json de la "
-    "copia y qbt-elrocho.sqlite3 por catalog.sqlite3. Conserve los nombres de "
-    "esta instalación; los de la copia son solo el origen.\n"
-    "4. Abra la aplicación y revise que la configuración se cargue sin avisos."
+RESTORE_PENDING_NOTE = (
+    "Hay una restauración preparada. Se aplicará la próxima vez que abra "
+    "qbt-elrocho, antes de cargar la configuración y el catálogo. Guardar el "
+    "borrador de esta ventana está bloqueado para no restaurar datos no "
+    "revisados; cancele la restauración desde aquí si no desea aplicarla."
 )
 NO_LOCAL_STATE_TEXT = (
     "No hay configuración ni catálogo en disco para copiar. La copia solo "
@@ -65,6 +57,11 @@ MODE_OPTIONS = (
 
 
 class ConnectionDialog(QDialog):
+    # La validación y la preparación necesitan el perfil y el catálogo de la
+    # ventana; el diálogo solo elige la carpeta.
+    restore_requested = Signal(str)
+    restore_cancel_requested = Signal()
+
     def __init__(self, config, parent=None, import_log_path=None, backup_sources=None):
         super().__init__(parent)
         self._config = config
@@ -134,7 +131,7 @@ class ConnectionDialog(QDialog):
         self.backup_button.clicked.connect(self.choose_backup_destination)
         self.restore_button = QPushButton("Restaurar copia")
         self.restore_button.setAccessibleName("Restaurar copia de seguridad")
-        self.restore_button.clicked.connect(self.show_restore_help)
+        self.restore_button.clicked.connect(self.choose_restore_source)
         for button in (self.backup_button, self.restore_button):
             button.setAutoDefault(False)
             button.setDefault(False)
@@ -166,6 +163,7 @@ class ConnectionDialog(QDialog):
             row.addWidget(button)
         layout.addLayout(row)
         self._busy = False
+        self._restore_pending = False
         self._previous_mode = config.connection_mode
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self.url_edit.textChanged.connect(self._clear_probe_result)
@@ -272,9 +270,43 @@ class ConnectionDialog(QDialog):
         QMessageBox.information(self, BACKUP_TITLE, result.summary())
         return result
 
-    def show_restore_help(self) -> None:
-        """Explica el bloqueo; no sustituye ningún archivo."""
-        QMessageBox.information(self, RESTORE_TITLE, RESTORE_BLOCKED_TEXT)
+    def choose_restore_source(self) -> None:
+        """Elige la carpeta de la copia; cancelar no cambia nada.
+
+        No valida ni escribe: emite la ruta para que ``MainWindow`` inspeccione
+        la copia, pida confirmación y prepare la solicitud. El diálogo no
+        posee el catálogo ni debe cerrarlo.
+        """
+        if self._restore_pending:
+            answer = QMessageBox.question(
+                self,
+                RESTORE_TITLE,
+                RESTORE_PENDING_NOTE
+                + "\n\n¿Cancelar la restauración preparada?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self.restore_cancel_requested.emit()
+            return
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Elegir carpeta de la copia para restaurar",
+            self._default_backup_directory(),
+        )
+        if not folder:
+            return
+        self.restore_requested.emit(folder)
+
+    def set_restore_pending(self, pending: bool) -> None:
+        """Bloquea guardar el borrador mientras haya una solicitud preparada."""
+        self._restore_pending = bool(pending)
+        self.save_button.setEnabled(not self._busy and not self._restore_pending)
+        # El botón sigue disponible para poder cancelar la solicitud pendiente.
+        self.restore_button.setEnabled(True)
+        self.backup_note.setText(
+            RESTORE_PENDING_NOTE if self._restore_pending else BACKUP_NOTE
+        )
 
     def _on_mode_changed(self, _index):
         """Cambia el modo y recuerda lo escrito en el modo que se abandona."""
@@ -302,5 +334,5 @@ class ConnectionDialog(QDialog):
     def set_busy(self, busy):
         self._busy = busy
         self.mode_combo.setEnabled(not busy)
-        self.save_button.setEnabled(not busy)
+        self.save_button.setEnabled(not busy and not self._restore_pending)
         self._update_mode()

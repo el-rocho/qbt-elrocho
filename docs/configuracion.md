@@ -670,11 +670,17 @@ Contenido de la copia:
   literal no se verifica que el JSON no contuviera ya datos sensibles: revise
   la carpeta antes de compartirla.
 - `catalog.sqlite3`: instantánea del catálogo y del historial de envíos, con
-  comprobación de integridad y recuento real de filas.
+  comprobación de integridad y recuento real de filas. Se publica como un único
+  archivo en modo rollback (sin `-wal`/`-shm`), aunque el catálogo de origen esté
+  en WAL; la API de respaldo incluye las transacciones confirmadas que viven en
+  ese WAL y la copia se normaliza antes de verificarse.
 - `manifest.json`: formato, fecha, versión de la aplicación, rutas de origen,
   tamaño y SHA-256 de cada archivo, versión del esquema y avisos.
   `credentials_stored` vale `null` (no verificable) y `restore_supported` vale
-  `false`. El campo `valid_config` de `config.json` indica si la copia se puede
+  `true` en las copias nuevas: indica que la versión que las creó sabe
+  restaurarlas. Las copias antiguas con `false` se aceptan igualmente porque el
+  campo describía la capacidad de su versión, no la validez del contenido. El
+  campo `valid_config` de `config.json` indica si la copia se puede
   cargar con esta versión; se comprueba con el cargador real de la aplicación,
   que no reescribe el archivo. Un JSON que sea un objeto pero no una
   configuración válida se marca como no válido y se copia tal cual con un aviso.
@@ -706,27 +712,107 @@ queda protegido por el perfil del usuario.
 
 ### Restaurar una copia
 
-**La restauración automática no está disponible en esta versión.** El botón
-**Restaurar copia** explica el bloqueo y no escribe nada. La aplicación no tiene
-un bloqueo de instancia única ni puede demostrar que otra ventana haya cerrado
-el catálogo; sustituir `qbt-elrocho.json` o `qbt-elrocho.sqlite3` con ventanas
-abiertas puede perder los cambios de esas ventanas o dañar SQLite, por ejemplo
-si una ventana escribe después de la sustitución. Por eso no se ofrece un botón
-que pueda dar un falso éxito.
+**Restaurar copia** selecciona la carpeta de una copia del formato 1. La
+aplicación la valida antes de confirmar y aplica el resultado en el siguiente
+arranque, nunca mientras la ventana está abierta.
 
-Restauración manual:
+Antes de pedir confirmación, un modal breve muestra los componentes incluidos,
+los destinos efectivos y las condiciones: cerrar todas las ventanas y versiones
+de qbt-elrocho y los programas que usen la configuración o el catálogo; la
+aplicación se cierra y la restauración se aplica al volver a abrirla, con copia
+previa verificada; y, si la copia incluye configuración, la conexión (URL y
+credenciales) pasa a ser la de la copia sin tocar archivos `.torrent`,
+descargas ni datos del servidor. Una copia parcial indica el componente
+ausente y no lo borra. **Cancelar es la opción predeterminada** y no cambia
+ningún dato.
 
-1. Cierre todas las ventanas de qbt-elrocho y compruebe que no queda el proceso
-   en marcha.
-2. Haga antes una copia del estado actual con **Crear copia**.
-3. Sustituya `qbt-elrocho.json` y `qbt-elrocho.sqlite3` de esta instalación por
-   `config.json` y `catalog.sqlite3` de la copia. El `manifest.json` indica las
-   versiones; una copia con formato o esquema posterior no se abre con una
-   versión anterior. No copie dentro de la instalación los nombres de la copia:
-   `config.json` y `catalog.sqlite3` son el origen; el destino conserva
-   `qbt-elrocho.json` y `qbt-elrocho.sqlite3`.
-4. Abra la aplicación y revise que no aparezca el aviso de configuración
-   ilegible. Si aparece, no se ha modificado nada: vuelva a la copia anterior.
+Al confirmar:
+
+1. La copia se aísla en una carpeta privada y se validan los mismos bytes que
+   después se preparan: manifiesto con límite de tamaño, aplicación y formato,
+   nombres exactos y únicos, tipo, tamaño y SHA-256. La configuración se carga
+   con `config.load`. El catálogo se comprueba con la cabecera SQLite,
+   `PRAGMA integrity_check`, versión de esquema admitida (0 a 5), tablas y
+   columnas esperadas, y una migración de prueba sobre **otra copia** que
+   recorre el catálogo con su API real. La copia original no se abre en modo
+   escritura ni se modifica. Si en la carpeta de la copia hay `-wal`, `-shm` o
+   `-journal` junto al catálogo, se rechaza antes y después de copiarlo, sin
+   borrar esos archivos: los bytes del manifiesto podrían omitir transacciones
+   confirmadas que viven en el WAL.
+2. Se publica una solicitud privada en el perfil con los archivos ya
+   verificados y se pide cerrar la aplicación normalmente. Guardar el borrador
+   del diálogo queda bloqueado para no restaurar datos no revisados. Si hay un
+   envío en curso o el cierre no se completa, la solicitud queda pendiente y
+   puede cancelarse desde el mismo diálogo. Una solicitud anterior debe
+   cancelarse antes de preparar otra. La ventana consolida el catálogo del
+   perfil en un único archivo al abrirlo (si estaba en modo WAL), de modo que su
+   propia conexión no deja `-wal`/`-shm` que bloqueen la preparación; si otro
+   programa lo mantiene abierto en WAL, se informa del cierre necesario y no se
+   borra nada.
+3. En el siguiente arranque, con el bloqueo de instancia adquirido y antes de
+   abrir la configuración o el catálogo, se valida de nuevo la solicitud, se
+   guarda una copia previa verificada de cada destino existente (y se marca
+   cuáles no existían) y se escribe un diario durable. Solo entonces se
+   sustituyen los archivos, preparando cada uno en el directorio de su destino
+   y verificando su huella. La copia previa del catálogo se obtiene con la API
+   de respaldo (incluye las transacciones confirmadas que viven en el WAL) y se
+   normaliza a un único archivo; si el archivo actual no tenía sidecars y no
+   cambió durante la operación, se conserva además una copia de bytes exacta que
+   la recuperación prefiere. La copia previa se conserva y el mensaje indica su
+   ruta.
+4. Si algo falla o el proceso se interrumpe, la recuperación solo revierte lo
+   que coincide con los bytes preparados. Un destino modificado o creado por
+   otro programa **no se borra ni se sobrescribe**: la recuperación se detiene
+   antes de escribir y la ventana no se abre. En el estado `rollback_ready`
+   aún no se había sustituido nada, así que no se toca ningún destino. El
+   diario pasa a un estado terminal duradero (`recovered`) y se sincroniza
+   antes de limpiar: si la limpieza falla, el siguiente arranque no vuelve a
+   revertir cambios posteriores. Si la recuperación no se puede verificar, se
+   muestran las rutas de la solicitud y de la copia previa, sin tocar los datos.
+
+Si el arranque no puede abrir la ventana (porque la recuperación no se puede
+verificar o porque la solicitud no se puede retirar), no hay interfaz para
+cancelar. Con la aplicación cerrada, desde la carpeta del proyecto:
+
+```bash
+python -m qbt.restore status "RUTA/qbt-elrocho.ini"
+python -m qbt.restore cancel "RUTA/qbt-elrocho.ini"
+python -m qbt.restore abandon "RUTA/qbt-elrocho.ini"
+```
+
+`status` solo lee. `cancel` retira una solicitud que aún no se ha aplicado y
+se niega si hay diario. `abandon` adquiere el bloqueo de instancia y aparta la
+carpeta completa como `.qbt-elrocho-restore-abandonada-<fecha>`: no borra
+nada, no modifica los destinos y conserva el diario y la copia previa para
+revisión. Úselo solo cuando decida conservar los archivos actuales. Si ejecuta
+desde el repositorio sin instalar, prefije `PYTHONPATH=src` a la orden.
+
+Limitaciones y compatibilidad:
+
+- No hay atomicidad entre dos archivos: el diario y la copia previa permiten
+  recuperar tras una interrupción, pero un fallo de disco o de alimentación no
+  puede garantizarse en todos los sistemas de archivos.
+- El bloqueo coordina solo procesos de esta versión, del mismo perfil y en un
+  sistema de archivos con bloqueos funcionales. Cierre versiones antiguas,
+  qBittorrent y cualquier programa que use el catálogo. Si existen archivos
+  `-wal`, `-shm` o `-journal` junto al catálogo del perfil o al catálogo de la
+  copia que se va a restaurar, la restauración se rechaza en lugar de borrarlos
+  a ciegas: esos bytes no están en el archivo verificado.
+- Se aceptan manifiestos del formato 1 con `restore_supported: false`: ese
+  campo describía la capacidad de la versión que creó la copia, no la validez
+  del contenido. Se rechazan formatos o versiones desconocidas, contenido
+  manipulado, enlaces simbólicos, duplicados, nombres no reconocidos y rutas
+  que escapan de la carpeta. Las rutas `source` del manifiesto no se usan como
+  destino: los destinos se calculan siempre desde el perfil actual.
+- La huella SHA-256 detecta corrupción, no autentica la procedencia de la copia.
+- No se restauran archivos `.torrent`, descargas, el registro de importaciones
+  ni las preferencias visuales del INI. qBittorrent y las descargas remotas no
+  se revierten.
+- El historial local de envíos puede ser anterior. Antes de reenviar, vuelva a
+  consultar el servidor y revise los bloqueos de reenvío: un historial
+  restaurado puede perderlos.
+- La copia previa puede contener información sensible; permanece bajo el
+  control del usuario en la carpeta del perfil.
 
 ### Consultar el registro de importaciones
 

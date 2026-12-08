@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from dataclasses import replace
@@ -15,7 +16,7 @@ from qbt.app import MainWindow
 from qbt.local_review import confidence_label
 
 DEFAULT_PATHS = ("/library/movies", "/library/series", "/library/books")
-from qbt.catalog import CatalogError
+from qbt.catalog import Catalog, CatalogError
 from qbt.config import AppConfig, DirectoryConfig, save as save_config
 from qbt.torrent import read_torrent
 
@@ -2428,6 +2429,63 @@ class LocalReviewTests(unittest.TestCase):
         window.import_files([str(source)])
         self.assertEqual(self._status_text(window), "Sin comprobar")
         self.assertFalse(window.local_table.item(0, 7).flags() & Qt.ItemIsEnabled)
+
+
+class WalCatalogWindowTests(unittest.TestCase):
+    """Abrir la ventana no debe dejar sidecars propios en el catálogo.
+
+    La conexión del panel es la que se mantiene abierta mientras se prepara una
+    restauración; si abriera un catálogo con cabecera WAL en ese modo, sus
+    ``-wal``/``-shm`` se rechazarían como si fueran de otro programa.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    @staticmethod
+    def sidecars(catalog):
+        catalog = Path(catalog)
+        return sorted(
+            path.name
+            for suffix in ("-wal", "-shm", "-journal")
+            if (path := Path(str(catalog) + suffix)).exists()
+        )
+
+    def test_opening_the_window_consolidates_a_wal_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            save_config(
+                AppConfig(directories=tuple(
+                    DirectoryConfig(path, kind) for path, kind in
+                    zip(DEFAULT_PATHS, ("Película", "Serie", "Libro"))
+                ), connection_mode="local"),
+                root / "widths.json",
+            )
+            catalog_path = root / "review.sqlite3"
+            created = Catalog(catalog_path)
+            created.close()
+            connection = sqlite3.connect(catalog_path)
+            try:
+                self.assertEqual(
+                    connection.execute("PRAGMA journal_mode=WAL").fetchone()[0],
+                    "wal",
+                )
+            finally:
+                connection.close()
+            self.assertEqual(self.sidecars(catalog_path), [])
+
+            settings = QSettings(
+                str(root / "widths.ini"), QSettings.Format.IniFormat
+            )
+            window = MainWindow(settings=settings, catalog_path=catalog_path)
+            try:
+                self.assertEqual(self.sidecars(catalog_path), [])
+                self.assertTrue(catalog_path.is_file())
+            finally:
+                window.close()
+                window.deleteLater()
+                QApplication.processEvents()
 
 
 if __name__ == "__main__":

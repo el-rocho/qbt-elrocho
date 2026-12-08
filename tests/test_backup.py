@@ -132,7 +132,7 @@ class BackupContentsTests(BackupTempDir):
         self.assertEqual(by_name["config.json"]["valid_json"], True)
         self.assertEqual(by_name["config.json"]["valid_config"], True)
 
-    def test_summary_is_singular_and_never_promises_automatic_restore(self):
+    def test_summary_is_singular_and_describes_the_restore_flow(self):
         self.write_config()
         self.write_catalog(rows=1, sends=1)
 
@@ -140,8 +140,9 @@ class BackupContentsTests(BackupTempDir):
 
         self.assertIn("1 revisión", text)
         self.assertIn("1 envío auditado", text)
-        self.assertIn("no está disponible", text)
-        self.assertIn("a mano", text)
+        self.assertIn("Restaurar copia", text)
+        self.assertIn("siguiente arranque", text)
+        self.assertIn(".torrent", text)
         # Texto cautelar: no promete que la copia esté libre de credenciales.
         self.assertNotIn("sin contraseñas", text)
         self.assertNotIn("no incluye contraseñas", text)
@@ -363,6 +364,85 @@ class BackupConcurrencyTests(BackupTempDir):
         for path in result.path.iterdir():
             if path.is_file():
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600, path.name)
+
+
+class WalCatalogBackupTests(BackupTempDir):
+    """La copia publicada es un único archivo en modo rollback.
+
+    Si el catálogo de origen tiene cabecera WAL, la API de respaldo hereda esa
+    cabecera en el destino. Publicarla así hace que solo abrirla en modo lectura
+    cree ``-wal``/``-shm`` en la carpeta de la copia y que una restauración
+    posterior los rechace o pierda transacciones.
+    """
+
+    def write_wal_catalog(self, rows=2):
+        self.write_catalog(rows=rows, sends=0)
+        connection = sqlite3.connect(self.catalog_path)
+        try:
+            self.assertEqual(
+                connection.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal"
+            )
+            connection.execute(
+                "INSERT INTO records (source, info_hash_v1, info_hash_v2, kind,"
+                " title, season, quality, confidence, destination, included,"
+                " error, server) VALUES ('en_wal.torrent', NULL, NULL, 'Serie',"
+                " 'W', 1, '1080p', 'alta', '/d', 1, '', '')"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        # Cierre limpio: el WAL se consolida y no quedan sidecars.
+        self.assertEqual(
+            [p.name for p in self.root.glob("qbt-elrocho.sqlite3-*")], []
+        )
+
+    def test_backup_from_a_wal_catalog_is_a_single_delete_mode_file(self):
+        self.write_config()
+        self.write_wal_catalog(rows=2)
+
+        result = self.run_backup()
+
+        target = result.path / "catalog.sqlite3"
+        self.assertEqual(target.read_bytes()[18:20], b"\x01\x01")
+        self.assertEqual(
+            sorted(path.name for path in result.path.iterdir()),
+            ["catalog.sqlite3", "config.json", "manifest.json"],
+        )
+        with closing(sqlite3.connect(f"file:{target}?mode=ro", uri=True)) as check:
+            self.assertEqual(
+                check.execute("PRAGMA journal_mode").fetchone()[0], "delete"
+            )
+            self.assertEqual(
+                [
+                    row[0]
+                    for row in check.execute(
+                        "SELECT source FROM records ORDER BY source"
+                    )
+                ],
+                ["en_wal.torrent", "peli-0.torrent", "peli-1.torrent"],
+            )
+        # Abrir la copia en modo lectura no debe fabricar sidecars propios.
+        self.assertEqual(
+            sorted(p.name for p in result.path.iterdir() if p.name != target.name),
+            ["config.json", "manifest.json"],
+        )
+
+    def test_backup_is_accepted_by_inspection_after_a_read_only_open(self):
+        from qbt.restore import inspect_backup
+
+        self.write_config()
+        self.write_wal_catalog(rows=2)
+        result = self.run_backup()
+
+        open_target = result.path / "catalog.sqlite3"
+        with closing(sqlite3.connect(f"file:{open_target}?mode=ro", uri=True)) as check:
+            check.execute("SELECT COUNT(*) FROM records").fetchone()
+
+        inspection = inspect_backup(result.path, work_root=self.root)
+        try:
+            self.assertEqual(inspection.names, ("config.json", "catalog.sqlite3"))
+        finally:
+            inspection.discard()
 
 
 class PrivateWriteFlagsTests(unittest.TestCase):
