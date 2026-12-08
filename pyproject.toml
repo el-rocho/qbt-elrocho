@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qbt-elrocho"
-version = "0.2.5"
+version = "0.2.6"
 description = "Organización y envío de archivos .torrent a una instancia local o remota de qBitTorrent"
 readme = "README.md"
 requires-python = ">=3.11"
