@@ -8,6 +8,7 @@ import re
 import unicodedata
 
 from PySide6.QtCore import QEvent, QRect, QStringListModel, Qt
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
@@ -53,7 +54,7 @@ from .status import (
     identities_match,
     status_for,
 )
-from .style import SEND_BUTTON_QSS, TABLE_SELECTION_QSS
+from .style import SEND_BUTTON_QSS
 
 KINDS = ("Sin determinar", "Película", "Serie", "Libro", "Otros")
 
@@ -581,6 +582,48 @@ def _remote_destination(
     return DestinationProposal(distinct[0], "alta" if len(distinct) == 1 else "baja")
 
 
+class _ComboCell(QWidget):
+    """La tabla puede destruir la celda sin destruir un combo ya extraído."""
+
+    def __init__(self, combo: QComboBox, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.combo = combo
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(combo)
+        combo.show()
+        self.setFocusProxy(combo)
+
+
+class _ReviewTable(QTableWidget):
+    """Mantiene la API de combos, pero Qt es dueño de sus contenedores.
+
+    removeCellWidget programa deleteLater sobre el widget de celda incluso
+    si después se cambia su padre. Envolver el combo permite sacarlo ANTES
+    de retirar la celda, sin cancelar eventos internos ni reutilizar objetos
+    pendientes de destrucción.
+    """
+
+    def setCellWidget(self, row: int, column: int, widget: QWidget) -> None:
+        super().setCellWidget(
+            row, column,
+            _ComboCell(widget, self.viewport()) if isinstance(widget, QComboBox) else widget,
+        )
+
+    def cellWidget(self, row: int, column: int) -> QWidget | None:
+        cell = super().cellWidget(row, column)
+        return cell.combo if isinstance(cell, _ComboCell) else cell
+
+    def take_combo(self, row: int, column: int, owner: QWidget) -> QComboBox:
+        cell = super().cellWidget(row, column)
+        assert isinstance(cell, _ComboCell)
+        combo = cell.combo
+        combo.setParent(owner)
+        combo.hide()
+        self.removeCellWidget(row, column)
+        return combo
+
+
 class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
                  browser_opener=None, send_callback=None, restore_locked=False) -> None:
@@ -667,7 +710,11 @@ class LocalReviewPanel(QGroupBox):
         self.search_clear_button.clicked.connect(self.search_edit.clear)
         search_row.addWidget(self.search_clear_button)
         layout.addLayout(search_row)
-        self.table = QTableWidget(0, 10)
+        self.table = _ReviewTable(0, 10)
+        # Propietario oculto, no registrado como celda: retirar una fila no
+        # programa la destrucción de los combos que ya se movieron aquí.
+        self._combo_holder = QWidget(self.table.viewport())
+        self._combo_holder.hide()
         self.table.setHorizontalHeaderLabels(
             ["Archivo", "Tipo", "Título", "Temporada", "Confianza", "Destino",
              "Estado", "Incluir", "Avisos", "Nº"]
@@ -703,7 +750,13 @@ class LocalReviewPanel(QGroupBox):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.itemChanged.connect(self._item_changed)
         self.table.cellDoubleClicked.connect(self._on_row_double_clicked)
-        self.table.setStyleSheet(TABLE_SELECTION_QSS)
+        # Mantener la selección visible sin foco sin QSS heredado: reparentar
+        # cientos de combos bajo QSS invalida repetidamente el árbol de estilos.
+        palette = self.table.palette()
+        for role in (QPalette.ColorRole.Highlight, QPalette.ColorRole.HighlightedText):
+            palette.setColor(QPalette.ColorGroup.Inactive, role,
+                             palette.color(QPalette.ColorGroup.Active, role))
+        self.table.setPalette(palette)
         self.table.setSortingEnabled(True)
         self.table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         layout.addWidget(self.table)
@@ -1947,16 +2000,9 @@ class LocalReviewPanel(QGroupBox):
                     # una búsqueda o un filtro. Si la fila se eliminó del
                     # catálogo, se descartan con ella (no deben quedar huérfanos).
                     if key in all_keys:
-                        kind = self.table.cellWidget(row, 1)
-                        destination = self.table.cellWidget(row, 5)
-                        if kind is not None or destination is not None:
-                            self.table.removeCellWidget(row, 1)
-                            self.table.removeCellWidget(row, 5)
-                            assert isinstance(kind, QComboBox)
-                            assert isinstance(destination, QComboBox)
-                            kind.hide()
-                            destination.hide()
-                            self._combo_cache[key] = (kind, destination)
+                        kind = self.table.take_combo(row, 1, self._combo_holder)
+                        destination = self.table.take_combo(row, 5, self._combo_holder)
+                        self._combo_cache[key] = (kind, destination)
                     self.table.removeRow(row)
                     self._row_signatures.pop(key, None)
             rows = {}
@@ -2040,8 +2086,10 @@ class LocalReviewPanel(QGroupBox):
                 cached_kind, cached_destination = self._combo_cache.get(key, (None, None))
                 kind = self.table.cellWidget(row, 1)
                 if kind is None:
-                    kind = cached_kind if cached_kind is not None else QComboBox()
-                    if cached_kind is None:
+                    if cached_kind is not None:
+                        kind = cached_kind
+                    else:
+                        kind = QComboBox()
                         kind.addItems(KINDS)
                         kind.currentTextChanged.connect(
                             lambda text, source=record.source, server=record.server:
@@ -2053,8 +2101,10 @@ class LocalReviewPanel(QGroupBox):
                 kind.setEnabled(not edit_locked)
                 destination = self.table.cellWidget(row, 5)
                 if destination is None:
-                    destination = cached_destination if cached_destination is not None else QComboBox()
-                    if cached_destination is None:
+                    if cached_destination is not None:
+                        destination = cached_destination
+                    else:
+                        destination = QComboBox()
                         destination.setEditable(True)
                         destination.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
                         destination.activated.connect(

@@ -86,7 +86,15 @@ class CatalogPerformanceTests(unittest.TestCase):
         # La fila 0 sale de la vista (se guarda su desplegable) y otra queda sola.
         panel.search_edit.setText(Path(other_source).name)
         self.assertEqual(table.rowCount(), 1)
+        # Igual que entre pulsaciones reales: processEvents por sí solo no
+        # garantiza que se entreguen los DeferredDelete pendientes.
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+        from shiboken6 import isValid
+        self.assertTrue(isValid(combo_before), "Qt eliminó un combo en caché")
         panel.search_clear_button.click()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
         self.assertEqual(table.rowCount(), 24)
         combo_after = None
         for row in range(table.rowCount()):
@@ -97,6 +105,55 @@ class CatalogPerformanceTests(unittest.TestCase):
                 break
         self.assertIsNotNone(combo_after)
         self.assertIs(combo_after, combo_before)
+
+    def test_fast_clear_does_not_leave_reused_combos_pending_deletion(self):
+        from shiboken6 import isValid
+        panel = self.panel
+        table = panel.table
+        before = {}
+        for row in range(table.rowCount()):
+            item = table.item(row, 0)
+            assert item is not None
+            before[item.text()] = (table.cellWidget(row, 1), table.cellWidget(row, 5))
+        panel.search_edit.setText("DEMO 000")
+        self.assertEqual(table.rowCount(), 1)
+        panel.search_clear_button.click()
+        # Otra intercalación real: los borrados llegan DESPUÉS de reinsertar.
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+        self.assertEqual(table.rowCount(), 24)
+        for row in range(table.rowCount()):
+            item = table.item(row, 0)
+            assert item is not None
+            name = item.text()
+            for column, combo in zip((1, 5), before[name]):
+                self.assertTrue(isValid(combo))
+                self.assertIs(table.cellWidget(row, column), combo)
+
+    def test_combo_transfers_do_not_inherit_a_stylesheet(self):
+        table = self.panel.table
+        style = table.styleSheet()
+        self.assertFalse(style, "QSS heredado hace cuadráticos los cambios de padre")
+        transfer_styles = []
+        take_combo = table.take_combo
+        set_cell = table.setCellWidget
+
+        def take(*args):
+            transfer_styles.append(table.styleSheet())
+            return take_combo(*args)
+
+        def insert(*args):
+            transfer_styles.append(table.styleSheet())
+            return set_cell(*args)
+
+        with mock.patch.object(table, "take_combo", side_effect=take), \
+                mock.patch.object(table, "setCellWidget", side_effect=insert):
+            self.panel.search_edit.setText("DEMO 000")
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.panel.search_clear_button.click()
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertEqual(table.styleSheet(), style)
+        self.assertEqual(set(transfer_styles), {""})
 
     def make_torrents(self):
         files = []

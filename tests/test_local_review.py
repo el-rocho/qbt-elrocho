@@ -1124,12 +1124,18 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(table.cellWidget(0, 5).currentText(), "/library/series")
 
     def test_table_applies_item_selection_style(self):
+        from PySide6.QtGui import QPalette
         source = self.root / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
         window = self.window()
         window.import_files([str(source)])
         table = window.local_table
-        self.assertIn("::item:selected", table.styleSheet())
+        # La selección mantiene los colores activos incluso sin foco, sin
+        # QSS heredado por cientos de editores que se mueven al filtrar.
+        palette = table.palette()
+        for role in (QPalette.ColorRole.Highlight, QPalette.ColorRole.HighlightedText):
+            self.assertEqual(palette.color(QPalette.ColorGroup.Inactive, role),
+                             palette.color(QPalette.ColorGroup.Active, role))
         table.selectRow(0)
         self.assertIn(0, {index.row() for index in table.selectedIndexes()})
 
