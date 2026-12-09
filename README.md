@@ -1,6 +1,6 @@
 # qbt-elrocho — Gestión simplificada de qBitTorrent
 
-![Logo de qbt-elrocho](src/qbt/assets/qbt-elrocho.png)
+<img src="src/qbt/assets/qbt-elrocho.png" alt="Logo de qbt-elrocho" width="418">
 
 **qbt-elrocho** es una aplicación de escritorio para Windows y Linux que te ayuda a organizar tus descargas de qBittorrent. Revisa los archivos `.torrent` que elijas, propone dónde guardar su contenido y los envía a qBittorrent cuando tú lo confirmas.
 
@@ -31,6 +31,10 @@ Para conectar necesitas qBittorrent con su interfaz web (WebUI) activada y acces
 
 Puedes activar **Subcarpeta** en cada carpeta para proponer una carpeta con el título dentro de ella. La estructura propia del torrent o la configuración de qBittorrent también pueden añadir carpetas.
 
+![Configuración de carpetas por tipo y opción Subcarpeta independiente para cada ruta (datos de demostración, versión 2.0.7)](docs/capturas/qbt_ui_catalogo_directorio.png)
+
+*Las rutas son ejemplos: deben pertenecer al equipo o contenedor donde se ejecuta qBittorrent.*
+
 Las rutas de destino son las del equipo donde se ejecuta qBittorrent, no necesariamente las de tu ordenador. Usa siempre la misma dirección para una instalación: si cambias entre direcciones distintas del mismo servidor, la aplicación puede tratarlas como servidores diferentes.
 
 ## Uso habitual
@@ -45,6 +49,10 @@ Las rutas de destino son las del equipo donde se ejecuta qBittorrent, no necesar
 
 La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del archivo `.torrent` o ruta de destino y combinar la búsqueda con los filtros de estado, tipo y fecha del último envío correcto. **Limpiar búsqueda** vacía el texto sin cambiar los demás filtros. Los filtros solo cambian lo que ves: **también se envían las filas marcadas que estén ocultas**, previa confirmación.
 
+![Revisión de archivos locales con filtros, propuestas de destino y estado (datos de demostración, versión 2.0.7)](docs/capturas/qbt_ui_catalogo_local.png)
+
+*La confianza orienta la revisión, pero no sustituye la comprobación de la carpeta ni la confirmación del envío.*
+
 ## La ventana principal
 
 | Sección | Para qué sirve |
@@ -54,6 +62,14 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 | **Archivos descargados** | Configurar y consultar carpetas para mejorar las sugerencias de destino. |
 
 La consulta normal de carpetas muestra su contenido inmediato. La consulta recursiva explora hasta tres niveles de subcarpetas y puede tardar más; si alcanza sus límites o encuentra errores, el resultado puede ser parcial. La información consultada del servidor es temporal y no se conserva como inventario al cerrar la aplicación.
+
+En **Archivos .torrent** puedes consultar el estado, el progreso y el destino de las descargas existentes en qBittorrent:
+
+![Pestaña Archivos .torrent con estado, progreso y destino (datos de demostración, versión 2.0.7)](docs/capturas/qbt_ui_pestana_torrents.png)
+
+En **Archivos descargados** se consulta el contenido de cada ruta configurada; esta vista sirve para revisar carpetas existentes y no modifica los archivos:
+
+![Pestaña Archivos descargados con el contenido de una carpeta del servidor (datos de demostración, versión 2.0.7)](docs/capturas/qbt_ui_pestana_archivos.png)
 
 ## Copias de seguridad
 
