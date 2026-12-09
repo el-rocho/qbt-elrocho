@@ -1,6 +1,6 @@
 # qbt-elrocho — Gestión simplificada de qBitTorrent
 
-<img src="src/qbt/assets/qbt-elrocho.png" alt="Logo de qbt-elrocho" width="418">
+<p align="center"><img src="src/qbt/assets/qbt-elrocho.png" alt="Logo de qbt-elrocho" width="209"></p>
 
 **qbt-elrocho** es una aplicación de escritorio para Windows y Linux que te ayuda a organizar tus descargas de qBittorrent. Revisa los archivos `.torrent` que elijas, propone dónde guardar su contenido y los envía a qBittorrent cuando tú lo confirmas.
 
