@@ -53,7 +53,7 @@ Las rutas de destino son las del equipo donde se ejecuta qBittorrent, no necesar
 
 La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del archivo `.torrent` o ruta de destino y combinar la búsqueda con los filtros de estado, tipo y fecha del último envío correcto. **Limpiar búsqueda** vacía el texto sin cambiar los demás filtros. Los filtros solo cambian lo que ves: **también se envían las filas marcadas que estén ocultas**, previa confirmación.
 
-![Revisión de archivos locales con filtros, propuestas de destino y estado (datos de demostración, versión 2.0.7)](docs/capturas/qbt_ui_catalogo_local.png)
+![Archivos locales: revisión del catálogo, filtros y estado de los torrents](docs/capturas/qbt_ui_catalogo_local.png)
 
 *La confianza orienta la revisión, pero no sustituye la comprobación de la carpeta ni la confirmación del envío.*
 
@@ -69,11 +69,11 @@ La consulta normal de carpetas muestra su contenido inmediato. La consulta recur
 
 En **Archivos .torrent** puedes consultar el estado, el progreso y el destino de las descargas existentes en qBittorrent:
 
-![Pestaña Archivos .torrent con estado, progreso y destino (datos de demostración, versión 2.0.7)](docs/capturas/qbt_ui_pestana_torrents.png)
+![Pestaña Archivos .torrent del servidor: estado, progreso y destino](docs/capturas/qbt_ui_pestana_torrents.png)
 
 En **Archivos descargados** se consulta el contenido de cada ruta configurada; esta vista sirve para revisar carpetas existentes y no modifica los archivos:
 
-![Pestaña Archivos descargados con el contenido de una carpeta del servidor (datos de demostración, versión 2.0.7)](docs/capturas/qbt_ui_pestana_archivos.png)
+![Pestaña Archivos descargados: consulta del contenido de carpetas del servidor](docs/capturas/qbt_ui_pestana_archivos.png)
 
 ## Copias de seguridad
 
