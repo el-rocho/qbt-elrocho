@@ -29,9 +29,13 @@ Para conectar necesitas qBittorrent con su interfaz web (WebUI) activada y acces
 4. Pulsa **Guardar**.
 5. En **Servidor qBitTorrent → Archivos descargados → Configurar carpetas**, añade las carpetas de destino y asigna un tipo a cada una.
 
+La ventana inicial permite elegir el modo de conexión, comprobar el acceso y guardar la configuración. La dirección del servidor de la captura se ha sustituido por un ejemplo; no se muestran credenciales. **Forzar inicio** aparece activado en esta captura, pero está desactivado por defecto.
+
+![Ventana de configuración inicial de qBittorrent (URL de ejemplo; sin credenciales)](docs/capturas/qbt_ui_configuracion_inicial.png)
+
 Puedes activar **Subcarpeta** en cada carpeta para proponer una carpeta con el título dentro de ella. La estructura propia del torrent o la configuración de qBittorrent también pueden añadir carpetas.
 
-![Configuración de carpetas por tipo y opción Subcarpeta independiente para cada ruta (datos de demostración, versión 2.0.7)](docs/capturas/qbt_ui_catalogo_directorio.png)
+![Ventana Configurar directorios de descarga con la cabecera visible y las rutas por tipo (dirección del servidor anonimizada)](docs/capturas/qbt_ui_catalogo_directorio.png)
 
 *Las rutas son ejemplos: deben pertenecer al equipo o contenedor donde se ejecuta qBittorrent.*
 
