@@ -8,7 +8,7 @@ Funciona comunicándose con el servidor qBittorrent instalado en tu ordenador o 
 
 ## ¿Cómo funciona?
 
-Añade uno o varios archivos `.torrent`. La aplicación intenta reconocer su título y tipo de contenido y propone un destino, teniendo en cuenta la información disponible sobre tus descargas y las carpetas configuradas.
+Añade a la aplicación uno o varios archivos `.torrent` previamente descargados en tu ordenador. La aplicación intenta reconocer su título y tipo de contenido y propone un destino, teniendo en cuenta la información disponible sobre tus descargas y las carpetas configuradas.
 
 Por ejemplo, si vas a descargar una nueva temporada de una serie, puede sugerirte la carpeta donde guardaste las anteriores. Si hay varias posibilidades, la propuesta indicará un nivel de confianza baja.
 
