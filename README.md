@@ -4,13 +4,13 @@
 
 **qbt-elrocho** es una aplicación de escritorio para Windows y Linux que te ayuda a gestionar tus descargas de qBittorrent. Revisa los archivos `.torrent` que elijas, propone dónde guardar su contenido y los envía a qBittorrent cuando tú lo confirmas.
 
-Funciona con qBittorrent instalado en tu ordenador o en otro equipo de la red. También puedes revisar archivos sin conexión.
+Funciona comunicándose con el servidor qBittorrent instalado en tu ordenador o en otro equipo de la red. También permite revisar tus archivos `.torrent` sin conectar con el servidor.
 
 ## ¿Cómo funciona?
 
 Añade uno o varios archivos `.torrent`. La aplicación intenta reconocer su título y tipo de contenido y propone un destino, teniendo en cuenta la información disponible sobre tus descargas y las carpetas configuradas.
 
-Por ejemplo, si vas a descargar una nueva temporada de una serie, puede sugerirte la carpeta donde guardaste las anteriores. Si hay varias posibilidades, la propuesta puede aparecer con confianza baja.
+Por ejemplo, si vas a descargar una nueva temporada de una serie, puede sugerirte la carpeta donde guardaste las anteriores. Si hay varias posibilidades, la propuesta indicará un nivel de confianza baja.
 
 **Revisa siempre el título, el tipo y el destino antes de enviar.** Una sugerencia, incluso con confianza alta, no garantiza que la carpeta exista o que qBittorrent pueda escribir en ella.
 
