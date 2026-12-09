@@ -57,21 +57,19 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 *La confianza orienta la revisión, pero no sustituye la comprobación de la carpeta ni la confirmación del envío.*
 
-## La ventana principal
+## Consultas al servidor
 
-| Sección | Para qué sirve |
-| --- | --- |
-| **Archivos locales** | Añadir, revisar y preparar los `.torrent` que vas a enviar. |
-| **Archivos .torrent** | Consultar los torrents de qBittorrent, su estado y su destino. |
-| **Archivos descargados** | Configurar y consultar carpetas para mejorar las sugerencias de destino. |
+Además de preparar `.torrent` en **Archivos locales**, la ventana principal permite consultar la información que ya existe en qBittorrent. Estas vistas no modifican los archivos del servidor y los resultados consultados no se conservan como inventario al cerrar la aplicación.
 
-La consulta normal de carpetas muestra su contenido inmediato. La consulta recursiva explora hasta tres niveles de subcarpetas y puede tardar más; si alcanza sus límites o encuentra errores, el resultado puede ser parcial. La información consultada del servidor es temporal y no se conserva como inventario al cerrar la aplicación.
+### Archivos .torrent
 
-En **Archivos .torrent** puedes consultar el estado, el progreso y el destino de las descargas existentes en qBittorrent:
+Esta pestaña muestra los torrents del servidor, su estado, el progreso y el destino:
 
 ![Pestaña Archivos .torrent del servidor: estado, progreso y destino](docs/capturas/qbt_ui_pestana_torrents.png)
 
-En **Archivos descargados** se consulta el contenido de cada ruta configurada; esta vista sirve para revisar carpetas existentes y no modifica los archivos:
+### Archivos descargados
+
+Esta pestaña permite revisar el contenido de cada carpeta de descarga configurada. La consulta normal muestra el contenido inmediato; la recursiva explora hasta tres niveles de subcarpetas y puede tardar más. Si alcanza sus límites o encuentra errores, el resultado puede ser parcial.
 
 ![Pestaña Archivos descargados: consulta del contenido de carpetas del servidor](docs/capturas/qbt_ui_pestana_archivos.png)
 
