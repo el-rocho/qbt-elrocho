@@ -71,7 +71,6 @@ from .restore import (
     pending_restore,
     prepare_restore,
     restore_cli_command,
-    restore_destinations,
     restore_directory,
     startup_recovery_hint,
 )
@@ -92,41 +91,20 @@ def _load_app_icon() -> QIcon:
     return QIcon()
 
 
-# Aceptación de la restauración: breve, con las condiciones que el usuario
-# debe cumplir antes de prepararla. No repite los detalles del manifiesto.
+# Aceptación de la restauración: resumen y tres condiciones necesarias.
 RESTORE_CONDITIONS = (
-    "• Cierre todas las ventanas y versiones de qbt-elrocho.",
-    "• Cierre los programas que accedan a la configuración o al catálogo.",
-    "• La aplicación se cerrará ahora; al abrirla se aplicará y se guardará "
+    "• La aplicación se cerrará, cuando vuelva a ejecutarla se aplicará y se guardará "
     "una copia previa verificada.",
-)
-RESTORE_CONNECTION_NOTE = (
-    "• La conexión (URL y credenciales) será la de la copia; no se tocan "
-    "archivos .torrent, descargas ni datos del servidor."
+    "• Cierre cualquier otra instancia de la aplicación o programa que utilice "
+    "los archivos de la copia.",
+    "• No se modificará ningún dato del servidor.",
 )
 
 
-def restore_acceptance_text(folder, inspection, destinations) -> str:
-    """Texto del modal de aceptación: destinos, condiciones y pregunta."""
-    labels = {
-        "config.json": ("Configuración", "config"),
-        "catalog.sqlite3": ("Catálogo", "catalog"),
-    }
-    included = [name for name in inspection.names if name in labels]
-    lines = [f"Copia: {folder}", "", "Se sustituirán al reiniciar:"]
-    lines.extend(
-        f"• {labels[name][0]}: {destinations[labels[name][1]]}"
-        for name in included
-    )
-    missing = [
-        name for name in labels if name not in inspection.names
-    ]
-    if missing:
-        lines.append(f"No incluye {', '.join(missing)}: no se tocará.")
-    lines.extend(["", "Condiciones:", *RESTORE_CONDITIONS])
-    if "config.json" in included:
-        lines.append(RESTORE_CONNECTION_NOTE)
-    lines.extend(["", "¿Restaurar esta copia?"])
+def restore_acceptance_text(folder) -> str:
+    """Texto breve del modal de aceptación, sin rutas ni detalles técnicos."""
+    lines = [f"Se dispone a restaurar la copia: {Path(folder).name}", ""]
+    lines.extend(RESTORE_CONDITIONS)
     return "\n".join(lines)
 
 
@@ -2214,11 +2192,6 @@ class MainWindow(QMainWindow):
             return
         try:
             settings_path, config_path, catalog_path = self._restore_profile_paths()
-            destinations = restore_destinations(
-                settings_path,
-                config_path=config_path,
-                catalog_path=catalog_path,
-            )
             inspection = inspect_backup(
                 folder, work_root=settings_path.parent
             )
@@ -2231,12 +2204,10 @@ class MainWindow(QMainWindow):
             )
             return
         try:
-            text = restore_acceptance_text(
-                inspection.folder, inspection, destinations
-            )
+            text = restore_acceptance_text(inspection.folder)
             if not ask_restore_acceptance(self, text):
                 return
-            request = prepare_restore(
+            prepare_restore(
                 settings_path,
                 inspection,
                 config_path=config_path,
@@ -2256,24 +2227,13 @@ class MainWindow(QMainWindow):
         self.local_group.set_restore_locked(True)
         if dialog is not None:
             dialog.set_restore_pending(True)
-        QMessageBox.information(
-            self,
-            RESTORE_TITLE,
-            "Restauración preparada:\n"
-            f"{request.path}\n\n"
-            "Se aplicará la próxima vez que abra qbt-elrocho, antes de cargar "
-            "datos, y se conservará una copia previa verificada. La aplicación "
-            "se cerrará ahora para aplicarla. Si el cierre no puede completarse "
-            "(por ejemplo, con un envío en curso), la solicitud queda pendiente "
-            "y puede cancelarla desde esta ventana.",
-        )
         if self.close():
             return
         answer = QMessageBox.question(
             self,
             RESTORE_TITLE,
-            "El cierre no se completó; la restauración queda pendiente hasta "
-            "que cierre todas las ventanas. ¿Cancelar la restauración preparada?",
+            "No se pudo cerrar la aplicación. La restauración sigue pendiente. "
+            "¿Desea cancelarla?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -2986,9 +2946,7 @@ def _run_under_instance_lock(
     except InstanceAlreadyActive:
         notifier.warning(
             "qbt-elrocho",
-            "Ya hay otra ventana de qbt-elrocho abierta con este perfil. "
-            "Ciérrela antes de abrir otra; no se abrirá esta ventana para no "
-            "arriesgar la configuración ni el catálogo.",
+            "Ya hay otra instancia de la aplicación en ejecución con la misma configuración.",
         )
         return 1
     except InstanceLockError as exc:

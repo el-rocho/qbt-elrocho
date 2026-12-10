@@ -855,10 +855,18 @@ class ReviewFixTests(RestoreBase):
 
         outcome = apply_pending_restore(self.settings)
 
+        assert outcome is not None
         self.assertEqual(outcome.state, "committed")
         self.assertEqual(outcome.destinations, {"config": self.config_path})
-        message = outcome.message()
-        self.assertNotIn(str(self.catalog_path), message)
+        expected_message = "\n".join((
+            "Restauración aplicada y verificada.",
+            "",
+            "Copia previa conservada en:",
+            str(outcome.rollback_path),
+            "",
+            "Ningún dato del servidor ha sido modificado.",
+        ))
+        self.assertEqual(outcome.message(), expected_message)
         result = json.loads(
             (restore_directory(self.settings) / "result.json").read_text()
         )

@@ -361,11 +361,11 @@ class RestoreUiTests(unittest.TestCase):
     def change_live_state(self):
         self.write_state(rows=3, url="http://cambiada:8080")
 
-    def prepare_through_ui(self, answers):
-        """Responde al modal de aceptación y al aviso posterior al cierre.
+    def prepare_through_ui(self, answers, *, close_result=False):
+        """Responde al modal de aceptación y al aviso si el cierre falla.
 
         ``answers[0]`` es la respuesta al modal (Yes acepta); el resto responde
-        a las preguntas posteriores si el cierre no se completa.
+        a la pregunta que permite cancelar la solicitud tras un cierre fallido.
         """
         self.acceptance_texts = []
         accept = answers[0] == module.QMessageBox.StandardButton.Yes
@@ -383,7 +383,7 @@ class RestoreUiTests(unittest.TestCase):
         ), mock.patch(
             "qbt.app.QMessageBox.question", side_effect=answers[1:]
         ) as question, mock.patch.object(
-            MainWindow, "close", return_value=False
+            MainWindow, "close", return_value=close_result
         ):
             self.dialog.restore_button.click()
         return question
@@ -397,30 +397,14 @@ class RestoreUiTests(unittest.TestCase):
         self.assertEqual(len(self.acceptance_texts), 1)
         question.assert_not_called()
         text = self.acceptance_texts[0]
-        self.assertIn("Se sustituirán al reiniciar:", text)
-        self.assertIn(f"• Configuración: {self.config_path}", text)
-        self.assertIn(f"• Catálogo: {self.catalog_path}", text)
-        self.assertIn("Condiciones:", text)
-        self.assertIn(
-            "Cierre todas las ventanas y versiones de qbt-elrocho", text
-        )
-        self.assertIn(
-            "Cierre los programas que accedan a la configuración o al catálogo",
-            text,
-        )
-        self.assertIn("se cerrará ahora", text)
-        self.assertIn("copia previa verificada", text)
-        self.assertIn("conexión", text)
-        self.assertIn(".torrent", text)
-        self.assertIn("¿Restaurar esta copia?", text)
-        # Cada condición aparece una sola vez: no se duplica el aviso.
-        for condition in (
-            "Cierre todas las ventanas y versiones de qbt-elrocho",
-            "Cierre los programas que accedan a la configuración o al catálogo",
-            "copia previa verificada",
-        ):
-            self.assertEqual(text.count(condition), 1)
-        self.assertLessEqual(len(text.splitlines()), 13)
+        expected = "\n".join((
+            f"Se dispone a restaurar la copia: {self.backup.path.name}",
+            "",
+            "• La aplicación se cerrará, cuando vuelva a ejecutarla se aplicará y se guardará una copia previa verificada.",
+            "• Cierre cualquier otra instancia de la aplicación o programa que utilice los archivos de la copia.",
+            "• No se modificará ningún dato del servidor.",
+        ))
+        self.assertEqual(text, expected)
         self.assertFalse(restore_directory(self.settings_path).exists())
         self.assertEqual(self.hashes(), before)
 
@@ -451,8 +435,12 @@ class RestoreUiTests(unittest.TestCase):
             self.dialog.restore_button.click()
 
         self.assertEqual(seen["title"], "Restaurar copia")
-        self.assertIn("Condiciones:", seen["text"])
-        self.assertIn("Cierre todas las ventanas y versiones", seen["text"])
+        self.assertTrue(seen["text"].startswith(
+            f"Se dispone a restaurar la copia: {self.backup.path.name}\n\n"
+        ))
+        self.assertEqual(len(seen["text"].splitlines()), 5)
+        self.assertNotIn(str(self.config_path), seen["text"])
+        self.assertNotIn(str(self.catalog_path), seen["text"])
         # Aceptación explícita en español y Cancelar por defecto.
         self.assertIn("Restaurar y cerrar", seen["buttons"])
         self.assertEqual(seen["default"], "Cancelar")
@@ -475,11 +463,8 @@ class RestoreUiTests(unittest.TestCase):
     def test_positive_confirmation_prepares_but_does_not_replace(self):
         self.change_live_state()
         before = self.hashes()
-        self.prepare_through_ui(
-            [
-                module.QMessageBox.StandardButton.Yes,
-                module.QMessageBox.StandardButton.No,
-            ]
+        question = self.prepare_through_ui(
+            [module.QMessageBox.StandardButton.Yes], close_result=True
         )
 
         restore_dir = restore_directory(self.settings_path)
@@ -488,6 +473,8 @@ class RestoreUiTests(unittest.TestCase):
         self.assertEqual(self.hashes(), before)
         self.assertTrue(self.window._restore_pending)
         self.assertFalse(self.dialog.save_button.isEnabled())
+        self.information.assert_not_called()
+        question.assert_not_called()
         self.assertIn("restauración preparada", self.dialog.backup_note.text())
         # La inspección privada se limpia tras preparar.
         self.assertEqual(
@@ -530,13 +517,17 @@ class RestoreUiTests(unittest.TestCase):
         self.assertEqual(self.hashes(), before)
 
     def test_denied_close_leaves_the_request_pending_and_can_cancel_it(self):
-        self.prepare_through_ui(
+        question = self.prepare_through_ui(
             [
                 module.QMessageBox.StandardButton.Yes,
                 module.QMessageBox.StandardButton.Yes,
             ]
         )
 
+        self.assertEqual(question.call_count, 1)
+        self.assertEqual(question.call_args.args[2],
+                         "No se pudo cerrar la aplicación. La restauración sigue "
+                         "pendiente. ¿Desea cancelarla?")
         self.assertFalse(restore_directory(self.settings_path).exists())
         self.assertFalse(self.window._restore_pending)
         self.assertTrue(self.dialog.save_button.isEnabled())
@@ -556,37 +547,34 @@ class RestoreUiTests(unittest.TestCase):
         self.assertIn("no se guarda", self.information.call_args.args[2])
         self.assertTrue((restore_directory(self.settings_path) / "request.json").is_file())
 
-    def test_partial_backup_confirmation_lists_only_the_included_destination(self):
+    def test_partial_backup_confirmation_uses_compact_message_without_destinations(self):
         only_config = self.root / "solo-config"
         only_config.mkdir()
         partial = create_backup(only_config, config_path=self.config_path).path
         self.backup = mock.Mock(path=partial)
 
-        self.prepare_through_ui(
-            [module.QMessageBox.StandardButton.No]
-        )
+        self.prepare_through_ui([module.QMessageBox.StandardButton.No])
 
         text = self.acceptance_texts[0]
-        self.assertIn(str(self.config_path), text)
+        self.assertIn(f"Se dispone a restaurar la copia: {partial.name}", text)
+        self.assertNotIn(str(self.config_path), text)
         self.assertNotIn(str(self.catalog_path), text)
-        self.assertIn("No incluye catalog.sqlite3", text)
+        self.assertNotIn("No incluye", text)
 
-    def test_catalog_only_backup_does_not_mention_changing_the_connection(self):
+    def test_catalog_only_backup_uses_the_same_compact_confirmation(self):
         catalog_only = self.root / "solo-catalogo"
         catalog_only.mkdir()
         partial = create_backup(catalog_only, catalog_path=self.catalog_path).path
         self.backup = mock.Mock(path=partial)
 
-        self.prepare_through_ui(
-            [module.QMessageBox.StandardButton.No]
-        )
+        self.prepare_through_ui([module.QMessageBox.StandardButton.No])
 
         text = self.acceptance_texts[0]
-        self.assertIn(str(self.catalog_path), text)
+        self.assertIn(f"Se dispone a restaurar la copia: {partial.name}", text)
         self.assertNotIn(str(self.config_path), text)
-        self.assertIn("No incluye config.json", text)
+        self.assertNotIn(str(self.catalog_path), text)
+        self.assertNotIn("No incluye", text)
         self.assertNotIn("conexión", text.lower())
-        self.assertIn("¿Restaurar esta copia?", text)
 
     def test_oserror_while_inspecting_the_backup_is_reported(self):
         with mock.patch.object(
@@ -769,6 +757,13 @@ class RestoreUiTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("RC 0", result.stdout)
         self.assertIn("INFO Restauración aplicada y verificada.", result.stdout)
+        self.assertIn("Copia previa conservada en:", result.stdout)
+        self.assertIn(
+            str(restore_directory(self.settings_path) / "rollback"), result.stdout
+        )
+        self.assertIn("Ningún dato del servidor ha sido modificado.", result.stdout)
+        self.assertNotIn("Destinos actuales:", result.stdout)
+        self.assertNotIn("Revise los envíos antes de reenviar", result.stdout)
         self.assertEqual(
             (self.config_path).read_bytes(),
             (self.backup.path / "config.json").read_bytes(),
@@ -807,7 +802,7 @@ STARTUP_CHILD = textwrap.dedent(
 
     class Notify:
         def warning(self, title, text):
-            print("WARN", flush=True)
+            print("WARN", text, flush=True)
 
         def information(self, title, text):
             print("INFO", flush=True)
@@ -861,7 +856,10 @@ class StartupLockTests(unittest.TestCase):
 
         second = self.child("quick")
         out, err = second.communicate(timeout=60)
-        self.assertIn("WARN", out, err)
+        self.assertIn(
+            "WARN Ya hay otra instancia de la aplicación en ejecución con la misma configuración.",
+            out,
+        )
         self.assertIn("RC 1", out)
         self.assertNotIn("SECOND", out)
         owner.kill()

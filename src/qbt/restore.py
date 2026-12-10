@@ -266,6 +266,19 @@ class RestoreOutcome:
         return self.state == STATE_COMMITTED
 
     def message(self) -> str:
+        if self.applied:
+            lines = [
+                "Restauración aplicada y verificada.",
+                "",
+                "Copia previa conservada en:",
+                str(self.rollback_path),
+                "",
+                "Ningún dato del servidor ha sido modificado.",
+            ]
+            if self.detail:
+                lines.append(f"Detalle: {self.detail}")
+            return "\n".join(lines)
+
         destinations = "\n".join(
             f"• {label}: {path}"
             for label, path in (
@@ -274,18 +287,10 @@ class RestoreOutcome:
             )
             if path is not None
         )
-        if self.applied:
-            head = "Restauración aplicada y verificada."
-            tail = (
-                "Revise los envíos antes de reenviar: el historial local puede "
-                "ser anterior y perder bloqueos de reenvío."
-            )
-        else:
-            head = (
-                "La restauración se interrumpió y se recuperó el estado "
-                "anterior, verificado."
-            )
-            tail = ""
+        head = (
+            "La restauración se interrumpió y se recuperó el estado "
+            "anterior, verificado."
+        )
         lines = [head]
         if destinations:
             lines.append("Destinos actuales:")
@@ -295,8 +300,6 @@ class RestoreOutcome:
             "No incluye .torrent, descargas ni preferencias visuales INI; "
             "qBittorrent y las descargas remotas no se revierten."
         )
-        if tail:
-            lines.append(tail)
         if self.detail:
             lines.append(f"Detalle: {self.detail}")
         return "\n".join(lines)
