@@ -416,41 +416,31 @@ class QBittorrentClient:
                     raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: tamaño no válido")
         return entries
 
-    def _require_force_start_support(self) -> None:
-        """Comprueba ahora que ``torrents/add`` interpretará ``forced``.
+    def _force_start_supported(self) -> bool:
+        """Comprueba la versión actual; False indica que no se enviará forced.
 
-        Consulta ``app/webapiVersion`` justo antes de cada POST forzado y no
-        reutiliza ninguna versión cacheada: bajo la misma URL el servidor pudo
-        actualizarse, degradarse o cambiar de instalación desde la última
-        comprobación. Si la consulta falla (401, red, respuesta inválida) o la
-        versión es anterior a 2.11.4, se propaga el error y no se envía el
-        archivo, nunca un cuerpo que aparente forzar el inicio.
+        La comprobación fresca evita usar una capacidad cacheada si el servidor
+        cambió bajo la misma URL. Los errores al consultar la versión se
+        propagan; una versión válida sin soporte permite enviar el torrent con
+        los campos normales.
         """
-        webapi_version = self.webapi_version()
-        components = _version_components(webapi_version)
-        if components[0] != 2 or components < _MIN_WEBAPI_FORCE_START:
-            raise QBittorrentError(
-                "El servidor no admite inicio forzado al añadir torrents: requiere "
-                "qBitTorrent 5.1 o superior (Web API 2.11.4) y usa Web API "
-                f"{webapi_version}; no se envió el torrent"
-            )
+        components = _version_components(self.webapi_version())
+        return components[0] == 2 and components >= _MIN_WEBAPI_FORCE_START
 
     def add_torrent(self, content: bytes, filename: str, save_path: str, *,
-                    force_start: bool = False) -> None:
+                    force_start: bool = False) -> bool | None:
         """Envía un archivo .torrent a ``torrents/add`` con su destino elegido.
 
         El archivo viaja como ``multipart/form-data`` en el campo ``torrents``;
         ``savepath`` es el destino y ``autoTMM=false`` asegura que qBittorrent
         respete esa ruta en lugar de aplicar su gestión automática.
 
-        ``force_start`` es opcional y, cuando se pide, añade ``forced=true`` y
-        ``stopped=false`` para que el torrent arranque forzado e ignore la cola
-        y los límites de ratio/tiempo de siembra. La versión de Web API se
-        consulta de nuevo justo antes de cada POST forzado y solo se acepta si
-        es qBittorrent 5.1+ (WebAPI 2.11.4+); en versiones anteriores o si la
-        consulta falla, se aborta antes de enviar el archivo. Así un servidor
-        degradado bajo la misma URL no recibe un ``forced`` que ignoraría en
-        silencio.
+        ``force_start`` es opcional; la versión de Web API se consulta justo
+        antes de cada POST forzado. Si la admite se envían ``forced=true`` y
+        ``stopped=false``; si no, el torrent se añade normalmente sin esos
+        campos. Los errores al consultar la versión sí abortan el envío.
+        Devuelve True si se aplicó el inicio forzado, False si se pidió pero la
+        API no lo admite, y None cuando no se solicitó.
 
         Acepta como éxito tanto ``Ok.`` (API antigua) como el JSON de la API
         moderna (``success_count`` mayor que cero). ``Fails.``, 415 (torrent
@@ -460,12 +450,14 @@ class QBittorrentClient:
         """
         endpoint = "torrents/add"
         fields = {"savepath": save_path, "autoTMM": "false"}
+        force_start_applied = None
         if force_start:
-            self._require_force_start_support()
-            fields["forced"] = "true"
-            # `stopped=false` evita que la preferencia global de añadir en
-            # pausa deje el torrent detenido tras el inicio forzado.
-            fields["stopped"] = "false"
+            force_start_applied = self._force_start_supported()
+            if force_start_applied:
+                fields["forced"] = "true"
+                # `stopped=false` evita que la preferencia global de añadir en
+                # pausa deje el torrent detenido tras el inicio forzado.
+                fields["stopped"] = "false"
         boundary = f"----qbt-elrocho-{secrets.token_hex(16)}"
         body = _multipart_body(
             fields,
@@ -477,13 +469,13 @@ class QBittorrentClient:
         )
         text = self._decode_text(response, endpoint)
         if status == 200 and text == "Ok.":
-            return
+            return force_start_applied
         if text == "Fails.":
             raise QBittorrentError("qBitTorrent rechazó el torrent (Fails.)")
         added = _parse_add_result(response)
         if added is not None:
             if added["failure_count"] == 0 and added["success_count"] > 0:
-                return
+                return force_start_applied
             raise QBittorrentError(
                 "qBitTorrent no añadió el torrent: no es válido o ya está en el servidor"
             )

@@ -82,6 +82,10 @@ from .torrent import MAX_TORRENT_BYTES, TorrentError, identify_torrent
 ASSETS_DIR = Path(__file__).parent / "assets"
 APP_ICON_PATH = ASSETS_DIR / "qbt-elrocho.png"
 RESTORE_TITLE = "Restaurar copia"
+FORCE_START_UNAVAILABLE_MESSAGE = (
+    "«Forzar inicio» está activado pero no ha podido configurarse en el "
+    "servidor, la actual versión Web API no lo permite."
+)
 
 
 def _load_app_icon() -> QIcon:
@@ -841,6 +845,7 @@ class MainWindow(QMainWindow):
         # Se congela al confirmar: cambiar la preferencia mientras se envía no
         # altera los envíos ya aprobados.
         self._send_force_start = False
+        self._send_force_start_warning = False
         # Grupo propio (no el global) para que la ventana no arrastre trabajos
         # ajenos y para que el cierre no dependa de un waitForDone global.
         self._pool = QThreadPool(self)
@@ -1857,13 +1862,10 @@ class MainWindow(QMainWindow):
         force_note = ""
         if force_start:
             force_note = (
-                "\nATENCIÓN: «Forzar inicio» está activado. Los torrents de este "
-                "envío se añadirán en marcha forzada: qBitTorrent ignora la cola "
-                "y los límites de ratio y de tiempo de siembra, por lo que pueden "
-                "compartir indefinidamente; no ignora los límites de velocidad. "
-                "Los torrents ya existentes en el servidor no se modifican. "
-                "Antes de cada envío forzado se vuelve a comprobar la versión de "
-                "Web API; si no la admite, ese torrent no se envía.\n"
+                "\n«Forzar inicio» está activado.\n\n"
+                "qBitTorrent ignorará la cola y los límites de ratio y de tiempo "
+                "de siembra, por lo que pueden compartir indefinidamente; no "
+                "ignora los límites de velocidad."
             )
         answer = QMessageBox.question(
             self,
@@ -1882,6 +1884,7 @@ class MainWindow(QMainWindow):
         # casilla o la configuración durante el lote no altera los envíos ya
         # aprobados, y desmarcarla tampoco los convierte en envíos forzados.
         self._send_force_start = force_start
+        self._send_force_start_warning = False
         # Entre abrir el diálogo y confirmar, otra ventana o proceso pudo
         # enviar alguno de estos torrents, desmarcarlo, quitarlo o cambiar sus
         # datos. Se relee el catálogo solo para descartar filas que ya no
@@ -1984,8 +1987,8 @@ class MainWindow(QMainWindow):
             unique.append(record)
         return unique, duplicates
 
-    def _send_one(self, client, source):
-        """Lee el archivo local y lo sube con su destino; el resultado se audita.
+    def _send_one(self, client, source) -> bool:
+        """Lee y sube el archivo, devolviendo si aplicó el inicio forzado.
 
         ``_send_records`` conserva la copia que el usuario aprobó. Antes de
         llamar aquí, ``_start_next_batch_query`` la compara con la versión
@@ -2032,11 +2035,10 @@ class MainWindow(QMainWindow):
                 f"La identidad de {path.name} ya no coincide con la revisión "
                 "guardada; vuelva a añadir el archivo antes de enviarlo"
             )
-        client.add_torrent(
+        return bool(client.add_torrent(
             content, path.name, record.destination,
             force_start=self._send_force_start,
-        )
-        return record
+        ))
 
     def _record_send(self, record, result: str, message: str = "") -> bool:
         """Escribe una entrada en el historial de envíos (solo hilo principal).
@@ -2523,6 +2525,8 @@ class MainWindow(QMainWindow):
                     f"{max(total, len(outcomes))} archivos. "
                     + (f"Se omitieron {len(skips)}. " if skips else "")
                     + (f"Quedaron {omitted} sin intentar. " if omitted else "")
+                    + (f"{FORCE_START_UNAVAILABLE_MESSAGE} "
+                       if self._send_force_start_warning else "")
                     + "Comprueba la conexión y el acceso al servidor; consulta "
                     "los detalles antes de volver a intentarlo."
                 )
@@ -2551,6 +2555,8 @@ class MainWindow(QMainWindow):
             return
         lines = self._aggregate_batch_outcomes(outcomes)
         if skips:
+            if is_send and self._send_force_start_warning:
+                lines.append(FORCE_START_UNAVAILABLE_MESSAGE)
             QMessageBox.information(
                 self, "Lote completado con omisiones", "\n".join(lines)
             )
@@ -2571,6 +2577,8 @@ class MainWindow(QMainWindow):
                 for _context, record in sent
             ]
             text = f"{count} {noun} {verb}."
+            if self._send_force_start_warning:
+                text += "\n\n" + FORCE_START_UNAVAILABLE_MESSAGE
             if titles:
                 text += "\n\n" + "\n".join(titles)
             QMessageBox.information(self, "Envío realizado", text)
@@ -2649,7 +2657,16 @@ class MainWindow(QMainWindow):
             source = context.split(":", 1)[1]
             record = self._send_records.get(source)
             if record is not None:
-                audited = self._record_send(record, "ok")
+                force_start_not_applied = (
+                    self._send_force_start and payload is False
+                )
+                warning = (
+                    FORCE_START_UNAVAILABLE_MESSAGE
+                    if force_start_not_applied else ""
+                )
+                if force_start_not_applied:
+                    self._send_force_start_warning = True
+                audited = self._record_send(record, "ok", warning)
                 if audited:
                     # Desmarcado dirigido: no reescribe otros campos ni
                     # recrea una fila que otra ventana quitó mientras el POST
@@ -2658,9 +2675,11 @@ class MainWindow(QMainWindow):
                     self.local_group._clear_included(record.source, record.server)
                     self.local_group._render()
                 if audited and self.local_group._last_save_error is None:
-                    # No se verifica que qBitTorrent haya aplicado el estado
-                    # forzado: solo consta que se solicitó en el POST.
+                    # No se comprueba el estado final del torrent: el resultado
+                    # indica si el POST pudo incluir la opción de inicio forzado.
                     prefix = (
+                        f"Enviado. {warning}"
+                        if force_start_not_applied else
                         "Enviado; inicio forzado solicitado"
                         if self._send_force_start else "Enviado"
                     )

@@ -101,6 +101,8 @@ class LocalReviewTests(unittest.TestCase):
         self.assertIn("nuevos", tooltip)
         self.assertIn("no cambia los torrents ya existentes", tooltip)
         self.assertIn("2.11.4", tooltip)
+        self.assertIn("si no lo permite, se añade normalmente", tooltip)
+        self.assertNotIn("no se envía", tooltip)
 
     def test_identical_torrents_are_excluded_but_similar_titles_are_only_warnings(self):
         first = self.root / "DEMO.Serie.S02E01.torrent"

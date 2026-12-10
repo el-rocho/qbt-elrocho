@@ -679,12 +679,12 @@ class LocalReviewPanel(QGroupBox):
         self.force_start_check.setAccessibleName("Forzar inicio de los torrents enviados")
         self.force_start_check.setChecked(bool(force_start))
         self.force_start_check.setToolTip(
-            "Añade los torrents nuevos en marcha forzada: ignoran la cola y los "
+            "Intenta añadir los torrents nuevos en marcha forzada cuando el "
+            "servidor lo permite: ignoran la cola y los "
             "límites de ratio y de tiempo de siembra, así que pueden compartir "
             "indefinidamente; no ignoran los límites de velocidad. No cambia los "
             "torrents ya existentes en el servidor. Requiere qBitTorrent 5.1 o "
-            "superior (Web API 2.11.4); la versión se comprueba antes de cada "
-            "envío forzado y, si no la admite, no se envía."
+            "superior (Web API 2.11.4); si no lo permite, se añade normalmente y se avisa."
         )
         # Fila 1: incorporación y eliminación a la izquierda; envío principal
         # y su preferencia persistente al extremo derecho.

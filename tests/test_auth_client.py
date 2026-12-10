@@ -652,7 +652,7 @@ class AddTorrentTests(_ServerTestCase):
         self.route("GET", "/api/v2/app/webapiVersion", 200, b"2.11.4")
         self.route("POST", "/api/v2/torrents/add", 200, b"Ok.")
         client = QBittorrentClient(self.base_url)
-        self.assertIsNone(
+        self.assertTrue(
             client.add_torrent(b"d4:infode", "demo.torrent", "/mnt/descargas", force_start=True)
         )
 
@@ -678,9 +678,7 @@ class AddTorrentTests(_ServerTestCase):
         )
         self.assertEqual(parts[-1][2], "application/x-bittorrent")
 
-    def test_add_torrent_force_start_rejects_older_webapi_without_posting(self):
-        # qBittorrent 5.0.x (WebAPI 2.11.2) ignora `forced` en silencio: no se
-        # debe enviar un cuerpo que aparente forzar el inicio.
+    def test_add_torrent_force_start_falls_back_to_normal_add_when_webapi_unsupported(self):
         for webapi_version in (b"2.11.0", b"2.11.2", b"2.11.3"):
             with self.subTest(webapi_version=webapi_version):
                 self.server.routes.clear()
@@ -689,21 +687,36 @@ class AddTorrentTests(_ServerTestCase):
                 self.route("POST", "/api/v2/torrents/add", 200, b"Ok.")
                 client = QBittorrentClient(self.base_url)
 
-                with self.assertRaises(QBittorrentError) as caught:
-                    client.add_torrent(b"x", "a.torrent", "/dest", force_start=True)
+                applied = client.add_torrent(
+                    b"x", "a.torrent", "/dest", force_start=True
+                )
 
-                message = str(caught.exception)
-                self.assertIn("2.11.4", message)
-                self.assertIn("5.1", message)
-                self.assertEqual(self.paths(), ["/api/v2/app/webapiVersion"])
+                self.assertFalse(applied)
+                self.assertEqual(
+                    self.paths(),
+                    ["/api/v2/app/webapiVersion", "/api/v2/torrents/add"],
+                )
+                names = [
+                    name for name, _filename, _content_type, _value
+                    in _multipart_parts(getattr(self.server, "requests")[-1])
+                ]
+                self.assertEqual(names, ["savepath", "autoTMM", "torrents"])
 
-    def test_add_torrent_force_start_rejects_non_v2_webapi(self):
+    def test_add_torrent_force_start_falls_back_for_non_v2_webapi(self):
         self.route("GET", "/api/v2/app/webapiVersion", 200, b"3.0.0")
         self.route("POST", "/api/v2/torrents/add", 200, b"Ok.")
         client = QBittorrentClient(self.base_url)
-        with self.assertRaises(QBittorrentError):
+        self.assertFalse(
             client.add_torrent(b"x", "a.torrent", "/dest", force_start=True)
-        self.assertEqual(self.paths(), ["/api/v2/app/webapiVersion"])
+        )
+        self.assertEqual(
+            self.paths(), ["/api/v2/app/webapiVersion", "/api/v2/torrents/add"]
+        )
+        names = [
+            name for name, _filename, _content_type, _value
+            in _multipart_parts(getattr(self.server, "requests")[-1])
+        ]
+        self.assertEqual(names, ["savepath", "autoTMM", "torrents"])
 
     def test_add_torrent_force_start_rechecks_webapi_before_each_post(self):
         self.route("GET", "/api/v2/app/version", 200, b"v5.1.0")
@@ -712,7 +725,7 @@ class AddTorrentTests(_ServerTestCase):
         client = QBittorrentClient(self.base_url)
         client.capabilities()
 
-        self.assertIsNone(
+        self.assertTrue(
             client.add_torrent(b"x", "a.torrent", "/dest", force_start=True)
         )
         # La versión cacheada por capabilities() no se reutiliza: el mismo URL
@@ -722,24 +735,27 @@ class AddTorrentTests(_ServerTestCase):
         )
         self.assertEqual(self.paths()[-1], "/api/v2/torrents/add")
 
-    def test_add_torrent_force_start_refuses_after_same_url_downgrade(self):
+    def test_add_torrent_force_start_falls_back_after_same_url_downgrade(self):
         self.route("GET", "/api/v2/app/version", 200, b"v5.1.0")
         self.route("GET", "/api/v2/app/webapiVersion", 200, b"2.11.4")
         self.route("POST", "/api/v2/torrents/add", 200, b"Ok.")
         client = QBittorrentClient(self.base_url)
         client.capabilities()
 
-        # Bajo la misma URL el servidor pasa a 2.11.2 (qBittorrent 5.0.x),
-        # que ignora `forced` en silencio.
+        # La versión cacheada era compatible, pero bajo la misma URL el
+        # servidor vuelve a 2.11.2; el archivo se envía sin forzar.
         self.route("GET", "/api/v2/app/webapiVersion", 200, b"2.11.2")
-        with self.assertRaises(QBittorrentError) as caught:
+        self.assertFalse(
             client.add_torrent(b"x", "a.torrent", "/dest", force_start=True)
-
-        self.assertIn("2.11.4", str(caught.exception))
-        self.assertEqual(
-            self.paths().count("/api/v2/app/webapiVersion"), 2
         )
-        self.assertNotIn("/api/v2/torrents/add", self.paths())
+
+        self.assertEqual(self.paths().count("/api/v2/app/webapiVersion"), 2)
+        self.assertEqual(self.paths()[-1], "/api/v2/torrents/add")
+        names = [
+            name for name, _filename, _content_type, _value
+            in _multipart_parts(getattr(self.server, "requests")[-1])
+        ]
+        self.assertEqual(names, ["savepath", "autoTMM", "torrents"])
 
     def test_add_torrent_force_start_allows_same_url_upgrade(self):
         self.route("GET", "/api/v2/app/version", 200, b"v5.0.1")
@@ -751,7 +767,7 @@ class AddTorrentTests(_ServerTestCase):
         # El servidor se actualizó bajo la misma URL: la capacidad cacheada
         # obsoleta no debe bloquear el POST forzado.
         self.route("GET", "/api/v2/app/webapiVersion", 200, b"2.11.4")
-        self.assertIsNone(
+        self.assertTrue(
             client.add_torrent(b"x", "a.torrent", "/dest", force_start=True)
         )
         self.assertEqual(

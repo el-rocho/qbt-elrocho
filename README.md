@@ -93,7 +93,7 @@ La copia puede contener rutas y direcciones personales. La configuración se cop
 - Quitar revisiones de la lista no borra los `.torrent` originales. La aplicación tampoco mueve ni borra tus descargas existentes.
 - Un envío requiere tu confirmación. Los envíos correctos quedan bloqueados frente a reenvíos desde la aplicación, incluso si el torrent ya no está en qBittorrent.
 - La contraseña y la sesión no se guardan en disco. Si el servidor exige credenciales, tendrás que volver a comprobar el acceso al abrir la aplicación; por ello, la consulta automática al inicio puede fallar hasta que inicies sesión.
-- **Forzar inicio (F)** es opcional y está desactivado por defecto. Los nuevos torrents enviados con esta opción ignoran la cola y los límites de ratio y tiempo de siembra, por lo que pueden compartir indefinidamente. No modifica torrents existentes. Requiere qBittorrent 5.1 o posterior y compatibilidad de su API.
+- **Forzar inicio (F)** es opcional y está desactivado por defecto. Los nuevos torrents enviados con esta opción ignoran la cola y los límites de ratio y tiempo de siembra, por lo que pueden compartir indefinidamente. No modifica torrents existentes. Requiere qBittorrent 5.1 o posterior y compatibilidad de su API; si no está disponible, los torrents se envían normalmente y la aplicación lo avisa.
 
 ## Límites y más información
 

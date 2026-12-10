@@ -495,10 +495,11 @@ velocidad se siguen aplicando.
 No modifica ningún torrent ya existente en el servidor. Antes de cada `POST`
 forzado la aplicación consulta de nuevo la versión de Web API, porque el mismo
 URL puede haberse actualizado, degradado o pasar a otra instalación. La Web API
-debe ser 2.11.4 o superior (qBittorrent 5.1+): si es anterior o la consulta falla
-(401, red o respuesta inválida), no se envía ese torrent y el intento se registra
-como error, sin presentarlo como éxito ni desmarcar la fila. El valor se congela
-al confirmar el lote y no cambia aunque se modifique después.
+debe ser 2.11.4 o superior (qBittorrent 5.1+): si la versión no admite el inicio
+forzado, el torrent se envía con el comportamiento normal y se muestra un aviso;
+si falla la consulta (401, red o respuesta inválida), no se envía y el intento se
+registra como error, sin presentarlo como éxito ni desmarcar la fila. El valor se
+congela al confirmar el lote y no cambia aunque se modifique después.
 
 El envío necesita una conexión configurada y, si el servidor la exige, la sesión
 iniciada. Sin conexión o sin filas marcadas, el botón no envía nada y lo indica.

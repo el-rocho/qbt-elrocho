@@ -1666,13 +1666,15 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(question.call_args[0][1], "Enviar a qBitTorrent")
         self.assertEqual(question.call_args[0][1], self.window.send_button.text())
         prompt = question.call_args[0][2]
-        self.assertIn("«Forzar inicio» está activado", prompt)
-        self.assertIn("marcha forzada", prompt)
-        self.assertIn("ya existentes en el servidor no se modifican", prompt)
-        self.assertIn("límites de ratio y de tiempo de siembra", prompt)
-        self.assertIn("compartir indefinidamente", prompt)
-        self.assertIn("no ignora los límites de velocidad", prompt)
-        self.assertNotIn("sin respetar la cola ni los límites de velocidad", prompt)
+        expected_warning = (
+            "«Forzar inicio» está activado.\n\n"
+            "qBitTorrent ignorará la cola y los límites de ratio y de tiempo de "
+            "siembra, por lo que pueden compartir indefinidamente; no ignora "
+            "los límites de velocidad."
+        )
+        self.assertIn(expected_warning, prompt)
+        self.assertNotIn("ATENCIÓN:", prompt)
+        self.assertNotIn("si no la admite, ese torrent no se envía", prompt)
 
         posts = [r for r in self.requests() if r["method"] == "POST"]
         self.assertEqual(len(posts), 1)
@@ -1715,10 +1717,9 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(len(posts), 1)
         self.assertIn(b'name="forced"\r\n\r\ntrue\r\n', posts[0]["body"])
 
-    def test_send_force_start_without_server_support_sends_nothing_and_audits_error(self):
+    def test_send_force_start_without_server_support_sends_normally_and_warns(self):
         self.window.local_group.force_start_check.setChecked(True)
         self._import_included()
-        # qBittorrent 5.0.x (WebAPI 2.11.2) ignora `forced`: ni un POST.
         self.route("/api/v2/app/webapiVersion", "2.11.2")
         self.route("/api/v2/torrents/add", "Ok.")
         with mock.patch("qbt.app.QMessageBox.question",
@@ -1727,17 +1728,28 @@ class MainWindowTests(unittest.TestCase):
             self.assertTrue(wait_until(lambda: not self.window.busy))
 
         posts = [r for r in self.requests() if r["method"] == "POST"]
-        self.assertEqual(posts, [])
+        self.assertEqual(len(posts), 1)
+        self.assertNotIn(b'name="forced"', posts[0]["body"])
+        self.assertNotIn(b'name="stopped"', posts[0]["body"])
         catalog = self.window.local_group._catalog
         assert catalog is not None
         sends = catalog.list_sends()
         self.assertEqual(len(sends), 1)
-        self.assertEqual(sends[0].result, "error")
-        self.assertIn("inicio forzado", sends[0].message)
-        self.assertIn("2.11.4", sends[0].message)
-        # El fallo no se presenta como éxito ni desmarca la fila.
-        self.assertTrue(self.window.local_group._records[0].included)
-        self.assertNotIn("Enviado", self.window.local_status_label.text())
+        self.assertEqual(sends[0].result, "ok")
+        self.assertEqual(self.window.local_group._records[0].included, False)
+        self.assertIn("no ha podido configurarse en el servidor", sends[0].message)
+        self.assertIn("versión Web API no lo permite", sends[0].message)
+        self.info_mock.assert_called_once()
+        _parent, title, text = self.info_mock.call_args.args
+        self.assertEqual(title, "Envío realizado")
+        self.assertIn("1 archivo enviado.", text)
+        self.assertIn(
+            "«Forzar inicio» está activado pero no ha podido configurarse "
+            "en el servidor, la actual versión Web API no lo permite.",
+            text,
+        )
+        self.assertIn("- DEMO Serie", text)
+        self.assertIn("no ha podido configurarse", self.window.local_status_label.text())
 
     def test_send_force_start_uses_server_version_even_if_cached_capabilities_are_old(self):
         self.window.local_group.force_start_check.setChecked(True)
@@ -1788,15 +1800,17 @@ class MainWindowTests(unittest.TestCase):
             ["/api/v2/app/webapiVersion"],
         )
         posts = [r for r in self.requests() if r["method"] == "POST"]
-        self.assertEqual(posts, [])
+        self.assertEqual(len(posts), 1)
+        self.assertNotIn(b'name="forced"', posts[0]["body"])
+        self.assertNotIn(b'name="stopped"', posts[0]["body"])
         catalog = self.window.local_group._catalog
         assert catalog is not None
         sends = catalog.list_sends()
         self.assertEqual(len(sends), 1)
-        self.assertEqual(sends[0].result, "error")
-        self.assertIn("2.11.4", sends[0].message)
-        self.assertTrue(self.window.local_group._records[0].included)
-        self.assertNotIn("Enviado", self.window.local_status_label.text())
+        self.assertEqual(sends[0].result, "ok")
+        self.assertIn("versión Web API no lo permite", sends[0].message)
+        self.assertFalse(self.window.local_group._records[0].included)
+        self.assertIn("no ha podido configurarse", self.window.local_status_label.text())
 
     def test_send_force_start_auth_failure_before_post_sends_nothing(self):
         self.window.local_group.force_start_check.setChecked(True)

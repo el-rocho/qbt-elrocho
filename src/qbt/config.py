@@ -98,9 +98,8 @@ class AppConfig:
     connection_mode: str = "offline"
     setup_completed: bool = False
     query_on_startup: bool = True
-    # Si es True, cada envío se añade con inicio forzado (salta la cola y los
-    # límites de ratio/tiempo de siembra, no los de velocidad); False usa el
-    # comportamiento normal de qBittorrent.
+    # Si es True, solicita inicio forzado cuando la Web API lo admite; si no,
+    # se añade con el comportamiento normal de qBittorrent.
     force_start: bool = False
     # Valor por defecto recordado para cada modo conectado; vacío significa
     # usar la sugerencia de fábrica de ese modo.
