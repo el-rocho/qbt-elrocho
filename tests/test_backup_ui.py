@@ -125,10 +125,15 @@ class BackupUiTests(unittest.TestCase):
         self.assertEqual(len(created), 1)
         backup_dir = created[0]
         self.assertIn(str(backup_dir), text)
-        self.assertIn(str(self.config_path), text)
-        self.assertIn(str(self.catalog_path), text)
-        self.assertIn("no incluye", text.lower())
-        self.assertNotIn("sin contraseñas", text.lower())
+        self.assertIn("- configuración válida (config.json).", text)
+        self.assertIn(
+            "- catálogo (catalog.sqlite3) con 0 revisiones y 0 envíos auditados.",
+            text,
+        )
+        self.assertIn("No incluye archivos .torrent ni descargas.", text)
+        self.assertNotIn(str(self.config_path), text)
+        self.assertNotIn(str(self.catalog_path), text)
+        self.assertNotIn("Restaurar copia", text)
         self.assertTrue((backup_dir / "manifest.json").is_file())
         self.assertTrue((backup_dir / "config.json").is_file())
         self.assertTrue((backup_dir / "catalog.sqlite3").is_file())

@@ -710,13 +710,9 @@ class LocalReviewPanel(QGroupBox):
         self.search_row.addWidget(self.search_label)
         self.search_row.addWidget(self.search_edit, 4)
         self.search_row.addWidget(self.search_clear_button)
-        self.search_row.addStretch(1)
         self.search_row.addWidget(self.status_filter)
-        self.search_row.addStretch(1)
         self.search_row.addWidget(self.type_filter)
-        self.search_row.addStretch(1)
         self.search_row.addWidget(self.date_filter)
-        self.search_row.addStretch(1)
         layout.addLayout(self.search_row)
 
         # Fila 3: contador y mensajes informativos, sobre la tabla.

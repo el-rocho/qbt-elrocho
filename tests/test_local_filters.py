@@ -819,9 +819,9 @@ class LocalFilterTests(unittest.TestCase):
         self.assertLess(group.add_button.geometry().left(), group.send_button.geometry().left())
         self.assertGreater(group.send_button.geometry().left(), group.button_row.geometry().center().x())
 
-    def test_filters_are_equally_spaced_to_the_right_of_search(self):
+    def test_filters_are_equally_spaced_after_clear_at_wide_window_size(self):
         window = self.window()
-        window.resize(window.sizeHint().expandedTo(window.minimumSizeHint()))
+        window.resize(1400, max(800, window.sizeHint().height()))
         window.show()
         QApplication.processEvents()
         group = window.local_group
@@ -834,12 +834,17 @@ class LocalFilterTests(unittest.TestCase):
         self.assertGreater(group.status_filter.mapTo(group, QPoint(0, 0)).x(),
                            group.search_clear_button.geometry().right())
         gaps = [
-            controls[index + 1].geometry().left() - controls[index].geometry().right()
-            for index in range(len(controls) - 1)
+            controls[0].geometry().left() - group.search_clear_button.geometry().right(),
+            *[
+                controls[index + 1].geometry().left() - controls[index].geometry().right()
+                for index in range(len(controls) - 1)
+            ],
         ]
-        self.assertGreater(gaps[0], 0)
-        self.assertLessEqual(abs(gaps[0] - gaps[1]), 4,
-                             f"huecos desiguales: {gaps}")
+        self.assertTrue(all(gap > 0 for gap in gaps))
+        self.assertLessEqual(max(gaps) - min(gaps), 4,
+                             f"huecos desiguales tras Limpiar: {gaps}")
+        self.assertLessEqual(max(gaps), 20,
+                             f"los filtros se expanden con la ventana: {gaps}")
 
     def test_counter_is_not_crowded_into_the_filter_row(self):
         window = self.window()

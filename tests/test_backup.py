@@ -132,21 +132,25 @@ class BackupContentsTests(BackupTempDir):
         self.assertEqual(by_name["config.json"]["valid_json"], True)
         self.assertEqual(by_name["config.json"]["valid_config"], True)
 
-    def test_summary_is_singular_and_describes_the_restore_flow(self):
+    def test_summary_is_compact_and_matches_requested_format(self):
         self.write_config()
-        self.write_catalog(rows=1, sends=1)
+        self.write_catalog(rows=2, sends=1)
 
-        text = self.run_backup().summary()
+        result = self.run_backup()
 
-        self.assertIn("1 revisión", text)
-        self.assertIn("1 envío auditado", text)
-        self.assertIn("Restaurar copia", text)
-        self.assertIn("siguiente arranque", text)
-        self.assertIn(".torrent", text)
-        # Texto cautelar: no promete que la copia esté libre de credenciales.
-        self.assertNotIn("sin contraseñas", text)
-        self.assertNotIn("no incluye contraseñas", text)
-        self.assertIn("revise", text.lower())
+        expected = "\n".join((
+            "Copia creada en: ",
+            "",
+            str(result.path),
+            "",
+            "Incluye: ",
+            "",
+            "- configuración válida (config.json).",
+            "- catálogo (catalog.sqlite3) con 2 revisiones y 1 envío auditado.",
+            "",
+            "No incluye archivos .torrent ni descargas.",
+        ))
+        self.assertEqual(result.summary(), expected)
 
     def test_backup_copy_is_a_readable_catalog_with_same_version(self):
         self.write_catalog(rows=3, sends=0)

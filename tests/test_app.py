@@ -1070,15 +1070,48 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn("/library/Show", dict(index.failures))
 
     def test_batch_error_reports_omitted_and_sanitizes_server_message(self):
+        self.window._batch_title = self.window.send_button.text()
         self.window._batch_total = 2
         self.window._batch_outcomes = [(False, "send:/tmp/ejemplo.torrent", "fallo\n\u202edetalle")]
         self.window._finish_batch()
         assert self.window._last_issue is not None
         _title, summary, details = self.window._last_issue
+        self.assertEqual(_title, "Error al enviar archivos")
         self.assertIn("1 de 2", summary)
         self.assertIn("1 sin intentar", summary)
+        self.assertIn("No se pudieron enviar 1 de 2 archivos", summary)
+        self.assertIn("Comprueba la conexión", summary)
         self.assertNotIn("\u202e", details)
         self.assertIn(r"\n", details)
+
+    def test_successful_send_batch_lists_titles_not_filenames(self):
+        first = "/tmp/serie-01.torrent"
+        second = "/tmp/pelicula-02.torrent"
+        self.window._batch_title = self.window.send_button.text()
+        self.window._batch_total = 2
+        self.window._batch_outcomes = [
+            (True, f"send:{first}", "Serie del bosque → /descargas/series"),
+            (True, f"send:{second}", "La película → /descargas/peliculas"),
+        ]
+        self.window._send_records = {
+            first: mock.Mock(title="Serie del bosque"),
+            second: mock.Mock(title="La película"),
+        }
+
+        with mock.patch.object(QMessageBox, "information") as information:
+            self.window._finish_batch()
+
+        _parent, title, text = information.call_args.args
+        self.assertEqual(title, "Envío realizado")
+        expected = "\n".join((
+            "2 archivos enviados.",
+            "",
+            "- Serie del bosque",
+            "- La película",
+        ))
+        self.assertEqual(text, expected)
+        self.assertNotIn(".torrent", text)
+        self.assertNotIn("/descargas", text)
 
     def test_batch_skipping_many_blocked_sends_is_iterative(self):
         total = 1500  # supera el límite de recursión de Python

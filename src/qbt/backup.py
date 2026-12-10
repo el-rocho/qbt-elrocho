@@ -116,17 +116,15 @@ class BackupResult:
     catalog_source: str | None = None
 
     def summary(self) -> str:
-        """Texto breve y verificable, sin prometer una restauración."""
-        lines = [f"Copia creada en: {self.path}"]
+        """Texto compacto con la ruta y el contenido verificado de la copia."""
+        lines = ["Copia creada en: ", "", str(self.path), "", "Incluye: ", ""]
         if self.config_included:
             estado = (
                 "configuración válida"
                 if self.config_valid
-                else "configuración copiada tal cual (no se pudo cargar)"
+                else "configuración copiada, pero no válida"
             )
-            lines.append(f"Incluye: {estado} (config.json).")
-            if self.config_source:
-                lines.append(f"Origen: {self.config_source}")
+            lines.append(f"- {estado} (config.json).")
         if self.catalog_included:
             records = (
                 "1 revisión" if self.record_count == 1
@@ -137,24 +135,11 @@ class BackupResult:
                 else f"{self.send_count} envíos auditados"
             )
             lines.append(
-                f"Incluye: catálogo (catalog.sqlite3) con {records} y {sends}."
+                f"- catálogo (catalog.sqlite3) con {records} y {sends}."
             )
-            if self.catalog_source:
-                lines.append(f"Origen: {self.catalog_source}")
         if not self.config_included and not self.catalog_included:
-            # ``create_backup`` no publica una copia sin datos; esta rama solo
-            # protege a futuros consumidores que construyan el resultado a mano.
-            lines.append("No había configuración ni catálogo en disco.")
-        lines.append(
-            "No incluye archivos .torrent ni descargas. " + CONFIG_CAUTION
-        )
-        if self.warnings:
-            lines.extend(f"Aviso: {warning}" for warning in self.warnings)
-        lines.append(
-            "Puede preparar su restauración con «Restaurar copia»: se aplicará "
-            "en el siguiente arranque, con la aplicación cerrada. Revise antes "
-            "las rutas de .torrent y descargas, que no se copian ni se revierten."
-        )
+            lines.append("- No se copiaron datos.")
+        lines.extend(("", "No incluye archivos .torrent ni descargas."))
         return "\n".join(lines)
 
 

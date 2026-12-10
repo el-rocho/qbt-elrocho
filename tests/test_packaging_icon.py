@@ -26,6 +26,17 @@ class PackagingIconTests(unittest.TestCase):
         for shortcut in shortcuts:
             self.assertIn('IconFilename: "{app}\\qbt-elrocho.ico"', shortcut)
 
+    def test_existing_installation_warning_says_user_data_is_preserved(self):
+        installer = (ROOT / "packaging/qbt-elrocho.iss").read_text(encoding="utf-8")
+        self.assertIn(
+            "La configuración y los datos actuales no se eliminarán, pero se recomienda hacer una copia de seguridad.",
+            installer,
+        )
+        self.assertNotIn(
+            "El catálogo y la configuración del usuario se conservan; se recomienda hacer una copia de seguridad antes.",
+            installer,
+        )
+
     def test_build_uses_icon_for_executable_and_installer(self):
         workflow = (ROOT / ".github/workflows/windows-installer.yml").read_text(encoding="utf-8")
         installer = (ROOT / "packaging/qbt-elrocho.iss").read_text(encoding="utf-8")

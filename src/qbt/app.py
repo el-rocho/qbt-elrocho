@@ -2534,7 +2534,8 @@ class MainWindow(QMainWindow):
         total = self._batch_total
         outcomes = self._batch_outcomes
         self._batch_outcomes = []
-        noun = "envíos" if self._batch_title == self.send_button.text() else "consultas"
+        is_send = self._batch_title == self.send_button.text()
+        noun = "envíos" if is_send else "consultas"
         if cancelled:
             if notify:
                 attempted = len(outcomes)
@@ -2556,12 +2557,24 @@ class MainWindow(QMainWindow):
         if errors:
             # Un solo diálogo con todas las rutas, sus errores reales y las
             # omisiones conocidas.
-            summary = (
-                f"{len(errors)} de {max(total, len(outcomes))} {noun} fallaron. "
-                + (f"{len(skips)} se omitieron. " if skips else "")
-                + (f"{omitted} sin intentar. " if omitted else "")
-                + "Revisa el detalle para decidir si reintentar."
-            )
+            if is_send:
+                summary = (
+                    f"No se pudieron enviar {len(errors)} de "
+                    f"{max(total, len(outcomes))} archivos. "
+                    + (f"Se omitieron {len(skips)}. " if skips else "")
+                    + (f"Quedaron {omitted} sin intentar. " if omitted else "")
+                    + "Comprueba la conexión y el acceso al servidor; consulta "
+                    "los detalles antes de volver a intentarlo."
+                )
+                issue_title = "Error al enviar archivos"
+            else:
+                summary = (
+                    f"{len(errors)} de {max(total, len(outcomes))} {noun} fallaron. "
+                    + (f"{len(skips)} se omitieron. " if skips else "")
+                    + (f"{omitted} sin intentar. " if omitted else "")
+                    + "Revisa el detalle para decidir si reintentar."
+                )
+                issue_title = "Lote completado con errores"
             details = "\n\n".join(
                 f"{self._batch_item_label(context)}\n  {_display_text(text, limit=4096)}"
                 for _ok, context, text in errors
@@ -2574,15 +2587,33 @@ class MainWindow(QMainWindow):
                 details = (details + "\n\n" if details else "") + (
                     "No se intentaron:\n" + skipped_details
                 )
-            self._show_issue_dialog(
-                "Lote completado con errores", summary, details
-            )
+            self._show_issue_dialog(issue_title, summary, details)
             return
         lines = self._aggregate_batch_outcomes(outcomes)
         if skips:
             QMessageBox.information(
                 self, "Lote completado con omisiones", "\n".join(lines)
             )
+            return
+        if is_send:
+            sent = [
+                (context, self._send_records.get(context.split(":", 1)[1]))
+                for ok, context, _text in outcomes
+                if ok is True and context.startswith("send:")
+            ]
+            count = len(sent)
+            noun = "archivo" if count == 1 else "archivos"
+            verb = "enviado" if count == 1 else "enviados"
+            titles = [
+                "- " + _display_text(record.title or "Título no disponible")
+                if record is not None
+                else "- Título no disponible"
+                for _context, record in sent
+            ]
+            text = f"{count} {noun} {verb}."
+            if titles:
+                text += "\n\n" + "\n".join(titles)
+            QMessageBox.information(self, "Envío realizado", text)
             return
         QMessageBox.information(self, "Consulta completada", "\n".join(lines))
 
