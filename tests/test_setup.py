@@ -190,30 +190,53 @@ class SetupTests(unittest.TestCase):
         self.assertIsNone(reopened._setup_dialog)
         self.assertTrue(reopened.torrents_button.isEnabled())
 
-    def test_force_start_defaults_off_and_persists_across_reopen(self):
+    def test_force_start_defaults_off_and_persists_when_toggled_in_local_files(self):
         window = self.window()
-        window.startup_query()
-        dialog = window._setup_dialog
-        assert dialog is not None
-        self.assertFalse(dialog.force_start_check.isChecked())
-        dialog.force_start_check.setChecked(True)
-        dialog.save_button.click()
+        checkbox = window.local_group.force_start_check
+        self.assertEqual(checkbox.text(), "Forzar inicio (F)")
+        self.assertFalse(checkbox.isChecked())
+
+        checkbox.setChecked(True)
         self.assertTrue(load(self.path).force_start)
 
-        # La preferencia global se conserva al reabrir la ventana.
+        # La opción se conserva al cerrar y abrir, y sigue en la revisión local.
         window.close()
         reopened = self.window()
-        with mock.patch("qbt.app.QBittorrentClient") as client:
-            reopened.startup_query()
-        client.assert_not_called()
-        reopened.connection_config_button.click()
-        assert reopened._setup_dialog is not None
-        self.assertTrue(reopened._setup_dialog.force_start_check.isChecked())
-
-        # Desmarcarla también se persiste; los envíos nuevos dejan de forzar.
-        reopened._setup_dialog.force_start_check.setChecked(False)
-        reopened._setup_dialog.save_button.click()
+        self.assertTrue(reopened.local_group.force_start_check.isChecked())
+        reopened.local_group.force_start_check.setChecked(False)
         self.assertFalse(load(self.path).force_start)
+
+    def test_force_start_toggle_reverts_when_configuration_save_fails(self):
+        from qbt.config import ConfigError
+
+        window = self.window()
+        checkbox = window.local_group.force_start_check
+        with mock.patch("qbt.app.save_config", side_effect=ConfigError("sin permiso")):
+            checkbox.setChecked(True)
+
+        self.assertFalse(checkbox.isChecked())
+        self.assertFalse(window._app_config.force_start)
+        self.assertIn("sin permiso", window.config_status_label.text())
+
+    def test_force_start_control_is_disabled_while_restore_is_prepared(self):
+        window = self.window()
+        checkbox = window.local_group.force_start_check
+        window.local_group.set_restore_locked(True)
+        self.assertFalse(checkbox.isEnabled())
+        window.local_group.set_restore_locked(False)
+        self.assertTrue(checkbox.isEnabled())
+
+    def test_force_start_remains_available_when_catalog_is_unavailable(self):
+        window = self.window()
+        group = window.local_group
+        catalog = group._catalog
+        group._catalog = None
+        try:
+            group.set_restore_locked(False)
+            self.assertTrue(group.force_start_check.isEnabled())
+        finally:
+            group._catalog = catalog
+            group.set_restore_locked(False)
 
     def test_failed_save_keeps_dialog_open_and_does_not_apply_draft(self):
         window = self.window()

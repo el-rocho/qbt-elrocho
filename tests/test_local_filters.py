@@ -424,6 +424,7 @@ class LocalFilterTests(unittest.TestCase):
         self.assertIn("fuera de los filtros", question.call_args.args[2])
         self.assertEqual(len(group._records), 2)
         group.search_clear_button.click()
+        self.assertEqual(group.type_filter.currentText(), TYPE_FILTER_SERIES)
         self.assertEqual(self.visible_names(window), [second.name, first.name])
 
     # --- filtros de estado ----------------------------------------------
@@ -788,39 +789,65 @@ class LocalFilterTests(unittest.TestCase):
         group.date_filter.setCurrentText(DATE_FILTER_ALL)
         self.assertEqual(len(self.visible_names(window)), 5)
 
-    # --- controles en la misma fila de botones ----------------------------
+    # --- filas de controles de la revisión local --------------------------
 
-    def test_filters_share_the_button_row_centred_between_groups(self):
+    def test_action_buttons_and_search_filters_are_on_separate_rows(self):
         window = self.window()
-        # La anchura recomendada depende de las fuentes y del DPI del sistema.
         window.resize(window.sizeHint().expandedTo(window.minimumSizeHint()))
         window.show()
         QApplication.processEvents()
         group = window.local_group
-        filters = group.filters_widget.geometry()
-        # Misma fila: los filtros se solapan verticalmente con los botones.
-        for button in (group.add_button, group.clear_button, group.send_button):
-            self.assertLessEqual(
-                abs(filters.center().y() - button.geometry().center().y()), 6
-            )
-        # Orden horizontal sin solapes: acciones, filtros y envío.
-        self.assertGreaterEqual(filters.left(), group.clear_button.geometry().right())
-        self.assertLessEqual(filters.right(), group.send_button.geometry().left())
-        # Centrado entre los dos grupos: huecos prácticamente iguales.
-        left_gap = filters.left() - group.clear_button.geometry().right()
-        right_gap = group.send_button.geometry().left() - filters.right()
-        self.assertGreater(left_gap, 6)
-        self.assertLessEqual(abs(left_gap - right_gap), 4,
-                             f"huecos desiguales: {left_gap} y {right_gap}")
-        # En el tamaño recomendado deben mostrarse las opciones sin recortes.
-        self.assertGreater(filters.width(), 300)
-        for combo in (group.status_filter, group.type_filter, group.date_filter):
-            self.assertGreaterEqual(combo.width(), combo.sizeHint().width())
+        layout = group.layout()
+        self.assertEqual(layout.itemAt(0).layout(), group.button_row)
+        self.assertEqual(layout.itemAt(1).layout(), group.search_row)
+        self.assertEqual(layout.itemAt(2).layout(), group.info_row)
+        self.assertIs(layout.itemAt(3).widget(), group.table)
+
+        self.assertEqual(group.add_button.text(), "Añadir archivos .torrent")
+        self.assertEqual(group.remove_button.text(), "Eliminar seleccionados")
+        self.assertEqual(group.send_button.text(), "Enviar a qBitTorrent")
+        self.assertFalse(hasattr(group, "clear_button"))
+        self.assertEqual(group.search_clear_button.text(), "Limpiar")
+
+        buttons = [
+            group.button_row.itemAt(index).widget()
+            for index in range(group.button_row.count())
+            if group.button_row.itemAt(index).widget() is not None
+        ]
+        self.assertEqual(buttons[:2], [group.add_button, group.remove_button])
+        self.assertEqual(buttons[-2:], [group.send_button, group.force_start_check])
+        self.assertLess(group.add_button.geometry().left(), group.send_button.geometry().left())
+        self.assertGreater(group.send_button.geometry().left(), group.button_row.geometry().center().x())
+
+    def test_filters_are_equally_spaced_to_the_right_of_search(self):
+        window = self.window()
+        window.resize(window.sizeHint().expandedTo(window.minimumSizeHint()))
+        window.show()
+        QApplication.processEvents()
+        group = window.local_group
+        controls = (group.status_filter, group.type_filter, group.date_filter)
+        search_y = group.search_edit.mapTo(group, QPoint(0, 0)).y() + group.search_edit.height() // 2
+        self.assertTrue(all(
+            abs(combo.mapTo(group, QPoint(0, 0)).y() + combo.height() // 2 - search_y) <= 2
+            for combo in controls
+        ))
+        self.assertGreater(group.status_filter.mapTo(group, QPoint(0, 0)).x(),
+                           group.search_clear_button.geometry().right())
+        gaps = [
+            controls[index + 1].geometry().left() - controls[index].geometry().right()
+            for index in range(len(controls) - 1)
+        ]
+        self.assertGreater(gaps[0], 0)
+        self.assertLessEqual(abs(gaps[0] - gaps[1]), 4,
+                             f"huecos desiguales: {gaps}")
 
     def test_counter_is_not_crowded_into_the_filter_row(self):
         window = self.window()
         group = window.local_group
-        self.assertNotIn(group.count_label, group.filters_widget.children())
+        self.assertNotIn(group.count_label, [
+            group.search_row.itemAt(index).widget()
+            for index in range(group.search_row.count())
+        ])
         self.assertEqual(group.count_label.text(), "Mostrando 0 de 0")
 
     def test_counter_sits_left_of_the_messages_without_overlapping_them(self):
@@ -831,7 +858,7 @@ class LocalFilterTests(unittest.TestCase):
         window.show()
         QApplication.processEvents()
         group = window.local_group
-        info_row = group.layout().itemAt(1).layout()
+        info_row = group.layout().itemAt(2).layout()
         self.assertIs(info_row.itemAt(0).widget(), group.count_label)
         self.assertIs(info_row.itemAt(1).widget(), group.status_label)
         group.status_label.setText("Mensaje de estado largo. " * 20)
@@ -896,20 +923,6 @@ class LocalFilterTests(unittest.TestCase):
         self.assertIn("Quite los filtros para verlos.", text)
         self.assertNotIn("verlo.", text)
 
-    def test_clear_all_confirmation_agrees_in_number(self):
-        path = self.root / "uno.torrent"
-        make_torrent(path, "Uno", byte=b"a")
-        window = self.window()
-        window.import_files([str(path)])
-        group = window.local_group
-        with mock.patch.object(QMessageBox, "question",
-                               return_value=QMessageBox.StandardButton.No) as question:
-            group.clear_all()
-        text = question.call_args.args[2]
-        self.assertIn("Se quitará la revisión guardada", text)
-        self.assertNotIn("las 1 revisiones", text)
-        self.assertEqual(len(group._records), 1)
-
     # --- acciones con filas ocultas --------------------------------------
 
     def test_send_confirmation_reports_rows_hidden_by_filters(self):
@@ -932,25 +945,24 @@ class LocalFilterTests(unittest.TestCase):
         self.assertIn("fuera de los filtros", text)
         self.assertEqual(question.call_count, 1)
 
-    def test_clear_all_warns_about_hidden_rows_and_keeps_them_when_cancelled(self):
-        first = self.root / "uno.torrent"
-        second = self.root / "dos.torrent"
-        make_torrent(first, "Uno", byte=b"a")
-        make_torrent(second, "Dos", byte=b"b")
+    def test_ctrl_a_with_filters_only_removes_visible_selected_rows(self):
+        movie = self.root / "DEMO.Peli.2020.torrent"
+        series = self.root / "DEMO.Serie.S02E01.torrent"
+        make_torrent(movie, "DEMO Peli 2020", byte=b"a")
+        make_torrent(series, "DEMO Serie S02E01", byte=b"b")
         window = self.window()
-        window.import_files([str(first), str(second)])
+        window.import_files([str(movie), str(series)])
         group = window.local_group
-        group.status_filter.setCurrentText(STATUS_FILTER_PENDING)
-        group.type_filter.setCurrentText(TYPE_FILTER_MOVIES)
+        group.type_filter.setCurrentText(TYPE_FILTER_SERIES)
+        self.assertEqual(window.local_table.rowCount(), 1)
+
+        QTest.keyClick(window.local_table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(len(group._selected_sources()), 1)
+        group.remove_button.click()
+
         self.assertEqual(window.local_table.rowCount(), 0)
-        with mock.patch.object(QMessageBox, "question",
-                               return_value=QMessageBox.StandardButton.No) as question:
-            group.clear_all()
-        text = question.call_args.args[2]
-        self.assertIn("2", text)
-        self.assertIn("ocultas", text)
-        self.assertEqual(len(group._records), 2)
-        self.assertEqual(window.local_table.rowCount(), 0)
+        self.assertEqual(len(group._records), 1)
+        self.assertEqual(Path(group._records[0].source), movie.resolve())
 
     def test_import_reports_files_hidden_by_active_filters(self):
         movie = self.root / "Peli 2020 1080p.torrent"

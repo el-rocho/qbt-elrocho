@@ -10,7 +10,7 @@ import unicodedata
 from PySide6.QtCore import QEvent, QRect, QStringListModel, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QGroupBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
     QProgressDialog, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -626,7 +626,8 @@ class _ReviewTable(QTableWidget):
 
 class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
-                 browser_opener=None, send_callback=None, restore_locked=False) -> None:
+                 browser_opener=None, send_callback=None, restore_locked=False,
+                 force_start=False) -> None:
         super().__init__("Archivos locales")
         self._directories = directories
         self._dir_cache = dir_cache
@@ -669,47 +670,64 @@ class LocalReviewPanel(QGroupBox):
         layout = QVBoxLayout(self)
         self.add_button = QPushButton("Añadir archivos .torrent")
         self.add_button.clicked.connect(self.choose_files)
-        self.remove_button = QPushButton("Quitar selección")
+        self.remove_button = QPushButton("Eliminar seleccionados")
         self.remove_button.clicked.connect(self.remove_selected)
-        self.clear_button = QPushButton("Limpiar todo")
-        self.clear_button.clicked.connect(self.clear_all)
-        self.send_button = QPushButton("Enviar torrents")
+        self.send_button = QPushButton("Enviar a qBitTorrent")
         self.send_button.setStyleSheet(SEND_BUTTON_QSS)
         self.send_button.clicked.connect(self._request_send)
-        # Una sola fila: acciones a la izquierda, filtros centrados entre los
-        # dos grupos de controles y envío a la derecha. Los filtros son
-        # compactos para no ensanchar la ventana ni forzar un mínimo grande:
-        # entre los dos tramos elásticos quedan con el mismo hueco a cada lado.
+        self.force_start_check = QCheckBox("Forzar inicio (F)")
+        self.force_start_check.setAccessibleName("Forzar inicio de los torrents enviados")
+        self.force_start_check.setChecked(bool(force_start))
+        self.force_start_check.setToolTip(
+            "Añade los torrents nuevos en marcha forzada: ignoran la cola y los "
+            "límites de ratio y de tiempo de siembra, así que pueden compartir "
+            "indefinidamente; no ignoran los límites de velocidad. No cambia los "
+            "torrents ya existentes en el servidor. Requiere qBitTorrent 5.1 o "
+            "superior (Web API 2.11.4); la versión se comprueba antes de cada "
+            "envío forzado y, si no la admite, no se envía."
+        )
+        # Fila 1: incorporación y eliminación a la izquierda; envío principal
+        # y su preferencia persistente al extremo derecho.
         self.button_row = QHBoxLayout()
         self.button_row.addWidget(self.add_button)
         self.button_row.addWidget(self.remove_button)
-        self.button_row.addWidget(self.clear_button)
-        self.button_row.addStretch(1)
-        self.button_row.addWidget(self._build_filters())
         self.button_row.addStretch(1)
         self.button_row.addWidget(self.send_button)
+        self.button_row.addWidget(self.force_start_check)
         layout.addLayout(self.button_row)
-        self.status_label = QLabel()
-        self.status_label.setWordWrap(True)
-        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-        # El contador va a la izquierda de los mensajes, sobre la tabla: se lee
-        # como resumen de la vista y el texto de estado conserva el resto de la
-        # fila para envolver sin quedar debajo ni solaparse con el contador.
-        info_row = QHBoxLayout()
-        info_row.addWidget(self.count_label)
-        info_row.addWidget(self.status_label, 1)
-        layout.addLayout(info_row)
-        search_row = QHBoxLayout()
-        search_row.addWidget(QLabel("Buscar:"))
+
+        # Fila 2: búsqueda primero y, a su derecha, filtros con huecos iguales.
+        self._build_filters()
+        self.search_label = QLabel("Buscar:")
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Nombre del archivo .torrent o ruta de destino")
         self.search_edit.setAccessibleName("Buscar por nombre de archivo o ruta de destino")
         self.search_edit.textChanged.connect(self._on_filters_changed)
-        search_row.addWidget(self.search_edit, 1)
-        self.search_clear_button = QPushButton("Limpiar búsqueda")
+        self.search_clear_button = QPushButton("Limpiar")
+        self.search_clear_button.setAccessibleName("Limpiar búsqueda")
         self.search_clear_button.clicked.connect(self.search_edit.clear)
-        search_row.addWidget(self.search_clear_button)
-        layout.addLayout(search_row)
+        self.search_row = QHBoxLayout()
+        self.search_row.addWidget(self.search_label)
+        self.search_row.addWidget(self.search_edit, 4)
+        self.search_row.addWidget(self.search_clear_button)
+        self.search_row.addStretch(1)
+        self.search_row.addWidget(self.status_filter)
+        self.search_row.addStretch(1)
+        self.search_row.addWidget(self.type_filter)
+        self.search_row.addStretch(1)
+        self.search_row.addWidget(self.date_filter)
+        self.search_row.addStretch(1)
+        layout.addLayout(self.search_row)
+
+        # Fila 3: contador y mensajes informativos, sobre la tabla.
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        info_row = QHBoxLayout()
+        self.info_row = info_row
+        info_row.addWidget(self.count_label)
+        info_row.addWidget(self.status_label, 1)
+        layout.addLayout(info_row)
         self.table = _ReviewTable(0, 10)
         # Propietario oculto, no registrado como celda: retirar una fila no
         # programa la destrucción de los combos que ya se movieron aquí.
@@ -821,14 +839,12 @@ class LocalReviewPanel(QGroupBox):
 
     # --- filtros de solo vista ------------------------------------------
 
-    def _build_filters(self) -> QWidget:
-        """Tres desplegables compactos en la fila de botones.
+    def _build_filters(self) -> None:
+        """Construye los filtros compactos, repartidos uniformemente en su fila.
 
         No consultan ni cambian el catálogo: solo deciden qué filas se dibujan.
-        El widget queda centrado entre el grupo de acciones y el de envío. Cada
-        desplegable usa el ancho de su opción más larga —no más— para no
-        recortar el texto ni ensanchar la ventana; si la ventana se estrecha,
-        puede reducirse hasta un mínimo y el tooltip conserva la selección.
+        Los desplegables usan el ancho de sus opciones; los espacios elásticos
+        del contenedor reparten el hueco disponible por igual entre ellos.
         """
 
         def build(items, base_tooltip, accessible_name):
@@ -887,17 +903,9 @@ class LocalReviewPanel(QGroupBox):
         self.count_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
-        self.filters_widget = QWidget()
-        self.filters_widget.setSizePolicy(QSizePolicy.Policy.Maximum,
-                                          QSizePolicy.Policy.Fixed)
-        row = QHBoxLayout(self.filters_widget)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
         for combo in (self.status_filter, self.type_filter, self.date_filter):
-            row.addWidget(combo)
             self._refresh_filter_tooltip(combo)
             combo.currentIndexChanged.connect(self._on_filters_changed)
-        return self.filters_widget
 
     def _refresh_filter_tooltip(self, combo) -> None:
         """Añade al tooltip el texto completo de la opción activa.
@@ -1379,16 +1387,16 @@ class LocalReviewPanel(QGroupBox):
         La ventana puede seguir abierta si el cierre no se completó. En ese
         estado el catálogo será sustituido en el próximo arranque, así que
         añadir, editar, quitar o enviar perdería esos cambios o los mezclaría
-        con la copia restaurada. Se deshabilitan los controles y, además, cada
-        método que escribe comprueba el bloqueo por si se invoca por código.
+        con la copia restaurada. Se deshabilitan las acciones del catálogo y
+        cada método que escribe comprueba el bloqueo por si se invoca por código.
+        La preferencia «Forzar inicio» no depende del catálogo, pero se bloquea
+        mientras la restauración esté preparada.
         """
         self._restore_locked = bool(locked)
         available = not self._restore_locked and self._catalog is not None
-        for button in (
-            self.add_button, self.remove_button, self.clear_button,
-            self.send_button,
-        ):
+        for button in (self.add_button, self.remove_button, self.send_button):
             button.setEnabled(available)
+        self.force_start_check.setEnabled(not self._restore_locked)
         self.table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
             if self._restore_locked else
@@ -2362,64 +2370,33 @@ class LocalReviewPanel(QGroupBox):
         if not selected:
             self._render()
             return
+        if len(selected) > 1:
+            scope = (
+                f" del servidor {_server_label(active)}"
+                if active else " (sin servidor)"
+            )
+            answer = QMessageBox.question(
+                self,
+                "Eliminar seleccionados",
+                f"Se eliminarán {len(selected)} revisiones{scope}. "
+                "Las revisiones de otros servidores, los archivos .torrent "
+                "originales y el historial de envíos se conservan. ¿Continuar?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         try:
-            for source, server in selected:
-                self._catalog.delete(source, server)
+            with self._catalog.batch():
+                for source, server in selected:
+                    self._catalog.delete(source, server)
         except CatalogError as exc:
-            self._error(f"No se quitó la selección; el catálogo queda intacto. {exc}")
-            return
-        self._last_save_error = None
-        self._summary()
-        if not self._reload_records():
-            return
-        self._render()
-
-    def clear_all(self) -> None:
-        """Vacía la revisión del servidor activo tras confirmar; no borra .torrent."""
-        if self._restore_locked:
-            self._error(self._restore_locked_message())
-            return
-        if self._catalog is None or not self.commit_edits():
-            return
-        # Se parte del catálogo actual, no de la copia dibujada: otra ventana
-        # pudo reasociar una fila a otro servidor. El borrado se acota por
-        # servidor en la propia sentencia SQL. Límite real: una fila nueva del
-        # mismo servidor creada entre la confirmación y el DELETE también se
-        # borra; no hay transacción compartida entre ventanas.
-        if not self._reload_records():
-            return
-        server = self._server()
-        sources = [record.source for record in self._records if record.server == server]
-        if not sources:
-            return
-        scope = f" del servidor «{server}»" if server else " (sin servidor)"
-        filtered = {record.source for record in self._filtered_records()}
-        hidden = sum(1 for source in sources if source not in filtered)
-        hidden_note = (
-            f" Incluye {hidden} oculta{'s' if hidden != 1 else ''} por los "
-            "filtros actuales: se quitarán también."
-            if hidden else ""
-        )
-        removed = (
-            f"Se quitará la revisión guardada{scope}."
-            if len(sources) == 1 else
-            f"Se quitarán las {len(sources)} revisiones guardadas{scope}."
-        )
-        answer = QMessageBox.question(
-            self,
-            "Limpiar el catálogo",
-            f"{removed}{hidden_note} "
-            "Las de otros servidores se conservan. "
-            "Los archivos .torrent del disco no se borran.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            self._catalog.clear_server(server)
-        except CatalogError as exc:
-            self._error(f"No se limpió el catálogo; queda intacto. {exc}")
+            self._error(
+                "No se confirmó la eliminación de la selección. "
+                f"{exc}"
+            )
+            if self._reload_records():
+                self._render()
             return
         self._last_save_error = None
         self._summary()

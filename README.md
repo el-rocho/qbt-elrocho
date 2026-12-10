@@ -29,7 +29,7 @@ Para conectar necesitas qBittorrent con su interfaz web (WebUI) activada y acces
 4. Pulsa **Guardar**.
 5. En **Servidor qBitTorrent → Archivos descargados → Configurar carpetas**, añade las carpetas de destino y asigna un tipo a cada una.
 
-La ventana inicial permite elegir el modo de conexión, comprobar el acceso y guardar la configuración. La dirección del servidor de la captura se ha sustituido por un ejemplo; no se muestran credenciales. **Forzar inicio** aparece activado en esta captura, pero está desactivado por defecto.
+La ventana inicial permite elegir el modo de conexión, comprobar el acceso y guardar la configuración. La dirección del servidor de la captura se ha sustituido por un ejemplo; no se muestran credenciales. **Forzar inicio** se configura en **Archivos locales**, junto a **Enviar a qBitTorrent**; está desactivado por defecto y permanece como se haya dejado hasta que lo cambies.
 
 ![Ventana de configuración inicial de qBittorrent (URL de ejemplo; sin credenciales)](docs/capturas/qbt_ui_configuracion_inicial.png)
 
@@ -48,12 +48,18 @@ Las rutas de destino son las del equipo donde se ejecuta qBittorrent, no necesar
 3. Pulsa **Añadir archivos .torrent** y selecciona los que quieras gestionar.
 4. Revisa el título, el tipo, la temporada y el destino; corrígelos si es necesario.
 5. Marca **Incluir** en los torrents que quieras enviar.
-6. Pulsa **Enviar torrents**, revisa la lista y confirma el envío.
-7. qBittorrent se encargará de descargar el contenido en los destinos elegidos.
+6. Si lo necesitas, activa o desactiva **Forzar inicio (F)**, junto a **Enviar a qBitTorrent**; la aplicación recuerda ese estado hasta que lo cambies.
+7. Pulsa **Enviar a qBitTorrent**, revisa la lista y confirma el envío.
+8. qBittorrent se encargará de descargar el contenido en los destinos elegidos.
 
-La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del archivo `.torrent` o ruta de destino y combinar la búsqueda con los filtros de estado, tipo y fecha del último envío correcto. **Limpiar búsqueda** vacía el texto sin cambiar los demás filtros. Los filtros solo cambian lo que ves: **también se envían las filas marcadas que estén ocultas**, previa confirmación.
+Para eliminar todos los archivos de la lista, limpia búsqueda y filtros, pulsa una fila,
+usa `Ctrl+A` y selecciona **Eliminar seleccionados**. La aplicación pide confirmación
+si se quitarán varias revisiones. Solo se quitan de la revisión; los archivos `.torrent`
+originales permanecen en el disco.
 
-![Archivos locales: revisión del catálogo, filtros y estado de los torrents](docs/capturas/qbt_ui_catalogo_local.png)
+La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del archivo `.torrent` o ruta de destino y combinar la búsqueda con los filtros de estado, tipo y fecha del último envío correcto. **Limpiar** vacía solo el campo de búsqueda, no los filtros. Los filtros solo cambian lo que ves: **también se envían las filas marcadas que estén ocultas**, previa confirmación.
+
+![Archivos locales: tres filas de controles, filtros y estado; Forzar inicio junto a Enviar a qBitTorrent](docs/capturas/qbt_ui_catalogo_local.png)
 
 *La confianza orienta la revisión, pero no sustituye la comprobación de la carpeta ni la confirmación del envío.*
 

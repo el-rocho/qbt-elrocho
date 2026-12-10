@@ -100,20 +100,6 @@ class ConnectionDialog(QDialog):
         self.startup_check = QCheckBox("Consultar/Actualizar al inicio")
         self.startup_check.setChecked(config.query_on_startup)
         startup_row.addWidget(self.startup_check)
-        # Preferencia global de envío: solo afecta a los torrents que se añadan
-        # con esta opción activada; nunca modifica los ya existentes.
-        self.force_start_check = QCheckBox("Forzar inicio (F)")
-        self.force_start_check.setAccessibleName("Forzar inicio de los torrents enviados")
-        self.force_start_check.setChecked(config.force_start)
-        self.force_start_check.setToolTip(
-            "Añade los torrents nuevos en marcha forzada: ignoran la cola y los "
-            "límites de ratio y de tiempo de siembra, así que pueden compartir "
-            "indefinidamente; no ignoran los límites de velocidad. No cambia los "
-            "torrents ya existentes en el servidor. Requiere qBitTorrent 5.1 o "
-            "superior (Web API 2.11.4); la versión se comprueba antes de cada "
-            "envío forzado y, si no la admite, no se envía."
-        )
-        startup_row.addWidget(self.force_start_check)
         startup_row.addStretch(1)
         layout.addLayout(startup_row)
         self.status_label = QLabel("")

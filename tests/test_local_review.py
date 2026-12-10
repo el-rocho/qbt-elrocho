@@ -83,6 +83,25 @@ class LocalReviewTests(unittest.TestCase):
             window.deleteLater()
         QApplication.processEvents()
 
+    def test_force_start_checkbox_is_next_to_send_button_in_local_files(self):
+        window = self.window()
+        panel = window.local_group
+        self.assertEqual(panel.force_start_check.text(), "Forzar inicio (F)")
+        self.assertEqual(
+            panel.force_start_check.accessibleName(),
+            "Forzar inicio de los torrents enviados",
+        )
+        widgets = [
+            panel.button_row.itemAt(index).widget()
+            for index in range(panel.button_row.count())
+            if panel.button_row.itemAt(index).widget() is not None
+        ]
+        self.assertEqual(widgets.index(panel.force_start_check), widgets.index(panel.send_button) + 1)
+        tooltip = panel.force_start_check.toolTip().lower()
+        self.assertIn("nuevos", tooltip)
+        self.assertIn("no cambia los torrents ya existentes", tooltip)
+        self.assertIn("2.11.4", tooltip)
+
     def test_identical_torrents_are_excluded_but_similar_titles_are_only_warnings(self):
         first = self.root / "DEMO.Serie.S02E01.torrent"
         duplicate = self.root / "copia.torrent"
@@ -1065,6 +1084,90 @@ class LocalReviewTests(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertTrue(other.exists())
 
+    def test_ctrl_a_and_remove_selected_deletes_all_local_rows_only(self):
+        first = self.root / "DEMO.Serie.S02E01.torrent"
+        second = self.root / "DEMO.Otra.S01E01.torrent"
+        make_torrent(first)
+        make_torrent(second, byte=b"b")
+        window = self.window()
+        window.import_files([str(first), str(second)])
+        table = window.local_table
+        table.setFocus()
+        QTest.keyClick(table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(len(window.local_group._selected_sources()), 2)
+
+        with mock.patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes,
+        ) as question:
+            window.local_group.remove_button.click()
+
+        self.assertEqual(question.call_args.args[1], "Eliminar seleccionados")
+        self.assertIn("2 revisiones", question.call_args.args[2])
+        self.assertTrue(
+            question.call_args.args[2].startswith(
+                "Se eliminarán 2 revisiones (sin servidor)."
+            )
+        )
+        self.assertIn("otros servidores", question.call_args.args[2])
+        self.assertIn("historial de envíos", question.call_args.args[2])
+        self.assertEqual(window.local_table.rowCount(), 0)
+        self.assertEqual(window.local_group._records, [])
+        self.assertTrue(first.exists())
+        self.assertTrue(second.exists())
+
+    def test_ctrl_a_bulk_remove_rolls_back_all_rows_on_partial_failure(self):
+        first = self.root / "DEMO.Serie.S02E01.torrent"
+        second = self.root / "DEMO.Otra.S01E01.torrent"
+        make_torrent(first)
+        make_torrent(second, byte=b"b")
+        window = self.window()
+        window.import_files([str(first), str(second)])
+        group = window.local_group
+        catalog = group._catalog
+        assert catalog is not None
+        table = window.local_table
+        table.setFocus()
+        QTest.keyClick(table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        real_delete = catalog.delete
+        calls = 0
+
+        def fail_second_delete(source, server):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise CatalogError("fallo simulado")
+            return real_delete(source, server)
+
+        with mock.patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes,
+        ), mock.patch.object(catalog, "delete", side_effect=fail_second_delete):
+            group.remove_button.click()
+
+        self.assertEqual(len(catalog.list_records()), 2)
+        self.assertEqual(window.local_table.rowCount(), 2)
+        self.assertIn("fallo simulado", group.status_label.text())
+
+    def test_ctrl_a_bulk_remove_can_be_cancelled(self):
+        first = self.root / "DEMO.Serie.S02E01.torrent"
+        second = self.root / "DEMO.Otra.S01E01.torrent"
+        make_torrent(first)
+        make_torrent(second, byte=b"b")
+        window = self.window()
+        window.import_files([str(first), str(second)])
+        table = window.local_table
+        table.setFocus()
+        QTest.keyClick(table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        with mock.patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.No,
+        ) as question:
+            window.local_group.remove_button.click()
+
+        self.assertEqual(question.call_args.args[1], "Eliminar seleccionados")
+        self.assertEqual(window.local_table.rowCount(), 2)
+        self.assertEqual(len(window.local_group._records), 2)
+        self.assertTrue(first.exists())
+        self.assertTrue(second.exists())
+
     def test_removed_records_do_not_reappear_on_reopen(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
@@ -1078,37 +1181,6 @@ class LocalReviewTests(unittest.TestCase):
 
         reopened = self.window()
         self.assertEqual(reopened.local_table.rowCount(), 0)
-
-    def test_clear_all_removes_everything_after_confirmation(self):
-        source = self.root / "DEMO.Serie.S02E01.torrent"
-        other = self.root / "DEMO.Otra.S01E01.torrent"
-        make_torrent(source)
-        make_torrent(other, byte=b"b")
-        window = self.window()
-        window.import_files([str(source), str(other)])
-        with mock.patch(
-            "qbt.local_review.QMessageBox.question",
-            return_value=QMessageBox.StandardButton.Yes,
-        ):
-            window.local_group.clear_all()
-
-        self.assertEqual(window.local_table.rowCount(), 0)
-        self.assertEqual(window.local_group._records, [])
-        self.assertTrue(source.exists())
-        self.assertTrue(other.exists())
-
-    def test_clear_all_cancelled_keeps_records(self):
-        source = self.root / "DEMO.Serie.S02E01.torrent"
-        make_torrent(source)
-        window = self.window()
-        window.import_files([str(source)])
-        with mock.patch(
-            "qbt.local_review.QMessageBox.question",
-            return_value=QMessageBox.StandardButton.No,
-        ):
-            window.local_group.clear_all()
-
-        self.assertEqual(window.local_table.rowCount(), 1)
 
     def test_combo_cells_do_not_duplicate_the_item_text(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
@@ -2024,32 +2096,6 @@ class LocalReviewTests(unittest.TestCase):
             len([r for r in group._catalog.list_records() if r.source == path]),
         )
 
-    def test_clear_all_removes_only_rows_of_the_active_server(self):
-        source = self.root / "DEMO.Serie.S02E01.torrent"
-        other = self.root / "DEMO.Otra.S01E01.torrent"
-        make_torrent(source)
-        make_torrent(other, byte=b"b")
-        window = self.window()
-        window.url_edit.setText("http://servidor-a")
-        window.import_files([str(source), str(other)])
-        catalog = window.local_group._catalog
-        assert catalog is not None
-        moved = next(r for r in catalog.list_records()
-                     if r.source == str(source.resolve()))
-        # Otra ventana reasoció esa ruta a otro servidor.
-        catalog.save(replace(moved, server="http://servidor-b"))
-
-        with mock.patch(
-            "qbt.local_review.QMessageBox.question",
-            return_value=QMessageBox.StandardButton.Yes,
-        ):
-            window.local_group.clear_all()
-
-        remaining = catalog.list_records()
-        self.assertEqual([r.server for r in remaining], ["http://servidor-b"])
-        self.assertEqual([r.source for r in remaining], [str(source.resolve())])
-        self.assertEqual(window.local_table.rowCount(), 0)
-
     def test_reimporting_offline_does_not_duplicate_a_review_of_a_server(self):
         # Compatibilidad sin conexión con la misma ruta: la revisión de A sigue
         # guardada, no aparece en la tabla sin conexión y reimportar el archivo
@@ -2088,7 +2134,7 @@ class LocalReviewTests(unittest.TestCase):
         assert title_item is not None
         self.assertEqual(title_item.text(), "Título de A")
 
-    def test_offline_mode_cannot_edit_uncheck_remove_or_clear_another_servers_rows(self):
+    def test_offline_mode_cannot_edit_uncheck_or_remove_another_servers_rows(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
         window = self.window()
@@ -2107,17 +2153,11 @@ class LocalReviewTests(unittest.TestCase):
         # fila alcanzan a la revisión de A.
         group._change(path, title="Intruso sin conexión")
         group._change(path, "http://servidor-a", title="Señal tardía")
-        with mock.patch(
-            "qbt.local_review.QMessageBox.question",
-            return_value=QMessageBox.StandardButton.Yes,
-        ) as question:
-            group.clear_all()
         window.local_table.selectRow(0)
         group.remove_selected()
 
         stored = next(r for r in catalog.list_records() if r.source == path)
         self.assertEqual(stored, before)
-        self.assertEqual(question.call_count, 0)
         # Sin conexión no se puede enviar una revisión de un servidor.
         self.assertIsNone(group.send_record(path))
         self.assertTrue(group.send_blocked(path))

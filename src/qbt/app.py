@@ -891,8 +891,10 @@ class MainWindow(QMainWindow):
             self._current_server, browser_opener=self._open_directory_browser,
             send_callback=self._send_torrents,
             restore_locked=self._restore_pending,
+            force_start=self._app_config.force_start,
         )
         self.local_group = local_group
+        local_group.force_start_check.toggled.connect(self._on_force_start_toggled)
         # Con una restauración preparada no se escribe en el catálogo local: se
         # sustituirá al arrancar y cualquier cambio de esta sesión se perdería.
         local_group.set_restore_locked(self._restore_pending)
@@ -1243,6 +1245,26 @@ class MainWindow(QMainWindow):
         self.config_status_label.clear()
         self.config_status_label.hide()
         return True
+
+    def _on_force_start_toggled(self, enabled: bool) -> None:
+        """Persiste la preferencia al cambiarla desde la revisión local."""
+        if enabled == self._app_config.force_start:
+            return
+        checkbox = self.local_group.force_start_check
+        if self._restore_pending:
+            self._show_config_error(
+                "No se puede cambiar «Forzar inicio» mientras haya una "
+                "restauración preparada."
+            )
+            checkbox.blockSignals(True)
+            checkbox.setChecked(self._app_config.force_start)
+            checkbox.blockSignals(False)
+            return
+        updated = replace(self._app_config, force_start=enabled)
+        if not self._store_config(updated):
+            checkbox.blockSignals(True)
+            checkbox.setChecked(self._app_config.force_start)
+            checkbox.blockSignals(False)
 
     def _open_directory_config(self) -> None:
         if self.busy or self._closing or self._config_load_error:
@@ -1867,7 +1889,7 @@ class MainWindow(QMainWindow):
             )
         answer = QMessageBox.question(
             self,
-            "Enviar torrents",
+            self.send_button.text(),
             f"{'Se enviará' if len(records) == 1 else 'Se enviarán'} "
             f"{len(records)} {'torrent' if len(records) == 1 else 'torrents'} "
             f"al servidor:\n\n{details}\n"
@@ -1959,7 +1981,7 @@ class MainWindow(QMainWindow):
             )
             for record in records
         ]
-        self._run_batch(items, "Enviar torrents", skipped=dropped)
+        self._run_batch(items, self.send_button.text(), skipped=dropped)
 
     @staticmethod
     def _unique_send_records(records):
@@ -2124,7 +2146,6 @@ class MainWindow(QMainWindow):
             self._app_config, base_url=url, connection_mode=mode,
             setup_completed=True,
             query_on_startup=dialog.startup_check.isChecked(),
-            force_start=dialog.force_start_check.isChecked(),
         )
         # El valor ajustado se recuerda como defecto de ese modo, para que
         # reaparezca la próxima vez que se elija.
@@ -2513,7 +2534,7 @@ class MainWindow(QMainWindow):
         total = self._batch_total
         outcomes = self._batch_outcomes
         self._batch_outcomes = []
-        noun = "envíos" if self._batch_title == "Enviar torrents" else "consultas"
+        noun = "envíos" if self._batch_title == self.send_button.text() else "consultas"
         if cancelled:
             if notify:
                 attempted = len(outcomes)

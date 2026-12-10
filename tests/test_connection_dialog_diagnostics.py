@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QCheckBox
 
 from qbt import connection_dialog as module
 from qbt.config import AppConfig
@@ -52,22 +52,13 @@ class ConnectionDialogDiagnosticsTests(unittest.TestCase):
         self.assertFalse(any(text.startswith("La copia incluye") for text in labels))
         self.assertEqual(dialog.later_button.text(), "Cancelar")
 
-    def test_force_start_checkbox_is_global_defaults_off_and_reflects_config(self):
-        dialog = self.dialog()
-        self.assertEqual(dialog.force_start_check.text(), "Forzar inicio (F)")
-        self.assertFalse(dialog.force_start_check.isChecked())
-        self.assertEqual(
-            dialog.force_start_check.accessibleName(),
-            "Forzar inicio de los torrents enviados",
-        )
-        # Explica el alcance: solo envíos nuevos y requiere Web API 2.11.4.
-        tooltip = dialog.force_start_check.toolTip().lower()
-        self.assertIn("nuevos", tooltip)
-        self.assertIn("no cambia los torrents ya existentes", tooltip)
-        self.assertIn("2.11.4", tooltip)
-
-        enabled = self.dialog(force_start=True)
-        self.assertTrue(enabled.force_start_check.isChecked())
+    def test_force_start_control_is_not_in_connection_dialog(self):
+        dialog = self.dialog(force_start=True)
+        self.assertFalse(hasattr(dialog, "force_start_check"))
+        self.assertFalse(any(
+            child.text() == "Forzar inicio (F)"
+            for child in dialog.findChildren(QCheckBox)
+        ))
 
     def test_diagnostic_button_replaces_the_probe_in_every_mode(self):
         dialog = self.dialog()

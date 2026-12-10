@@ -71,13 +71,7 @@ deshabilitados hasta que confirme una conexión.
    sugerencias: no son direcciones detectadas ni garantizan que el servicio esté
    disponible. En otro equipo, sustituya la X de `192.168.0.X` por la dirección
    real del ordenador o contenedor.
-3. Active o desactive **Consultar/Actualizar al inicio**. Junto a ella,
-   **Forzar inicio** decide si los torrents nuevos se añaden en marcha
-   forzada. Es una preferencia global, desmarcada por defecto y guardada con
-   el resto de la configuración: no cambia los torrents que ya existan en el
-   servidor, solo los envíos que se hagan después. Exige qBitTorrent 5.1 o
-   superior (Web API 2.11.4); con versiones anteriores la aplicación no envía
-   nada mientras la casilla siga marcada. El botón **Registros** abre el
+3. Active o desactive **Consultar/Actualizar al inicio**. El botón **Registros** abre el
    registro local de importaciones: no consulta la red, no guarda el borrador y
    sigue disponible en modo sin conexión.
 4. Pulse **Guardar**. Se conserva la configuración, sin lanzar el lote inicial en
@@ -457,10 +451,10 @@ catálogo local, los destinos ni los datos guardados en qBitTorrent. Puede segui
 editando una fila de **Archivos locales** o quitarla tras ordenarla; la acción se
 aplica al archivo seleccionado.
 
-## Enviar torrents
+## Enviar a qBitTorrent
 
 Marque «Incluir» en las filas que quiera enviar, revise el destino de cada una y
-pulse **Enviar torrents**. La aplicación pide una confirmación explícita con la
+pulse **Enviar a qBitTorrent**. La aplicación pide una confirmación explícita con la
 lista de títulos y destinos; solo se envían las filas marcadas y el simple
 marcado no aprueba ni envía nada.
 
@@ -489,21 +483,22 @@ torrent ni credenciales. Tras un envío exitoso, la fila se desmarca
 automáticamente y queda bloqueada; si el envío falla, sigue marcada para
 reintentarlo o revisarlo.
 
-**Forzar inicio.** La casilla global **Forzar inicio** de la configuración de
-conexión (desmarcada por defecto) hace que los envíos nuevos añadan
-`forced=true` y `stopped=false` a `torrents/add`: qBitTorrent los arranca en
-marcha forzada, sin respetar la cola ni los límites de ratio ni de tiempo de
-siembra, por lo que pueden compartir indefinidamente; los límites de velocidad
-se siguen aplicando. No modifica ningún torrent ya existente en el servidor;
-solo afecta a lo que se envía desde esta aplicación con la casilla activada. Si
-está marcada, la confirmación del lote lo advierte de forma explícita antes de
-enviar. Antes de cada `POST` forzado la aplicación consulta de nuevo la versión
-de Web API, porque el mismo URL puede haberse actualizado, degradado o pasar a
-otra instalación. La Web API debe ser 2.11.4 o superior (qBitTorrent 5.1+): si
-es anterior o la consulta falla (401, red o respuesta inválida), no se envía ese
-torrent y el intento se registra como error, sin presentarlo como éxito ni
-desmarcar la fila. El valor aprobado en la confirmación se conserva durante todo
-el lote aunque se cambie la casilla entretanto.
+**Forzar inicio.** La casilla **Forzar inicio (F)** está en **Archivos locales**,
+justo a la derecha de **Enviar a qBitTorrent** y desactivada por defecto. Su estado se
+guarda al cambiarlo y se mantiene hasta que el usuario vuelva a modificarlo,
+incluso al cerrar y abrir la aplicación. En cada envío se aplica el estado actual
+a los torrents de ese lote; la confirmación avisa si está activada. Los envíos
+nuevos añaden `forced=true` y `stopped=false` a `torrents/add`: qBittorrent los
+arranca en marcha forzada, sin respetar la cola ni los límites de ratio ni de
+tiempo de siembra, por lo que pueden compartir indefinidamente; los límites de
+velocidad se siguen aplicando.
+No modifica ningún torrent ya existente en el servidor. Antes de cada `POST`
+forzado la aplicación consulta de nuevo la versión de Web API, porque el mismo
+URL puede haberse actualizado, degradado o pasar a otra instalación. La Web API
+debe ser 2.11.4 o superior (qBittorrent 5.1+): si es anterior o la consulta falla
+(401, red o respuesta inválida), no se envía ese torrent y el intento se registra
+como error, sin presentarlo como éxito ni desmarcar la fila. El valor se congela
+al confirmar el lote y no cambia aunque se modifique después.
 
 El envío necesita una conexión configurada y, si el servidor la exige, la sesión
 iniciada. Sin conexión o sin filas marcadas, el botón no envía nada y lo indica.
@@ -554,9 +549,9 @@ comprobación nueva.
 para editar Tipo, Título, Temporada y Destino, y también para volver a marcarse
 «Incluir», aunque el torrent ya no aparezca en el servidor. No hay acción de
 desbloqueo. Una coincidencia remota exacta impide el reenvío, pero no la
-edición local si no consta un envío propio. Quitar la fila con **Quitar
-selección** o **Limpiar todo** no borra el historial ni el archivo `.torrent`;
-si se vuelve a añadir la misma identidad, el bloqueo continúa.
+edición local si no consta un envío propio. **Eliminar seleccionados** no borra el
+historial ni los archivos `.torrent`; si se vuelve a añadir la misma identidad,
+el bloqueo continúa.
 
 **Desincronización y errores.** El historial se relee antes de cada edición o
 envío. Utilice una sola ventana para editar y enviar: la coordinación entre
@@ -570,12 +565,12 @@ el envío. La validación manual en Windows está pendiente.
 ## Filtros de la revisión local
 
 **Implementados en el árbol de trabajo, pendientes de publicación y de validación
-manual en Windows.** La fila de botones de **Archivos locales** incluye tres
-desplegables compactos centrados entre las acciones de la izquierda y «Enviar
-torrents». Al cambiar una opción, la tabla se redibuja; a la izquierda de los
-mensajes de estado y sobre la tabla, «Mostrando N de M» resume cuántas
-revisiones del servidor activo se ven. El contador ocupa su propio espacio y no
-se superpone a esos mensajes.
+manual en Windows.** **Archivos locales** distribuye los controles en tres filas:
+primero, **Añadir archivos .torrent** y **Eliminar seleccionados** a la izquierda y
+**Enviar a qBitTorrent** a la derecha; después, búsqueda, botón **Limpiar** y los
+filtros de Estado, Tipo y Fecha, espaciados uniformemente; por último, el contador
+y los mensajes informativos. «Mostrando N de M» resume cuántas revisiones del
+servidor activo cumplen los filtros.
 
 - **Tipo:** «Todos los tipos» (por defecto), «Películas», «Series», «Libros» y
   «Otros». Filtra por la columna Tipo de la revisión, no por el tipo del
@@ -602,24 +597,32 @@ se superpone a esos mensajes.
   los seis días anteriores. Un registro nunca enviado correctamente no tiene
   fecha y no coincide cuando el filtro está activo.
 
-**Buscar:** escriba parte del nombre del archivo `.torrent` o de la ruta de destino. La tabla se actualiza al escribir, sin distinguir mayúsculas de minúsculas. **Limpiar búsqueda** borra el texto sin cambiar los desplegables. La búsqueda solo afecta al catálogo del servidor activo, no consulta archivos del disco ni del servidor.
+**Buscar:** escriba parte del nombre del archivo `.torrent` o de la ruta de destino.
+La tabla se actualiza al escribir, sin distinguir mayúsculas de minúsculas. El
+botón **Limpiar** borra solo la búsqueda; no cambia los desplegables. La búsqueda
+solo afecta al catálogo del servidor activo, no consulta archivos del disco ni del
+servidor.
 
-La búsqueda y los tres filtros se combinan con «y». Para recuperar todas las revisiones del
-servidor activo, limpie la búsqueda y devuelva cada desplegable a «Todos los estados», «Todos los
-tipos» y «Cualquier fecha». Filtrar no modifica el catálogo, el historial,
-«Incluir», los destinos ni los bloqueos, y no lanza consultas al servidor.
+La búsqueda y los tres filtros se combinan con «y». Para recuperar todas las
+revisiones del servidor activo, limpie la búsqueda y devuelva los desplegables a
+«Todos los estados», «Todos los tipos» y «Cualquier fecha». Filtrar no modifica
+el catálogo, el historial, «Incluir», los destinos ni los bloqueos, y no lanza
+consultas al servidor.
 
 **Alcance de las acciones con filtros activos.** Añadir archivos incorpora solo
 los elegidos y el panel avisa de cuántos quedaron ocultos si no cumplen los
 filtros. Editar e «Incluir» se aplican a las filas visibles seleccionadas; un
 cambio de Tipo se guarda aunque la fila deje de cumplir el filtro y desaparezca
-de la vista. **Enviar torrents** considera todas las filas marcadas del servidor
-activo, visibles u ocultas, y la confirmación indica cuántas quedan fuera del
-filtro y que también se enviarán. **Quitar selección** solo afecta a lo visible
-seleccionado, mientras que **Limpiar todo** afecta a todas las revisiones del
-servidor, también las ocultas, y su confirmación lo dice y muestra el total. Las
-consultas remotas y la consulta inicial no se filtran: calculan los estados de
-todas las revisiones. Al cambiar de servidor, la presencia y la fecha no se
+de la vista. **Enviar a qBitTorrent** considera todas las filas marcadas del
+servidor activo, visibles u ocultas, y la confirmación indica cuántas quedan fuera
+del filtro y que también se enviarán. **Eliminar seleccionados** solo elimina las
+filas seleccionadas visibles. Si se seleccionan varias, pide confirmación con el
+servidor y el número de revisiones; las de otros servidores, los archivos `.torrent`
+y el historial de envíos se conservan. Para eliminar todas las revisiones, limpie
+la búsqueda y los filtros, seleccione una fila de la tabla, pulse `Ctrl+A` y
+después **Eliminar seleccionados**; los archivos `.torrent` originales no se borran.
+Las consultas remotas y la consulta inicial no se filtran: calculan los estados
+de todas las revisiones. Al cambiar de servidor, la presencia y la fecha no se
 mezclan entre servidores.
 
 **Orden de columnas.** «Estado» va entre «Destino» e «Incluir», y la casilla de

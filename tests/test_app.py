@@ -1616,7 +1616,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(self.window.local_table.item(0, 7).flags() & Qt.ItemIsEnabled)
 
     def test_send_force_start_warns_in_confirmation_and_posts_forced_true(self):
-        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self.window.local_group.force_start_check.setChecked(True)
         self._import_included()
         self.route("/api/v2/app/webapiVersion", "2.11.4")
         self.route("/api/v2/torrents/add", "Ok.")
@@ -1630,6 +1630,8 @@ class MainWindowTests(unittest.TestCase):
         # La confirmación advierte del alcance antes de enviar nada: la marcha
         # forzada ignora la cola y los límites de ratio/tiempo de siembra, no
         # los límites de velocidad.
+        self.assertEqual(question.call_args[0][1], "Enviar a qBitTorrent")
+        self.assertEqual(question.call_args[0][1], self.window.send_button.text())
         prompt = question.call_args[0][2]
         self.assertIn("«Forzar inicio» está activado", prompt)
         self.assertIn("marcha forzada", prompt)
@@ -1659,7 +1661,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(included.checkState(), Qt.CheckState.Unchecked)
 
     def test_send_force_start_is_snapshotted_at_confirmation(self):
-        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self.window.local_group.force_start_check.setChecked(True)
         self._import_included()
         self.route("/api/v2/app/webapiVersion", "2.11.4")
         self.route("/api/v2/torrents/add", "Ok.")
@@ -1668,7 +1670,7 @@ class MainWindowTests(unittest.TestCase):
         def confirm_and_disable(*_args, **_kwargs):
             # Cambiar la preferencia con la confirmación ya abierta no debe
             # convertir el lote aprobado en un envío sin forzar.
-            window._app_config = replace(window._app_config, force_start=False)
+            window.local_group.force_start_check.setChecked(False)
             return QMessageBox.StandardButton.Yes
 
         with mock.patch("qbt.app.QMessageBox.question",
@@ -1681,7 +1683,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn(b'name="forced"\r\n\r\ntrue\r\n', posts[0]["body"])
 
     def test_send_force_start_without_server_support_sends_nothing_and_audits_error(self):
-        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self.window.local_group.force_start_check.setChecked(True)
         self._import_included()
         # qBittorrent 5.0.x (WebAPI 2.11.2) ignora `forced`: ni un POST.
         self.route("/api/v2/app/webapiVersion", "2.11.2")
@@ -1705,7 +1707,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertNotIn("Enviado", self.window.local_status_label.text())
 
     def test_send_force_start_uses_server_version_even_if_cached_capabilities_are_old(self):
-        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self.window.local_group.force_start_check.setChecked(True)
         # La capacidad comprobada antes decía 5.0.3, pero el servidor se
         # actualizó bajo la misma URL: el precheck obsoleto no debe bloquear.
         self.window._capabilities = ServerCapabilities(
@@ -1732,7 +1734,7 @@ class MainWindowTests(unittest.TestCase):
         )
 
     def test_send_force_start_rechecks_server_version_even_if_cached_capabilities_are_new(self):
-        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self.window.local_group.force_start_check.setChecked(True)
         # La capacidad cacheada decía 2.11.4, pero bajo la misma URL el
         # servidor pasó a 2.11.2, que ignora `forced` en silencio.
         self.window._capabilities = ServerCapabilities(
@@ -1764,7 +1766,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertNotIn("Enviado", self.window.local_status_label.text())
 
     def test_send_force_start_auth_failure_before_post_sends_nothing(self):
-        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self.window.local_group.force_start_check.setChecked(True)
         self._import_included()
         self.route("/api/v2/app/webapiVersion", b"", status=401)
         self.route("/api/v2/torrents/add", "Ok.")
@@ -1780,7 +1782,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn("Error", self.window.local_status_label.text())
 
     def test_send_force_start_queries_version_before_each_sequential_post(self):
-        self.window._app_config = replace(self.window._app_config, force_start=True)
+        self.window.local_group.force_start_check.setChecked(True)
         self._import_included()
         self._import_included("DEMO.Serie.S02E02.torrent", byte=b"b")
         self.route("/api/v2/app/webapiVersion", "2.11.4")

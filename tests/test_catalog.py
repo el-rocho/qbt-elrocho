@@ -163,16 +163,6 @@ class CatalogMemoryTests(unittest.TestCase):
         self.assertTrue(catalog.delete("a.torrent", server="http://servidor-b"))
         self.assertEqual(catalog.list_records(), [])
 
-    def test_clear_server_removes_only_that_servers_rows(self):
-        catalog = Catalog(":memory:")
-        self.addCleanup(catalog.close)
-        catalog.save(record("a.torrent", server="http://servidor-a"))
-        catalog.save(record("b.torrent", info_hash_v1="c" * 40, server="http://servidor-a"))
-        catalog.save(record("c.torrent", info_hash_v1="d" * 40, server="http://servidor-b"))
-
-        self.assertEqual(catalog.clear_server("http://servidor-a"), 2)
-        self.assertEqual([item.source for item in catalog.list_records()], ["c.torrent"])
-
 
 class CatalogServerIsolationTests(unittest.TestCase):
     """La misma ruta de origen no puede mezclarse entre servidores."""

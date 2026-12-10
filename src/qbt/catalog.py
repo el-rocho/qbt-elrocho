@@ -751,23 +751,6 @@ class Catalog:
             raise CatalogError(f"No se pudo eliminar {source}: {exc}") from None
         return cursor.rowcount > 0
 
-    def clear_server(self, server: str) -> int:
-        """Elimina los registros del servidor indicado y devuelve cuántos había.
-
-        Es un ``DELETE`` acotado por servidor: «Limpiar todo» no debe borrar
-        filas que otra ventana reasoció a otro servidor desde el último dibujo.
-        """
-        self._ensure_open()
-        if not isinstance(server, str):
-            raise CatalogError("El campo server debe ser texto")
-        try:
-            cursor = self._run_write(
-                "DELETE FROM records WHERE server = ?", (server,)
-            )
-        except sqlite3.Error as exc:
-            raise CatalogError(f"No se pudo limpiar el servidor: {exc}") from None
-        return cursor.rowcount
-
     def update_import_state(
         self, source: str, server: str, info_hash_v1: str | None,
         info_hash_v2: str | None, error: str, included: bool = False,
