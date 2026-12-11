@@ -1733,35 +1733,36 @@ class LocalReviewTests(unittest.TestCase):
         window.local_group.refresh()
         return source, window, record
 
-    def test_sent_record_is_unchecked_and_blocked_without_remote_query(self):
+    def test_sent_record_blocks_resend_and_location_but_allows_metadata_without_query(self):
         _source, window, _record = self._sent_window()
         table = window.local_table
         self.assertEqual(self._status_text(window), "Sin comprobar")
         self.assertEqual(table.item(0, 7).checkState(), Qt.Unchecked)
         self.assertFalse(table.item(0, 7).flags() & Qt.ItemIsEnabled)
-        self.assertFalse(table.item(0, 2).flags() & Qt.ItemIsEditable)
-        self.assertFalse(table.item(0, 3).flags() & Qt.ItemIsEditable)
-        self.assertFalse(table.cellWidget(0, 1).isEnabled())
+        self.assertTrue(table.item(0, 2).flags() & Qt.ItemIsEditable)
+        self.assertTrue(table.item(0, 3).flags() & Qt.ItemIsEditable)
+        self.assertTrue(table.cellWidget(0, 1).isEnabled())
         self.assertFalse(table.cellWidget(0, 5).isEnabled())
         self.assertEqual(window.local_group.included_records(), [])
         window.local_group._render()
 
-    def test_edit_and_include_attempts_on_sent_record_are_rejected(self):
+    def test_sent_metadata_can_be_edited_but_include_and_unchecked_destination_are_rejected(self):
         _source, window, record = self._sent_window()
         group = window.local_group
         group._change(record.source, title="Título cambiado", season=9)
         group._change(record.source, included=True)
         group._choose_destination(record.source, "/otra/ruta")
-        # La interfaz tampoco deja abrir una edición ni marcar la casilla.
-        window.local_table.item(0, 2).setText("Intento por tabla")
+        # Corregir metadatos no autoriza reenvío ni modifica el historial.
+        window.local_table.item(0, 2).setText("Edición por tabla")
         window.local_table.item(0, 7).setCheckState(Qt.Checked)
         saved = next(r for r in group._records if r.source == record.source)
-        self.assertEqual(saved.title, record.title)
-        self.assertEqual(saved.season, record.season)
+        self.assertEqual(saved.title, "Edición por tabla")
+        self.assertEqual(saved.season, 9)
         self.assertEqual(saved.destination, record.destination)
         self.assertFalse(saved.included)
         self.assertIn("se envió", group.status_label.text().lower())
-        self.assertEqual(window.local_table.item(0, 2).text(), record.title)
+        self.assertEqual(group._catalog.list_sends()[0].title, record.title)
+        self.assertEqual(window.local_table.item(0, 2).text(), "Edición por tabla")
         self.assertEqual(window.local_table.item(0, 7).checkState(), Qt.Unchecked)
 
     def test_sent_record_refreshes_present_absent_and_unreliable(self):
@@ -1772,18 +1773,19 @@ class LocalReviewTests(unittest.TestCase):
         window._fill_torrents([])
         self.assertEqual(self._status_text(window), "Enviado · ausente")
         self.assertNotIn("ausente", window.local_table.item(0, 8).text().lower())
-        # Ausente no significa desbloqueado: el historial sigue impidiendo
-        # editar y reenviar.
+        # Ausente permite corregir el catálogo, pero no reenviar.
         self.assertTrue(window.local_group._send_locked(record))
         title_item = window.local_table.item(0, 2)
         checkbox = window.local_table.item(0, 7)
         assert title_item is not None and checkbox is not None
-        self.assertFalse(title_item.flags() & Qt.ItemFlag.ItemIsEditable)
+        self.assertTrue(title_item.flags() & Qt.ItemFlag.ItemIsEditable)
+        self.assertTrue(window.local_table.cellWidget(0, 5).isEnabled())
         self.assertFalse(checkbox.flags() & Qt.ItemFlag.ItemIsEnabled)
         # Una consulta fallida no puede convertir la ausencia en un hecho.
         window.local_group.set_remote_unreliable()
         self.assertEqual(self._status_text(window), "Sin comprobar")
-        self.assertFalse(window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
+        self.assertTrue(window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
+        self.assertFalse(window.local_table.cellWidget(0, 5).isEnabled())
 
     def test_successful_send_does_not_assert_presence_without_a_remote_query(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
@@ -1802,7 +1804,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertTrue(window.local_group._send_locked(record))
         title_item = window.local_table.item(0, 2)
         assert title_item is not None
-        self.assertFalse(title_item.flags() & Qt.ItemFlag.ItemIsEditable)
+        self.assertTrue(title_item.flags() & Qt.ItemFlag.ItemIsEditable)
 
     def test_remote_entry_without_full_identity_cannot_prove_absence(self):
         source, window, _record = self._sent_window()
@@ -1858,7 +1860,7 @@ class LocalReviewTests(unittest.TestCase):
         fake_v1 = replace(record, info_hash_v1=v2[:40], info_hash_v2=None)
         self.assertIsNone(window.local_group._remote_present(fake_v1))
 
-    def test_another_window_cannot_edit_a_record_sent_concurrently(self):
+    def test_another_window_can_correct_metadata_without_unlocking_a_concurrent_send(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
         first, second = self.window(), self.window()
@@ -1869,12 +1871,14 @@ class LocalReviewTests(unittest.TestCase):
         first.local_group.record_send(
             record, "http://servidor-a", "2026-12-04T10:00:00+00:00", "ok"
         )
-        # La segunda ventana no ha visto el envío: al editar debe releer el
-        # historial compartido y rechazar el cambio bloqueado.
-        second.local_group._change(record.source, title="Título obsoleto")
+        # La segunda ventana puede corregir la ficha sin alterar el envío.
+        second.local_group._change(record.source, title="Título corregido")
         saved = next(r for r in second.local_group._records if r.source == record.source)
-        self.assertEqual(saved.title, "DEMO Serie")
-        self.assertEqual(second.local_table.item(0, 2).text(), "DEMO Serie")
+        self.assertEqual(saved.title, "Título corregido")
+        self.assertEqual(second.local_table.item(0, 2).text(), "Título corregido")
+        self.assertEqual(second.local_group._catalog.list_sends()[0].title, "DEMO Serie")
+        second.local_group._change(record.source, included=True)
+        self.assertEqual(second.local_group.included_records(), [])
         self.assertIn("se envió", second.local_group.status_label.text().lower())
 
     def test_stale_window_edit_does_not_revert_another_windows_field(self):

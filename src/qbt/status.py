@@ -195,12 +195,18 @@ class RemoteSnapshot:
         valid = isinstance(torrents, list) and len(torrents) <= MAX_REMOTE_TORRENTS
         entries = torrents if valid else []
         identities = [torrent_identity(torrent) for torrent in entries]
-        self._identities = IdentityIndex((v1, v2, True) for v1, v2 in identities)
+        self._identities = IdentityIndex(
+            (v1, v2, torrent) for (v1, v2), torrent in zip(identities, entries)
+        )
         self.complete = valid and all(pair != (None, None) for pair in identities)
         self._generic = {
             value for torrent in entries if isinstance(torrent, dict)
             if (value := _full_hash(torrent.get("hash"), 40)) is not None
         }
+
+    def matching(self, v1, v2) -> list[dict]:
+        """Entradas de la fotografía con identidad completa compatible."""
+        return self._identities.matching(v1, v2)
 
     def has_identity(self, v1, v2) -> bool:
         return bool(self._identities.matching(v1, v2))

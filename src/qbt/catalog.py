@@ -705,6 +705,30 @@ class Catalog:
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo guardar {record.source}: {exc}") from None
 
+    def update_observed_destination(self, record: LocalRecord, destination: str) -> bool:
+        """Guarda una ruta observada sin pisar cambios ni recrear filas.
+
+        La pareja, ambas identidades y el destino anterior deben seguir siendo
+        los leídos. Se marca la procedencia «servidor»; el historial y los demás
+        campos permanecen intactos.
+        La validación de la ruta remota corresponde al panel de revisión.
+        """
+        self._ensure_open()
+        _validate_record(record)
+        if not isinstance(destination, str) or not destination:
+            raise CatalogError("El destino observado no puede estar vacío")
+        try:
+            cursor = self._run_write(
+                "UPDATE records SET destination = ?, confidence = 'servidor' "
+                "WHERE source = ? AND server = ? "
+                "AND info_hash_v1 IS ? AND info_hash_v2 IS ? AND destination = ?",
+                (destination, record.source, record.server,
+                 record.info_hash_v1, record.info_hash_v2, record.destination),
+            )
+        except sqlite3.Error as exc:
+            raise CatalogError(f"No se pudo actualizar la ubicación de {record.source}: {exc}") from None
+        return cursor.rowcount > 0
+
     def clear_included(self, source: str, server: str) -> bool:
         """Desmarca «Incluir» de la fila (``server``, ``source``).
 

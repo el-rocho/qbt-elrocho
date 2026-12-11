@@ -1645,7 +1645,7 @@ class MainWindowTests(unittest.TestCase):
         assert status is not None
         self.assertEqual(status.text(), "Sin comprobar")
         self.assertFalse(status.flags() & Qt.ItemIsEditable)
-        self.assertFalse(self.window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
+        self.assertTrue(self.window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
         self.assertFalse(self.window.local_table.item(0, 7).flags() & Qt.ItemIsEnabled)
 
     def test_send_force_start_warns_in_confirmation_and_posts_forced_true(self):
@@ -1847,10 +1847,9 @@ class MainWindowTests(unittest.TestCase):
         for post in posts:
             self.assertIn(b'name="forced"\r\n\r\ntrue\r\n', post["body"])
 
-    def test_sent_row_shows_history_destination_when_another_window_changes_it_during_post(self):
-        # El POST viaja al destino aprobado. Otra ventana lo cambia mientras
-        # está en vuelo: la fila bloqueada debe seguir mostrando lo enviado,
-        # no el valor ajeno que quedó en el catálogo.
+    def test_sent_row_keeps_audited_destination_in_tooltip_and_shows_current_catalog(self):
+        # El POST viaja al destino aprobado; las correcciones y observaciones
+        # posteriores se muestran sin reescribir esa evidencia histórica.
         source = self._import_included()
         catalog = self.window.local_group._catalog
         assert catalog is not None
@@ -1876,20 +1875,23 @@ class MainWindowTests(unittest.TestCase):
         destination = self.window.local_table.cellWidget(0, 5)
         self.assertIsInstance(destination, QComboBox)
         assert isinstance(destination, QComboBox)
-        self.assertEqual(destination.currentText(), "/library/series")
+        self.assertEqual(destination.currentText(), "/library/peliculas")
         self.assertIn("/library/series", destination.toolTip())
         self.assertIn("/library/peliculas", destination.toolTip())
 
-        # Una consulta remota posterior no debe volver a pintar el valor ajeno.
+        # La consulta posterior refleja la nueva ubicación del servidor.
         self.route(self.TORRENTS_PATH, json.dumps([
             {"hash": identity.info_hash_v1, "name": "DEMO Serie", "state": "pausedUP",
-             "progress": 1.0, "save_path": "/library/peliculas"},
+             "progress": 1.0, "save_path": "/library/series/Movida"},
         ]))
         self.window.query_torrents()
         self.assertTrue(wait_until(lambda: not self.window.busy))
         destination = self.window.local_table.cellWidget(0, 5)
         assert isinstance(destination, QComboBox)
-        self.assertEqual(destination.currentText(), "/library/series")
+        self.assertEqual(destination.currentText(), "/library/series/Movida")
+        self.assertEqual(catalog.list_records()[0].destination, "/library/series/Movida")
+        self.assertEqual(catalog.list_sends()[0].destination, "/library/series")
+        self.assertEqual(len([r for r in self.requests() if r["method"] == "POST"]), 1)
 
     def test_unrecorded_success_is_not_presented_as_an_audited_send(self):
         # El servidor aceptó el POST, pero el historial no se pudo escribir.

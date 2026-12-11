@@ -480,7 +480,7 @@ destino o con la URL inválida— no crea ninguna entrada en el historial. Cada
 envío intentado después queda anotado en el historial SQLite (qué, cuándo, a
 qué servidor y con qué resultado), junto al catálogo; no se guarda el archivo
 torrent ni credenciales. Tras un envío exitoso, la fila se desmarca
-automáticamente y queda bloqueada; si el envío falla, sigue marcada para
+automáticamente y queda protegida contra reenvíos; si el envío falla, sigue marcada para
 reintentarlo o revisarlo.
 
 **Forzar inicio.** La casilla **Forzar inicio (F)** está en **Archivos locales**,
@@ -546,13 +546,45 @@ incompleta tampoco demuestran ausencia; en esos casos el estado sigue o vuelve a
 ausencia; repetirla en cada consulta duplicaría el mismo mensaje y no aporta una
 comprobación nueva.
 
-**Bloqueos.** Una revisión enviada correctamente a ese servidor queda bloqueada
-para editar Tipo, Título, Temporada y Destino, y también para volver a marcarse
-«Incluir», aunque el torrent ya no aparezca en el servidor. No hay acción de
-desbloqueo. Una coincidencia remota exacta impide el reenvío, pero no la
-edición local si no consta un envío propio. **Eliminar seleccionados** no borra el
-historial ni los archivos `.torrent`; si se vuelve a añadir la misma identidad,
-el bloqueo continúa.
+### Actualizar ubicaciones y corregir fichas enviadas
+
+**Primera fase en la versión de prueba 0.2.10; sin release estable ni validación manual en Windows.**
+Se conserva la tabla y los controles existentes. **Actualizar**, en **Servidor
+qBitTorrent → Archivos .torrent**, también actualiza el **Destino** de las identidades
+enviadas cuando una consulta fiable, dentro del límite y con identidades completas,
+encuentra una coincidencia exacta y única. Se usa `save_path` sin añadir subcarpetas
+ni reinterpretar la estructura del torrent. Los destinos pendientes de envío no
+se sustituyen, aunque haya coincidencias remotas. Un torrent en estado `moving`
+conserva la ubicación anterior hasta una consulta posterior estable.
+
+La nueva ubicación se guarda en la ficha local; el historial no se reescribe.
+La ayuda de **Destino** conserva la ruta original auditada y muestra `content_path`
+cuando la consulta permite identificarlo: puede ser un archivo o la raíz del
+contenido, y no sustituye a `save_path`. No se guarda la lista remota ni la presencia:
+al reabrir, la fila enviada vuelve a **Sin comprobar**, conservando la última ruta.
+
+**Edición selectiva.** **Tipo, Título y Temporada** se pueden corregir después del
+envío. Estas correcciones no recalculan el destino de un enviado ni modifican
+qBitTorrent. Su **Destino** sigue siendo de consulta mientras el torrent esté
+presente o sin comprobar. Si una consulta fiable confirma su ausencia de qBitTorrent,
+se puede corregir la ruta localmente; esto no mueve archivos ni habilita reenvío.
+Solicitar movimientos reales con confirmación queda fuera de esta primera fase.
+
+**Avisos y límites.** Si qBitTorrent declara `missingFiles`, aparece un aviso de
+archivos ausentes sin confundirlo con ausencia del torrent. Una ruta observada fuera
+de las raíces configuradas se muestra y se advierte, sin cambiar esas raíces ni
+autorizar envíos. Rutas relativas, con controles o `..`, identidades ambiguas y
+consultas parciales no sustituyen el destino. Un error o cancelación conserva la
+última ruta y deja el estado sin comprobar. No se buscan automáticamente nuevas
+ubicaciones en el disco ni se comprueba existencia o integridad: retirar un torrent
+no demuestra que se hayan borrado sus datos, y un cambio desde el explorador puede
+no ser conocido por qBitTorrent.
+
+**Protección contra reenvíos.** El historial sigue impidiendo marcar **Incluir** y
+reenviar una identidad enviada a ese servidor, aunque haya desaparecido. No hay
+reenvío extraordinario en esta fase. Una coincidencia remota exacta también impide
+reenviar. **Eliminar seleccionados** quita solo las fichas: conserva el historial y
+los `.torrent`, y reimportar la misma identidad no elimina esta protección.
 
 **Desincronización y errores.** El historial se relee antes de cada edición o
 envío. Utilice una sola ventana para editar y enviar: la coordinación entre

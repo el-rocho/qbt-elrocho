@@ -104,7 +104,7 @@ _TYPE_FILTER_KINDS = {
 # almacenan solo si el destino propuesto tenía confianza alta. Cualquier valor
 # desconocido (catálogos antiguos o editados) falla cerrado a Baja, igual que
 # una fila sin destino.
-_CONFIDENCE_HIGH = frozenset({"alta", "manual", "catálogo", "título"})
+_CONFIDENCE_HIGH = frozenset({"alta", "manual", "catálogo", "título", "servidor"})
 _CONFIDENCE_MEDIUM = frozenset({"media"})
 
 
@@ -435,7 +435,7 @@ def _best_catalog_match(
 
 
 def _valid_destination(value: str) -> bool:
-    return not value or (not any(ord(char) < 32 for char in value) and (
+    return not value or (not any(ord(char) < 32 or ord(char) == 127 for char in value) and (
         value.startswith("/") or PureWindowsPath(value).is_absolute()
     ))
 
@@ -1153,9 +1153,14 @@ class LocalReviewPanel(QGroupBox):
         """Estado visible de una revisión del servidor activo."""
         return self._status_value(record)
 
-    def _edit_locked(self, record: LocalRecord) -> bool:
-        """Un envío correcto bloquea toda edición, aunque ya no esté presente."""
-        return self._is_sent(record)
+    def _destination_locked(self, record: LocalRecord) -> bool:
+        """No confundir una corrección local con mover una descarga existente.
+
+        Tras enviar solo se corrige el destino si una consulta fiable confirma
+        que el torrent ya no está en qBitTorrent. Mientras esté presente o sin
+        comprobar, la ubicación se obtiene de la consulta, no de una edición.
+        """
+        return self._is_sent(record) and self._remote_present(record) is not False
 
     def _send_locked(self, record: LocalRecord) -> bool:
         """Bloquea el reenvío de enviados y de coincidencias remotas presentes."""
@@ -1197,8 +1202,8 @@ class LocalReviewPanel(QGroupBox):
     ) -> None:
         """Audita un envío y refresca el estado sin esperar otra consulta.
 
-        Un resultado correcto bloquea de inmediato edición y reenvío, pero no
-        afirma presencia: el POST no acredita la identidad resultante ni que la
+        Un resultado correcto bloquea de inmediato el reenvío, pero no
+        las correcciones de metadatos ni afirma presencia: el POST no acredita la identidad resultante ni que la
         última lista remota siga siendo válida. Un error solo se audita: no
         demuestra que el torrent esté ni deje de estar en el servidor.
         """
@@ -1512,7 +1517,7 @@ class LocalReviewPanel(QGroupBox):
              if item.source == source and item.server == server),
             None,
         )
-        if record is None or self._edit_locked(record):
+        if record is None or self._destination_locked(record):
             return
         chosen = self._browser_opener(record.destination or "")
         if chosen:
@@ -1905,6 +1910,14 @@ class LocalReviewPanel(QGroupBox):
             record.info_hash_v1, record.info_hash_v2, record.title,
         )
         messages = []
+        if self._remote_present(record) is True:
+            matches = self._remote_snapshot.matching(record.info_hash_v1, record.info_hash_v2)
+            if any(t.get("state") == "missingFiles" for t in matches):
+                messages.append("qBitTorrent informa de archivos ausentes; revisar su ubicación")
+        if self._is_sent(record) and record.destination:
+            roots = self._directories()
+            if roots and not any(_path_within(root.path, record.destination) for root in roots):
+                messages.append("Ubicación fuera de las carpetas configuradas; revisar configuración")
         if remote_exact:
             messages.append("Torrent idéntico en el servidor remoto consultado")
         if remote_similar:
@@ -1923,19 +1936,20 @@ class LocalReviewPanel(QGroupBox):
 
     def _prepare_warnings(self, records: list[LocalRecord]) -> None:
         # Las marcas (included), filtros, temporada, calidad y confianza no
-        # cambian las comparaciones: `_warnings` solo usa identidad, título y
-        # error. Por eso la fotografía omite esos campos; añadir aquí una
+        # cambian las comparaciones: los avisos usan identidad, metadatos,
+        # raíces configuradas y el estado declarado por el servidor. Por eso la fotografía omite esos campos; añadir aquí una
         # dependencia nueva exigiría incluirla también, o los avisos quedarían
         # obsoletos sin invalidar la caché. Se conserva solo la fotografía
         # actual, nunca una caché de pares O(N²).
         snapshot = (
             self._server(),
+            tuple(directory.path for directory in self._directories()),
             tuple((r.source, r.info_hash_v1, r.info_hash_v2, r.title,
-                   r.kind, r.destination, r.error) for r in records),
+                   r.kind, r.destination, r.error, self._is_sent(r)) for r in records),
             self._remote_checked, self._remote_server,
             tuple(tuple(t.get(key) for key in (
                 "hash", "info_hash_v1", "info_hash_v2", "infohash_v1",
-                "infohash_v2", "name", "title",
+                "infohash_v2", "name", "title", "state",
             )) for t in self._remote_torrents or []),
         )
         if snapshot != self._warning_snapshot:
@@ -2035,7 +2049,7 @@ class LocalReviewPanel(QGroupBox):
                 if row is None:
                     row = self.table.rowCount()
                     self.table.insertRow(row)
-                edit_locked = self._edit_locked(record)
+                destination_locked = self._destination_locked(record)
                 send_locked = self._send_locked(record)
                 status = self.status(record)
                 values = [Path(record.source).name, record.kind, record.title,
@@ -2043,7 +2057,7 @@ class LocalReviewPanel(QGroupBox):
                           confidence_label(record.confidence, record.destination),
                           record.destination, status, "",
                           self._warning_text[key], orders[record.source]]
-                signature = (record, edit_locked, send_locked, status,
+                signature = (record, destination_locked, send_locked, status,
                              self._warning_text[key], orders[record.source],
                              tuple(choices_by_kind[record.kind]))
                 if self._row_signatures.get(key) == signature:
@@ -2069,7 +2083,7 @@ class LocalReviewPanel(QGroupBox):
                                   | Qt.ItemFlag.ItemIsEditable)
                     item.setData(Qt.ItemDataRole.UserRole, record.source)
                     item.setData(_SERVER_ROLE, record.server)
-                    if column not in (2, 3) or edit_locked:
+                    if column not in (2, 3):
                         item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     if column == 7:
                         item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -2102,7 +2116,7 @@ class LocalReviewPanel(QGroupBox):
                     self.table.setCellWidget(row, 1, kind)
                 assert isinstance(kind, QComboBox)
                 kind.setCurrentText(record.kind)
-                kind.setEnabled(not edit_locked)
+                kind.setEnabled(True)
                 destination = self.table.cellWidget(row, 5)
                 if destination is None:
                     if cached_destination is not None:
@@ -2126,7 +2140,7 @@ class LocalReviewPanel(QGroupBox):
                 assert isinstance(destination, QComboBox)
                 destination.setModel(self._destination_models[record.kind])
                 destination.setEditText(record.destination)
-                destination.setEnabled(not edit_locked)
+                destination.setEnabled(not destination_locked)
                 if cached_kind is not None or cached_destination is not None:
                     self._combo_cache.pop(key, None)
             # Una sola pasada de alturas al final evita un repintado por fila;
@@ -2165,7 +2179,7 @@ class LocalReviewPanel(QGroupBox):
         # Otra ventana pudo enviar, editar o quitar la fila desde el último
         # dibujo. Se releen catálogo e historial antes de decidir el bloqueo o
         # de guardar; editar con copias obsoletas revertiría cambios ajenos o
-        # permitiría editar un torrent ya enviado.
+        # confundiría una corrección local con cambiar una ubicación enviada.
         if not self._reload_records():
             self._render()
             return
@@ -2190,12 +2204,11 @@ class LocalReviewPanel(QGroupBox):
             )
             self._render()
             return
-        if self._edit_locked(record) and (
-            {"kind", "title", "season", "destination"} & changes.keys()
-        ):
+        if self._destination_locked(record) and "destination" in changes:
             self._reject(
-                "Este torrent ya se envió a este servidor; sus datos quedan "
-                "bloqueados y no se pueden editar."
+                "La ubicación de un torrent enviado se actualiza al consultar "
+                "qBitTorrent. Editar el catálogo no mueve sus archivos; consulte "
+                "el servidor antes de corregir una ubicación ausente."
             )
             self._render()
             return
@@ -2245,7 +2258,7 @@ class LocalReviewPanel(QGroupBox):
             # misma edición es explícito y manda: recalcularlo lo descartaría.
             automatic = (record.confidence != "manual"
                          or record.destination == old_proposal.destination)
-            if (not explicit_destination and automatic
+            if (not self._is_sent(record) and not explicit_destination and automatic
                     and (record.destination or record.confidence != "manual")):
                 new_proposal = self._proposed_destination(
                     new_kind, new_title, new_season, exclude_source=source
@@ -2400,6 +2413,49 @@ class LocalReviewPanel(QGroupBox):
             return
         self._render()
 
+    def _sync_destinations(self) -> bool:
+        """Actualiza solo las ubicaciones de identidades enviadas y observadas.
+
+        Una respuesta parcial, ambigua o de otro servidor no corrige nada. La
+        ruta declarada puede estar fuera de las raíces configuradas: observarla
+        no autoriza a enviar allí ni acredita que sus archivos existan.
+        """
+        if (self._catalog is None or self._restore_locked
+                or not self._remote_checked or not self._remote_snapshot.complete
+                or self._remote_server != self._server()):
+            return True
+        if not self._reload_records():
+            return False
+        updates = []
+        for record in self._visible_records():
+            if not self._is_sent(record):
+                continue
+            matches = self._remote_snapshot.matching(
+                record.info_hash_v1, record.info_hash_v2,
+            )
+            if len(matches) != 1 or matches[0].get("state") == "moving":
+                continue
+            destination = matches[0].get("save_path")
+            if (not isinstance(destination, str) or not destination
+                    or not _valid_destination(destination)
+                    or _has_parent_reference(destination)):
+                continue
+            if destination != record.destination:
+                updates.append((record, destination))
+        if not updates:
+            return True
+        try:
+            with self._catalog.batch():
+                for record, destination in updates:
+                    # UPDATE condicionado: no pisa una corrección concurrente,
+                    # ni una nueva identidad, ni vuelve a insertar una fila.
+                    self._catalog.update_observed_destination(record, destination)
+        except CatalogError as exc:
+            self._reload_records()
+            self._reject(f"No se pudieron actualizar las ubicaciones del catálogo. {exc}")
+            return False
+        return self._reload_records()
+
     def set_remote_torrents(
         self, torrents: list[dict] | None, reliable: bool = True,
     ) -> None:
@@ -2407,10 +2463,11 @@ class LocalReviewPanel(QGroupBox):
 
         Solo una lista completa (no ``None``, dentro del límite de 2000 y
         marcada como fiable) puede demostrar presencia o ausencia. La lista se
-        usa además como evidencia para las revisiones nuevas (destino por
-        ``save_path`` y avisos) y se descarta al cambiar de servidor. Consultar
-        no reescribe destinos ya guardados: solo desmarca «Incluir» en las
-        filas que ya están en el servidor o se enviaron antes.
+        usa además como evidencia para las revisiones nuevas y se descarta al
+        cambiar de servidor. En identidades enviadas, una coincidencia completa
+        y única actualiza el destino desde ``save_path`` (excepto al mover).
+        Los destinos pendientes de envío se conservan. Se desmarca «Incluir»
+        en las filas presentes o enviadas, sin alterar el historial.
 
         ``reliable=False`` conserva la lista para proponer destinos, pero el
         estado remoto queda «sin comprobar»: una consulta truncada o fallida
@@ -2430,8 +2487,11 @@ class LocalReviewPanel(QGroupBox):
             # Una fotografía nueva (o el cambio de servidor) sustituye a la
             # invalidación provocada por los envíos posteriores.
             self._sent_since_snapshot.clear()
-        self._reload_sends()
-        failed = not self._reconcile_locks()
+        failed = not self._reload_sends()
+        if not failed:
+            failed = not self._reconcile_locks()
+        if not failed:
+            failed = not self._sync_destinations()
         self._render()
         if not failed and self._catalog is not None:
             self._summary()

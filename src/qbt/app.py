@@ -685,17 +685,11 @@ def _catalog_path_for(settings, catalog_path) -> Path | None:
 
 
 class _HistoryAwareReviewPanel(LocalReviewPanel):
-    """Panel de revisión que muestra los hechos del envío, no solo el catálogo.
+    """Muestra la ubicación actual del catálogo sin ocultar el envío histórico.
 
-    El catálogo puede cambiar en otra ventana mientras un POST está en vuelo.
-    La fila ya bloqueada debe enseñar el destino que consta en el historial (lo
-    realmente enviado), no el valor ajeno que quedó guardado después. Un envío
-    aceptado cuyo historial no se pudo escribir tampoco debe presentarse como
-    un envío auditado: se marca «(no registrado)».
-
-    Es una capa de presentación: no escribe en el catálogo ni revierte cambios
-    ajenos. Se mantiene aquí, y no en ``local_review.py``, porque ese módulo se
-    edita de forma concurrente en este cambio.
+    El destino auditado queda en el tooltip y nunca sustituye a una ubicación
+    observada o corregida después. Los envíos aceptados sin auditoría se marcan
+    «(no registrado)». Esta capa de presentación no escribe en el catálogo.
     """
 
     def _is_unrecorded(self, record: LocalRecord) -> bool:
@@ -735,24 +729,34 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
                 if record is None:
                     continue
                 sent = self._sent_identity(record)
-                if sent is not None and sent.destination and sent.destination != record.destination:
-                    destination = table.cellWidget(row, 5)
-                    if isinstance(destination, QComboBox):
-                        # La fila está bloqueada por el envío: se muestra la
-                        # ruta que viajó en el POST, con el valor actual del
-                        # catálogo en el tooltip para no ocultar el cambio
-                        # ajeno.
-                        destination.setEditText(sent.destination)
+                destination = table.cellWidget(row, 5)
+                if isinstance(destination, QComboBox):
+                    # La celda enseña el catálogo actualizado, nunca una ruta
+                    # histórica que oculte movimientos observados después.
+                    if sent is not None:
                         note = (
-                            f"Destino enviado: {_display_text(sent.destination, limit=None)}\n"
-                            f"El catálogo ahora indica: {_display_text(record.destination, limit=None)}\n"
-                            "La fila bloqueada muestra el envío del historial, no el "
-                            "cambio hecho por otra ventana."
+                            f"Destino del envío registrado: {_display_text(sent.destination, limit=None)}\n"
+                            f"Última ubicación guardada: {_display_text(record.destination, limit=None)}\n"
+                            "Actualizar consulta la ubicación declarada por qBitTorrent; "
+                            "no comprueba la existencia ni la integridad de sus archivos. "
+                            "La edición local no mueve descargas."
                         )
-                        destination.setToolTip(note)
-                        editor = destination.lineEdit()
-                        if editor is not None:
-                            editor.setToolTip(note)
+                    else:
+                        note = _display_text(record.destination, limit=None)
+                    if self._remote_present(record) is True:
+                        matches = self._remote_snapshot.matching(
+                            record.info_hash_v1, record.info_hash_v2,
+                        )
+                        content = matches[0].get("content_path") if len(matches) == 1 else None
+                        if isinstance(content, str) and content:
+                            note += (
+                                "\nUbicación del contenido declarada por qBitTorrent: "
+                                + _display_text(content, limit=None)
+                            )
+                    destination.setToolTip(note)
+                    editor = destination.lineEdit()
+                    if editor is not None:
+                        editor.setToolTip(note)
                 if sent is None and self._is_unrecorded(record):
                     # El estado es la columna 6 tras mover «Estado» antes de
                     # «Incluir»; la 8 es «Avisos».
@@ -815,6 +819,7 @@ class MainWindow(QMainWindow):
         self._cancel_requested = False
         self._active_id: int | None = None
         self._active_context: str | None = None
+        self._active_server = ""
         self._request_id = 0
         self._tasks: dict[int, _QueryTask] = {}
         self._batch = False
@@ -1581,6 +1586,7 @@ class MainWindow(QMainWindow):
         # El contexto se captura al iniciar: los mensajes posteriores vuelven a
         # la pestaña de origen aunque el usuario cambie de pestaña entretanto.
         self._active_context = context
+        self._active_server = client.base_url
         self._cancel_requested = False
         self._set_busy(True)
         self._show_status(busy_text, context)
@@ -2646,6 +2652,10 @@ class MainWindow(QMainWindow):
         elif context == "version":
             self._show_status(f"Conectado. Versión de qBitTorrent: {payload}", context)
         elif context == "torrents":
+            # La identidad se captura al despachar, no al recibir: esta lectura
+            # puede corregir rutas persistidas y nunca debe alcanzar otra URL.
+            if self._active_server != self._current_server():
+                return
             self._fill_torrents(payload)
             noun = "torrent" if len(payload) == 1 else "torrents"
             received = "recibido" if len(payload) == 1 else "recibidos"
@@ -2773,6 +2783,7 @@ class MainWindow(QMainWindow):
             self.local_group.set_remote_unreliable()
         self._active_id = None
         self._active_context = None
+        self._active_server = ""
         self._cancel_requested = False
         self._send_cancelled = False
         self._set_busy(False)

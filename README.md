@@ -63,6 +63,25 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 *La confianza orienta la revisión, pero no sustituye la comprobación de la carpeta ni la confirmación del envío.*
 
+### Mantener actualizado el catálogo
+
+**Versión de prueba 0.2.10; sin release estable ni validación manual en Windows.** Pulsa **Actualizar** en
+**Servidor qBitTorrent → Archivos .torrent** para actualizar también la ubicación
+que qBittorrent declara para los torrents enviados. No cambia los destinos que
+ya revisaste para los pendientes de envío ni añade torrents nuevos a tu catálogo.
+
+Puedes corregir **Tipo, Título y Temporada** después de enviar, sin habilitar un
+nuevo envío. El **Destino** de un enviado se consulta, no se edita mientras esté
+presente o sin comprobar: cambiar un dato local no movería sus descargas. Si una
+consulta fiable confirma que ya no está en qBittorrent, puedes corregir esa ruta
+localmente o quitar la ficha con **Eliminar seleccionados**, conservando el historial.
+
+La ayuda de **Destino** conserva la ruta del envío original y, cuando está
+disponible, la ubicación del contenido declarada por qBittorrent. **Avisos**
+señala si qBittorrent informa de archivos ausentes o, en las fichas enviadas, si
+la ubicación queda fuera de tus carpetas configuradas. Ninguna de estas consultas mueve ni borra archivos;
+no encontrar un torrent en qBittorrent no demuestra que sus descargas se hayan borrado.
+
 ## Consultas al servidor
 
 Además de preparar `.torrent` en **Archivos locales**, la ventana principal permite consultar la información que ya existe en qBittorrent. Estas vistas no modifican los archivos del servidor y los resultados consultados no se conservan como inventario al cerrar la aplicación.

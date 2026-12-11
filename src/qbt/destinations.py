@@ -301,6 +301,26 @@ def _file_destinations(kind: str, title: str, directories, dir_cache,
     return proposed
 
 
+def _usable_prior_records(directories, prior_records, server: str):
+    """Una ruta observada no equivale a una elección manual fuera de las raíces."""
+    result = []
+    for record in prior_records:
+        if getattr(record, "server", "") != server:
+            continue
+        if getattr(record, "confidence", "") == "servidor":
+            destination = record.destination
+            if (_has_parent_reference(destination)
+                    or any(ord(char) < 32 or ord(char) == 127 for char in destination)
+                    or not any(
+                        getattr(root, "server", "") == server
+                        and _path_within(root.path, destination)
+                        for root in _kind_directories(record.kind, directories)
+                    )):
+                continue
+        result.append(record)
+    return result
+
+
 def candidate_destinations(kind: str, directories, prior_records=(), server: str = "") -> list[str]:
     """Destinos candidatos: directorios del tipo, respaldo y destinos previos del tipo.
 
@@ -318,9 +338,7 @@ def candidate_destinations(kind: str, directories, prior_records=(), server: str
             continue
         if directory.kind == "Sin determinar" and directory.path not in result:
             result.append(directory.path)
-    for record in prior_records:
-        if getattr(record, "server", "") != server:
-            continue
+    for record in _usable_prior_records(directories, prior_records, server):
         if record.kind == kind and record.destination and record.destination not in result:
             result.append(record.destination)
     return result
@@ -451,8 +469,7 @@ def propose_destination_with_confidence(
     """
     directories = [directory for directory in directories
                    if getattr(directory, "server", "") == server]
-    prior_records = [record for record in prior_records
-                     if getattr(record, "server", "") == server]
+    prior_records = _usable_prior_records(directories, prior_records, server)
     options = _root_options(directories, subfolder)
 
     prior = _prior_proposal(kind, title, season, prior_records)
