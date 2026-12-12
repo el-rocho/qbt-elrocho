@@ -134,6 +134,9 @@ _MIN_RECORD_COLUMNS = {
 _MIN_SEND_COLUMNS = {
     "source", "title", "destination", "server", "sent_at", "result",
 }
+_MIN_OBSERVED_COLUMNS = {
+    "server", "info_hash_v1", "info_hash_v2", "destination",
+}
 
 
 class RestoreError(ValueError):
@@ -666,7 +669,7 @@ def _validate_catalog_bytes(path: Path, work_dir: Path) -> tuple[int, int, int]:
                     "El catálogo de la copia no supera PRAGMA integrity_check."
                 )
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-            if version not in (0, 1, 2, 3, 4, CATALOG_SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, CATALOG_SCHEMA_VERSION):
                 raise RestoreError(
                     f"El catálogo tiene una versión de esquema no admitida: {version}."
                 )
@@ -698,6 +701,22 @@ def _validate_catalog_bytes(path: Path, work_dir: Path) -> tuple[int, int, int]:
                     raise RestoreError(
                         "La tabla 'send_history' no tiene las columnas esperadas: "
                         + ", ".join(sorted(missing))
+                    )
+            if version >= 6:
+                # La versión 6 promete observaciones persistentes; una copia sin
+                # esa tabla abriría y luego fallaría al guardar o reimportar.
+                if "observed_locations" not in tables:
+                    raise RestoreError(
+                        "El catálogo declara la versión 6 pero no contiene la "
+                        "tabla 'observed_locations'; no se restaura."
+                    )
+                missing = _MIN_OBSERVED_COLUMNS - _table_columns(
+                    connection, "observed_locations"
+                )
+                if missing:
+                    raise RestoreError(
+                        "La tabla 'observed_locations' no tiene las columnas "
+                        "esperadas: " + ", ".join(sorted(missing))
                     )
         finally:
             connection.close()

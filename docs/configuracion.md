@@ -267,13 +267,17 @@ historial de envío e «Incluir». Volver a añadirlo en un servidor no traslada
 modifica la revisión del otro, y quitarla o desmarcarla tampoco lo afecta. Las
 filas de otros servidores se conservan y solo se ocultan al cambiar de URL.
 
-**Migración del catálogo.** Un catálogo anterior pasa al esquema 5 al abrir esta
+**Migración del catálogo.** Un catálogo anterior pasa al esquema 6 al abrir esta
 versión, en una única transacción: la tabla `records` se recrea con clave
-primaria (servidor, ruta), se conserva el orden visible de las filas y el
-historial de envíos no se toca. Si otra ventana mantiene bloqueado el catálogo
-—al leer la versión o al migrar—, se espera hasta 30 s; un fallo deshace la
-transacción y deja el catálogo en su versión anterior.
-No hay vuelta atrás: una versión anterior no abre un catálogo v5. Cierre la
+primaria (servidor, ruta) si venía de una versión anterior a la 5, se conserva el
+orden visible de las filas y el historial de envíos no se toca. El esquema 6
+añade la tabla `observed_locations` y rescata en ella las filas que ya constaban
+con procedencia `servidor`, identidad completa y una ruta absoluta sin
+caracteres de control ni componentes `..`; si dos filas de la misma identidad
+declaran destinos distintos, no se elige ninguno. Si otra ventana mantiene
+bloqueado el catálogo —al leer la versión o al migrar—, se espera hasta 30 s; un
+fallo deshace la transacción y deja el catálogo en su versión anterior.
+No hay vuelta atrás: una versión anterior no abre un catálogo v6. Cierre la
 aplicación y copie `qbt-elrocho.sqlite3` antes de actualizar o de volver a una
 versión previa.
 
@@ -548,16 +552,27 @@ comprobación nueva.
 
 ### Actualizar ubicaciones y corregir fichas enviadas
 
-**Primera fase en la versión de prueba 0.2.10; sin release estable ni validación manual en Windows.**
+**La corrección del esquema 6 corresponde a la versión de prueba 0.2.11, pendiente de validación manual en Windows; no forma parte del instalador 0.2.10.**
 Se conserva la tabla y los controles existentes. **Actualizar**, en **Servidor
 qBitTorrent → Archivos .torrent**, también actualiza el **Destino** de las identidades
 enviadas cuando una consulta fiable, dentro del límite y con identidades completas,
 encuentra una coincidencia exacta y única. Se usa `save_path` sin añadir subcarpetas
-ni reinterpretar la estructura del torrent. Los destinos pendientes de envío no
-se sustituyen, aunque haya coincidencias remotas. Un torrent en estado `moving`
+ni reinterpretar la estructura del torrent. Los destinos revisados de los pendientes
+de envío no se sustituyen, aunque haya coincidencias remotas. Un torrent en estado `moving`
 conserva la ubicación anterior hasta una consulta posterior estable.
 
-La nueva ubicación se guarda en la ficha local; el historial no se reescribe.
+Esa misma consulta guarda la última ubicación observada por servidor e identidad,
+aunque la revisión no se haya enviado. Vive en una tabla propia, independiente de
+las revisiones y del historial: eliminar la ficha o limpiar el catálogo no la
+borra, y el destino del historial no se reescribe. Al volver a añadir el mismo
+`.torrent` se recupera por identidad completa y servidor: primero manda una
+consulta fiable más reciente; si no la hay, se usa la observación guardada. Una
+revisión que todavía puede enviarse solo adopta la observación si queda dentro de
+una raíz compatible; una ya enviada la muestra aunque esté fuera, con aviso. Si
+no hay observación, el Destino queda vacío y el aviso muestra, separado, el
+destino del envío registrado, que no acredita dónde está hoy el torrent.
+
+En una ficha enviada, la nueva ubicación se guarda en la ficha local; el historial no se reescribe.
 La ayuda de **Destino** conserva la ruta original auditada y muestra `content_path`
 cuando la consulta permite identificarlo: puede ser un archivo o la raíz del
 contenido, y no sustituye a `save_path`. No se guarda la lista remota ni la presencia:
@@ -565,10 +580,10 @@ al reabrir, la fila enviada vuelve a **Sin comprobar**, conservando la última r
 
 **Edición selectiva.** **Tipo, Título y Temporada** se pueden corregir después del
 envío. Estas correcciones no recalculan el destino de un enviado ni modifican
-qBitTorrent. Su **Destino** sigue siendo de consulta mientras el torrent esté
-presente o sin comprobar. Si una consulta fiable confirma su ausencia de qBitTorrent,
-se puede corregir la ruta localmente; esto no mueve archivos ni habilita reenvío.
-Solicitar movimientos reales con confirmación queda fuera de esta primera fase.
+qBitTorrent. El **Destino** de un enviado es de solo lectura en cualquier estado,
+también con la ausencia confirmada: ni el desplegable, ni el navegador de carpetas
+del doble clic, ni una edición interna lo cambian; solo lo reescribe una consulta
+al servidor. Solicitar movimientos reales con confirmación queda fuera de esta fase.
 
 **Avisos y límites.** Si qBitTorrent declara `missingFiles`, aparece un aviso de
 archivos ausentes sin confundirlo con ausencia del torrent. Una ruta observada fuera
@@ -579,6 +594,14 @@ consultas parciales no sustituyen el destino. Un error o cancelación conserva l
 ubicaciones en el disco ni se comprueba existencia o integridad: retirar un torrent
 no demuestra que se hayan borrado sus datos, y un cambio desde el explorador puede
 no ser conocido por qBitTorrent.
+
+**Alcance de la observación.** Solo se guarda una coincidencia completa y única en
+la consulta del servidor activo: no se registra con respuestas parciales o ambiguas,
+ni durante `moving`, ni para rutas relativas, con caracteres de control o `..`. Las
+revisiones «sin servidor» no generan observación, porque no podrían aislarse después.
+Si dos observaciones compatibles con la misma identidad declaran rutas distintas, no
+se usa ninguna. Las observaciones no se borran al quitar fichas ni al limpiar el
+catálogo; solo desaparecen si se elimina la base.
 
 **Protección contra reenvíos.** El historial sigue impidiendo marcar **Incluir** y
 reenviar una identidad enviada a ese servidor, aunque haya desaparecido. No hay
@@ -597,8 +620,8 @@ el envío. La validación manual en Windows está pendiente.
 
 ## Filtros de la revisión local
 
-**Implementados en el árbol de trabajo, pendientes de publicación y de validación
-manual en Windows.** **Archivos locales** distribuye los controles en tres filas:
+**Publicados desde la v0.2.0; la validación manual en Windows sigue pendiente.**
+**Archivos locales** distribuye los controles en tres filas:
 primero, **Añadir archivos .torrent** y **Eliminar seleccionados** a la izquierda y
 **Enviar a qBitTorrent** a la derecha; después, búsqueda, botón **Limpiar** y los
 filtros de Estado, Tipo y Fecha, espaciados uniformemente; por último, el contador
@@ -707,7 +730,8 @@ Contenido de la copia:
   guarda usuario, contraseña, cookie ni clave de API, pero al ser una copia
   literal no se verifica que el JSON no contuviera ya datos sensibles: revise
   la carpeta antes de compartirla.
-- `catalog.sqlite3`: instantánea del catálogo y del historial de envíos, con
+- `catalog.sqlite3`: instantánea del catálogo, del historial de envíos y de las
+  últimas ubicaciones observadas, con
   comprobación de integridad y recuento real de filas. Se publica como un único
   archivo en modo rollback (sin `-wal`/`-shm`), aunque el catálogo de origen esté
   en WAL; la API de respaldo incluye las transacciones confirmadas que viven en
@@ -770,8 +794,9 @@ Al confirmar:
    después se preparan: manifiesto con límite de tamaño, aplicación y formato,
    nombres exactos y únicos, tipo, tamaño y SHA-256. La configuración se carga
    con `config.load`. El catálogo se comprueba con la cabecera SQLite,
-   `PRAGMA integrity_check`, versión de esquema admitida (0 a 5), tablas y
-   columnas esperadas, y una migración de prueba sobre **otra copia** que
+   `PRAGMA integrity_check`, versión de esquema admitida (0 a 6), tablas y
+   columnas esperadas —en la versión 6, también `observed_locations`—, y una
+   migración de prueba sobre **otra copia** que
    recorre el catálogo con su API real. La copia original no se abre en modo
    escritura ni se modifica. Si en la carpeta de la copia hay `-wal`, `-shm` o
    `-journal` junto al catálogo, se rechaza antes y después de copiarlo, sin
@@ -847,6 +872,10 @@ Limitaciones y compatibilidad:
   manipulado, enlaces simbólicos, duplicados, nombres no reconocidos y rutas
   que escapan de la carpeta. Las rutas `source` del manifiesto no se usan como
   destino: los destinos se calculan siempre desde el perfil actual.
+- Un catálogo que declare el esquema 6 debe incluir la tabla
+  `observed_locations` con sus cuatro columnas; si falta, la copia se rechaza
+  en lugar de restaurarse y fallar después al guardar o reimportar. Las copias
+  del esquema 5 se aceptan tal cual, sin migrar el archivo de origen.
 - La huella SHA-256 detecta corrupción, no autentica la procedencia de la copia.
 - No se restauran archivos `.torrent`, descargas, el registro de importaciones
   ni las preferencias visuales del INI. qBittorrent y las descargas remotas no
@@ -893,9 +922,9 @@ Antes de actualizar o volver a una versión anterior, cierre la aplicación y ha
 una copia del JSON, del catálogo y del INI; puede crear la del JSON y el catálogo
 con **Configuración → Crear copia** antes de cerrar, y copiar aparte el INI y el
 registro de importaciones si desea conservarlo. El formato de configuración versión 6 y el
-esquema de catálogo 5 no son compatibles con versiones anteriores: para volver a
+esquema de catálogo 6 no son compatibles con versiones anteriores: para volver a
 ellas restaure la copia compatible en lugar de cambiar el número de versión o el
-esquema a mano. Un catálogo v5 no se abre con una versión anterior. No comparta
+esquema a mano. Un catálogo v6 no se abre con una versión anterior. No comparta
 su catálogo sin revisar rutas y metadatos personales.
 
 ## Si algo falla
@@ -936,7 +965,8 @@ copia. El progreso no modal y el almacén seguro opcional de credenciales son
 fases posteriores. El aislamiento de destinos por servidor, la importación de la
 carpeta del servidor, el envío con aprobación por lote, la casilla de
 subcarpeta por directorio (JSON versión 6 y migración desde la versión 5) y el
-catálogo con esquema 5 e identidad (servidor, ruta) están implementados y
+catálogo con esquema 6 e identidad (servidor, ruta), con ubicaciones observadas
+persistentes, están implementados y
 cubiertos por pruebas automáticas; no se ha repetido una comprobación manual
 completa en Windows.
 

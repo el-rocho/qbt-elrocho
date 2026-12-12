@@ -734,13 +734,31 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
                     # La celda enseña el catálogo actualizado, nunca una ruta
                     # histórica que oculte movimientos observados después.
                     if sent is not None:
-                        note = (
-                            f"Destino del envío registrado: {_display_text(sent.destination, limit=None)}\n"
-                            f"Última ubicación guardada: {_display_text(record.destination, limit=None)}\n"
+                        lines = [
+                            "Destino del envío registrado: "
+                            + _display_text(sent.destination, limit=None)
+                        ]
+                        if record.destination and record.confidence == "servidor":
+                            lines.append(
+                                "Última ubicación observada: "
+                                + _display_text(record.destination, limit=None)
+                            )
+                        elif record.destination:
+                            lines.append(
+                                "Última ubicación guardada: "
+                                + _display_text(record.destination, limit=None)
+                            )
+                        else:
+                            lines.append(
+                                "Sin ubicación observada: el destino del envío "
+                                "no acredita dónde está hoy el torrent."
+                            )
+                        lines.append(
                             "Actualizar consulta la ubicación declarada por qBitTorrent; "
                             "no comprueba la existencia ni la integridad de sus archivos. "
                             "La edición local no mueve descargas."
                         )
+                        note = "\n".join(lines)
                     else:
                         note = _display_text(record.destination, limit=None)
                     if self._remote_present(record) is True:

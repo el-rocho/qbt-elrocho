@@ -111,14 +111,16 @@ class CatalogSyncTests(unittest.TestCase):
         self.window._fill_torrents([self.remote(state="uploading")])
         self.assertNotIn("archivos ausentes", self.window.local_table.item(0, 8).text())
 
-    def test_sent_location_does_not_open_a_browser_until_absence_is_confirmed(self):
+    def test_sent_location_never_opens_a_browser_even_when_absence_is_confirmed(self):
         with mock.patch.object(self.group, "_browser_opener", return_value="/corregida") as browser:
             self.group._on_row_double_clicked(0, 0)
             browser.assert_not_called()
             self.window._fill_torrents([])
+            self.assertEqual(self.group.status(self.saved()), "Enviado · ausente")
+            self.assertFalse(self.window.local_table.cellWidget(0, 5).isEnabled())
             self.group._on_row_double_clicked(0, 0)
-            browser.assert_called_once()
-        self.assertEqual(self.saved().destination, "/corregida")
+            browser.assert_not_called()
+        self.assertEqual(self.saved().destination, self.original.destination)
         self.assertEqual(self.catalog.list_sends(), self.history)
         self.assertTrue(self.group._send_locked(self.saved()))
 
@@ -198,11 +200,15 @@ class CatalogSyncTests(unittest.TestCase):
         self.assertFalse(self.window.local_table.cellWidget(0, 5).isEnabled())
         self.assertTrue(self.group._send_locked(self.saved()))
 
-    def test_absence_allows_a_local_location_correction_but_not_resend(self):
+    def test_absence_keeps_history_and_blocks_location_correction_and_resend(self):
         self.window._fill_torrents([])
+        saved = self.saved()
+        self.assertEqual(self.group.status(saved), "Enviado · ausente")
+        self.assertFalse(self.window.local_table.cellWidget(0, 5).isEnabled())
         self.group._change(self.original.source, destination="/correccion/local")
-        self.assertEqual(self.saved().destination, "/correccion/local")
-        self.assertEqual(self.group.status(self.saved()), "Enviado · ausente")
+        self.group._choose_destination(self.original.source, "/correccion/local")
+        self.assertEqual(self.saved().destination, self.original.destination)
+        self.assertIn("no se puede editar", self.group.status_label.text().lower())
         self.group._change(self.original.source, included=True)
         self.assertFalse(self.saved().included)
         self.assertEqual(self.group.included_records(), [])

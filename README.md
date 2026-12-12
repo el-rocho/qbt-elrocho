@@ -65,16 +65,23 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión de prueba 0.2.10; sin release estable ni validación manual en Windows.** Pulsa **Actualizar** en
+**Versión de prueba 0.2.11; sin release estable ni validación manual en Windows.** La corrección de ubicaciones observadas no está en el instalador de prueba 0.2.10. Pulsa **Actualizar** en
 **Servidor qBitTorrent → Archivos .torrent** para actualizar también la ubicación
 que qBittorrent declara para los torrents enviados. No cambia los destinos que
 ya revisaste para los pendientes de envío ni añade torrents nuevos a tu catálogo.
 
 Puedes corregir **Tipo, Título y Temporada** después de enviar, sin habilitar un
-nuevo envío. El **Destino** de un enviado se consulta, no se edita mientras esté
-presente o sin comprobar: cambiar un dato local no movería sus descargas. Si una
-consulta fiable confirma que ya no está en qBittorrent, puedes corregir esa ruta
-localmente o quitar la ficha con **Eliminar seleccionados**, conservando el historial.
+nuevo envío. El **Destino** de un enviado no se edita en ningún estado: se
+actualiza solo al consultar qBittorrent, porque cambiar un dato local no movería
+sus descargas. En la 0.2.10 todavía se podía corregir a mano tras confirmar la
+ausencia; desde la versión de prueba 0.2.11 esa edición ya no existe.
+
+La última ubicación observada se guarda por servidor e identidad, aparte del
+historial de envíos y aunque la ficha se elimine. Si vuelves a añadir el mismo
+`.torrent`, se recupera esa ubicación; si no consta ninguna, el Destino queda
+vacío y el aviso muestra, separado, el destino del envío registrado, que no
+acredita dónde está hoy el torrent. Una ficha que aún no se ha enviado solo
+adopta una ubicación observada dentro de tus carpetas configuradas.
 
 La ayuda de **Destino** conserva la ruta del envío original y, cuando está
 disponible, la ubicación del contenido declarada por qBittorrent. **Avisos**
@@ -100,7 +107,7 @@ Esta pestaña permite revisar el contenido de cada carpeta de descarga configura
 
 ## Copias de seguridad
 
-En **Configuración**, pulsa **Crear copia** y elige dónde guardarla. La copia contiene la configuración y el catálogo local disponibles, incluidas las revisiones y el historial de envíos. **No incluye los archivos `.torrent`, las descargas ni el registro de importaciones**: guárdalos por separado si los necesitas.
+En **Configuración**, pulsa **Crear copia** y elige dónde guardarla. La copia contiene la configuración y el catálogo local disponibles, incluidas las revisiones, el historial de envíos y las últimas ubicaciones observadas. **No incluye los archivos `.torrent`, las descargas ni el registro de importaciones**: guárdalos por separado si los necesitas.
 
 Para recuperarla, pulsa **Restaurar copia**, selecciona la carpeta de la copia y revisa la confirmación. Cierra las demás versiones o programas que accedan a esos datos. La aplicación se cerrará y aplicará la restauración al volver a abrirla, conservando una copia previa. Si falta algún componente en la copia, ese componente no se sustituye.
 

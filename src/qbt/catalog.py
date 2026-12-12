@@ -8,9 +8,11 @@ import stat
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
-SCHEMA_VERSION = 5
+from .status import identities_match
+
+SCHEMA_VERSION = 6
 _SIDECARS = ("-wal", "-shm", "-journal")
 # Nombre fijo del SAVEPOINT por operación. Los lotes no se anidan, así que una
 # sola pila de un nivel basta; se reutiliza el mismo nombre en cada escritura.
@@ -53,6 +55,33 @@ CREATE TABLE IF NOT EXISTS send_history (
     message      TEXT NOT NULL DEFAULT ''
 )
 """
+
+# Última ubicación observada en el servidor, por servidor e identidad completa.
+# Es independiente de ``records`` (eliminar una revisión no la borra) y del
+# historial de envíos (allí el destino es el elegido al enviar, no el que
+# qBitTorrent declara después). La identidad ausente se guarda como cadena
+# vacía para que la clave primaria no admita duplicados con NULL.
+_OBSERVED_LOCATIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS observed_locations (
+    server       TEXT NOT NULL,
+    info_hash_v1 TEXT NOT NULL DEFAULT '',
+    info_hash_v2 TEXT NOT NULL DEFAULT '',
+    destination  TEXT NOT NULL,
+    PRIMARY KEY (server, info_hash_v1, info_hash_v2)
+)
+"""
+
+# La clave primaria cubre (servidor, v1); una consulta que solo declara v2
+# necesita su propio índice para no recorrer todas las observaciones del
+# servidor. ``IF NOT EXISTS`` permite añadirlo sin subir la versión de esquema.
+_OBSERVED_LOCATIONS_V2_INDEX_SCHEMA = """
+CREATE INDEX IF NOT EXISTS observed_locations_v2
+    ON observed_locations (server, info_hash_v2)
+"""
+
+_OBSERVED_LOCATIONS_COLUMNS = frozenset(
+    {"server", "info_hash_v1", "info_hash_v2", "destination"}
+)
 
 _COLUMN_LIST = (
     "source",
@@ -169,6 +198,28 @@ def _validate_hash(name: str, value: str | None) -> None:
         raise CatalogError(
             f"{name} debe ser hexadecimal en minúsculas de {expected} caracteres"
         )
+
+
+def _has_parent_component(value: str) -> bool:
+    """Indica si la ruta contiene un componente ``..`` literal."""
+    return any(part == ".." for part in value.replace("\\", "/").split("/"))
+
+
+def _valid_observed_destination(value: object) -> bool:
+    """Ruta absoluta y sin ambigüedades para rescatar una observación.
+
+    La migración no conoce las raíces configuradas (viven en otro archivo), así
+    que solo comprueba lo que puede demostrar por sí sola: ruta absoluta, sin
+    caracteres de control y sin componentes ``..``. La pertenencia a una raíz
+    se exige al usar la observación, no al guardarla.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return False
+    if not (value.startswith("/") or PureWindowsPath(value).is_absolute()):
+        return False
+    return not _has_parent_component(value)
 
 
 def _validate_record(record: LocalRecord) -> None:
@@ -425,6 +476,7 @@ class Catalog:
                 # esquema ya está al día; si no, se falla sin tocar el archivo.
                 version = self._wait_for_version(conn, deadline)
                 if version == SCHEMA_VERSION:
+                    self._ensure_observed_locations(conn)
                     return
                 self._reject_unknown_version(version)
                 raise CatalogError(
@@ -436,11 +488,13 @@ class Catalog:
             self._single_file_journal(conn)
             version = self._wait_for_version(conn, deadline)
             if version == SCHEMA_VERSION:
+                self._ensure_observed_locations(conn)
                 return
             self._reject_unknown_version(version)
             while True:
                 try:
                     self._migrate(conn)
+                    self._ensure_observed_locations(conn)
                     return
                 except sqlite3.OperationalError as exc:
                     if not _is_lock_error(exc) or time.monotonic() >= deadline:
@@ -448,6 +502,7 @@ class Catalog:
                     # Mientras esperábamos, otra ventana pudo completar la
                     # migración: la versión ya basta para no repetir el DDL.
                     if self._version_or_none(conn) == SCHEMA_VERSION:
+                        self._ensure_observed_locations(conn)
                         return
                     time.sleep(self._MIGRATION_POLL_SECONDS)
         except CatalogError:
@@ -579,7 +634,7 @@ class Catalog:
 
     @staticmethod
     def _reject_unknown_version(version: int) -> None:
-        if version not in (0, 1, 2, 3, 4):
+        if version not in (0, 1, 2, 3, 4, 5):
             raise CatalogError(
                 f"Versión de esquema desconocida: {version} "
                 f"(se esperaba {SCHEMA_VERSION}); no se modifica el catálogo"
@@ -613,6 +668,7 @@ class Catalog:
         if version == 0:
             conn.execute(_SCHEMA)
             conn.execute(_SEND_HISTORY_SCHEMA)
+            conn.execute(_OBSERVED_LOCATIONS_SCHEMA)
             return
         if version == 1:
             # v1 → v2: se añade la asociación al servidor; los registros
@@ -631,7 +687,108 @@ class Catalog:
         if version < 4:
             conn.execute(_SEND_HISTORY_SCHEMA)
         # v5: la clave primaria pasa de (source) a (server, source).
-        self._rebuild_records(conn)
+        if version < 5:
+            self._rebuild_records(conn)
+        # v6: última ubicación observada, independiente de records e historial.
+        if version < 6:
+            conn.execute(_OBSERVED_LOCATIONS_SCHEMA)
+            conn.execute(_OBSERVED_LOCATIONS_V2_INDEX_SCHEMA)
+            self._rescue_observed_locations(conn)
+
+    def _ensure_observed_locations(self, conn: sqlite3.Connection) -> None:
+        """Garantiza la tabla de observaciones al abrir un catálogo v6.
+
+        ``user_version`` es una promesa: un catálogo que declara la versión 6
+        debe poder guardar y leer observaciones. Si la tabla falta (copia
+        parcial o edición externa), se crea vacía —no hay datos que perder— en
+        lugar de abrir y fallar en la primera reimportación. Si existe pero le
+        faltan columnas, no se toca y se falla cerrado: reconstruirla podría
+        perder observaciones reales. Si falta y el archivo no admite escritura,
+        tampoco se puede reparar y se rechaza al abrir.
+
+        El índice de v2 se añade con ``IF NOT EXISTS`` y sin subir la versión:
+        los catálogos creados por versiones anteriores siguen siendo v6.
+        """
+        columns = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(observed_locations)")
+        }
+        # Un archivo sin permiso de escritura no puede repararse aunque no sea
+        # el caso ``immutable`` del WAL: se detecta igual para no convertir una
+        # apertura válida de solo lectura en un error de escritura.
+        writable = not self._readonly_immutable and (
+            _is_memory(self.path) or not _is_readonly_file(Path(self.path))
+        )
+        if columns:
+            missing = _OBSERVED_LOCATIONS_COLUMNS - columns
+            if missing:
+                raise CatalogError(
+                    "La tabla 'observed_locations' del catálogo está "
+                    "incompleta (faltan: " + ", ".join(sorted(missing))
+                    + "); no se modifica."
+                )
+        elif not writable:
+            raise CatalogError(
+                "El catálogo declara la versión 6 pero no contiene la tabla "
+                "'observed_locations' y no admite escritura; no se modifica."
+            )
+        else:
+            conn.execute(_OBSERVED_LOCATIONS_SCHEMA)
+        if not writable:
+            return
+        indexed = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+            ("observed_locations_v2",),
+        ).fetchone()
+        if indexed is None:
+            conn.execute(_OBSERVED_LOCATIONS_V2_INDEX_SCHEMA)
+
+    @staticmethod
+    def _rescue_observed_locations(conn: sqlite3.Connection) -> None:
+        """Recupera las ubicaciones que el servidor ya declaró en v5.
+
+        En v5 ``confidence = 'servidor'`` marcaba un destino reescrito desde
+        ``save_path``. Al crear la tabla de observaciones se rescatan esas
+        filas para que eliminar y reimportar no pierda la ubicación. Solo se
+        aceptan identidades completas y rutas absolutas sin ``..`` ni
+        controles. Si dos filas de la misma identidad declaran destinos
+        distintos, no se elige una arbitrariamente. El historial de envíos no
+        se toca: su destino es la ruta elegida al enviar, no una observación.
+        """
+        rows = conn.execute(
+            "SELECT server, info_hash_v1, info_hash_v2, destination "
+            "FROM records WHERE confidence = 'servidor'"
+        ).fetchall()
+        candidates: dict[tuple[str, str, str], str] = {}
+        conflicts: set[tuple[str, str, str]] = set()
+        for row in rows:
+            server, v1, v2, destination = row[0], row[1], row[2], row[3]
+            if not isinstance(server, str) or not server:
+                continue
+            try:
+                _validate_hash("info_hash_v1", v1)
+                _validate_hash("info_hash_v2", v2)
+            except CatalogError:
+                continue
+            if v1 is None and v2 is None:
+                continue
+            if not _valid_observed_destination(destination):
+                continue
+            key = (server, v1 or "", v2 or "")
+            if key in candidates and candidates[key] != destination:
+                conflicts.add(key)
+            else:
+                candidates.setdefault(key, destination)
+        for key in conflicts:
+            candidates.pop(key, None)
+        for (server, v1, v2), destination in candidates.items():
+            conn.execute(
+                "INSERT INTO observed_locations "
+                "(server, info_hash_v1, info_hash_v2, destination) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (server, info_hash_v1, info_hash_v2) DO NOTHING",
+                (server, v1, v2, destination),
+            )
 
     def _rebuild_records(self, conn: sqlite3.Connection) -> None:
         """Recrea ``records`` con la PK compuesta conservando ``rowid``.
@@ -774,6 +931,127 @@ class Catalog:
         except sqlite3.Error as exc:
             raise CatalogError(f"No se pudo eliminar {source}: {exc}") from None
         return cursor.rowcount > 0
+
+    def remember_observed_location(
+        self, server: str, info_hash_v1: str | None, info_hash_v2: str | None,
+        destination: str,
+    ) -> None:
+        """Guarda la última ubicación que el servidor declaró para una identidad.
+
+        La clave es (servidor, v1, v2) y vive fuera de ``records`` y de
+        ``send_history``: eliminar la revisión no borra este dato y el historial
+        de envíos no se modifica. Se exige una identidad completa (al menos un
+        hash válido) y una ruta absoluta, sin caracteres de control ni
+        componentes ``..``; la pertenencia a una raíz se comprueba al usarla,
+        porque una observación puede quedar fuera de las raíces actuales.
+
+        La identidad ausente se almacena como cadena vacía: la clave primaria
+        nunca compara NULL consigo mismo y dos observaciones equivalentes
+        podrían duplicarse. Al repetir la misma clave se conserva solo la
+        última ubicación observada; si el destino no cambia, no se reescribe la
+        fila.
+        """
+        self._ensure_open()
+        if not isinstance(server, str) or not server:
+            raise CatalogError("El campo server no puede estar vacío")
+        _validate_hash("info_hash_v1", info_hash_v1)
+        _validate_hash("info_hash_v2", info_hash_v2)
+        if info_hash_v1 is None and info_hash_v2 is None:
+            raise CatalogError(
+                "La ubicación observada necesita al menos un hash completo"
+            )
+        if not isinstance(destination, str) or not destination:
+            raise CatalogError("El destino observado no puede estar vacío")
+        if not _valid_observed_destination(destination):
+            raise CatalogError(
+                "El destino observado debe ser una ruta absoluta, sin "
+                "componentes '..' ni caracteres de control"
+            )
+        try:
+            self._run_write(
+                "INSERT INTO observed_locations "
+                "(server, info_hash_v1, info_hash_v2, destination) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (server, info_hash_v1, info_hash_v2) "
+                "DO UPDATE SET destination = excluded.destination "
+                "WHERE observed_locations.destination <> excluded.destination",
+                (server, info_hash_v1 or "", info_hash_v2 or "", destination),
+            )
+        except sqlite3.Error as exc:
+            raise CatalogError(
+                f"No se pudo guardar la ubicación observada: {exc}"
+            ) from None
+
+    def last_observed_location(
+        self, server: str, info_hash_v1: str | None, info_hash_v2: str | None,
+    ) -> str | None:
+        """Última ubicación observada, solo con coincidencia completa y única.
+
+        No consulta ``send_history``: la ruta elegida al enviar es histórica y
+        no acredita dónde está hoy el torrent. Se exige que la identidad
+        consultada sea completa y que al menos una observación guardada comparta
+        una familia de hash completa. Varias filas compatibles se aceptan solo
+        si declaran el mismo destino: si discrepan, la identidad es ambigua y se
+        devuelve ``None`` para que el llamador use su respaldo explícito.
+
+        Cada consulta se resuelve con búsquedas indexadas (clave primaria por
+        v1 y el índice ``observed_locations_v2`` cuando solo se declara v2), no
+        recorriendo todas las observaciones del servidor.
+        """
+        self._ensure_open()
+        if not isinstance(server, str) or not server:
+            return None
+        _validate_hash("info_hash_v1", info_hash_v1)
+        _validate_hash("info_hash_v2", info_hash_v2)
+        if info_hash_v1 is None and info_hash_v2 is None:
+            return None
+        conn = self._conn
+        if conn is None:  # pragma: no cover - _ensure_open ya lo rechazó
+            raise CatalogError("El catálogo está cerrado")
+        # Solo puede coincidir una fila que comparta una familia declarada:
+        # (v1, v2) exacta, la variante solo-v1 o la variante solo-v2. Cualquier
+        # otra fila que declare una familia distinta entra en conflicto y no se
+        # selecciona; ``identities_match`` confirma la compatibilidad final.
+        select = (
+            "SELECT info_hash_v1, info_hash_v2, destination "
+            "FROM observed_locations WHERE server = ? AND "
+        )
+        if info_hash_v1 is not None and info_hash_v2 is not None:
+            # Tres claves exactas de la primaria, unidas: SQLite no optimiza
+            # como búsquedas indexadas la misma condición expresada con OR.
+            sql = (
+                select + "info_hash_v1 = ? AND info_hash_v2 = ? "
+                "UNION ALL " + select + "info_hash_v1 = ? AND info_hash_v2 = '' "
+                "UNION ALL " + select + "info_hash_v1 = '' AND info_hash_v2 = ?"
+            )
+            params = (
+                server, info_hash_v1, info_hash_v2,
+                server, info_hash_v1,
+                server, info_hash_v2,
+            )
+        elif info_hash_v1 is not None:
+            sql = select + "info_hash_v1 = ?"
+            params = (server, info_hash_v1)
+        else:
+            sql = select + "info_hash_v2 = ?"
+            params = (server, info_hash_v2)
+        try:
+            rows = conn.execute(sql, params).fetchall()
+        except sqlite3.Error as exc:
+            raise CatalogError(
+                f"No se pudo leer la ubicación observada: {exc}"
+            ) from None
+        destinations = {
+            row["destination"]
+            for row in rows
+            if identities_match(
+                row["info_hash_v1"] or None, row["info_hash_v2"] or None,
+                info_hash_v1, info_hash_v2,
+            )
+        }
+        if len(destinations) != 1:
+            return None
+        return destinations.pop() or None
 
     def update_import_state(
         self, source: str, server: str, info_hash_v1: str | None,

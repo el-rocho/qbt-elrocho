@@ -180,7 +180,7 @@ class InspectBackupTests(RestoreBase):
         catalog = inspection.component("catalog.sqlite3")
         self.assertEqual(config.size, (backup.path / "config.json").stat().st_size)
         self.assertEqual(config.sha256, sha256(backup.path / "config.json"))
-        self.assertEqual(catalog.schema_version, 5)
+        self.assertEqual(catalog.schema_version, 6)
         self.assertEqual(catalog.records, 2)
         self.assertEqual(catalog.send_history, 1)
         for name in inspection.names:
@@ -344,7 +344,7 @@ class InspectBackupTests(RestoreBase):
                 " quality TEXT, confidence TEXT, destination TEXT, included INTEGER,"
                 " error TEXT)"
             )
-            connection.execute("PRAGMA user_version=6")
+            connection.execute("PRAGMA user_version=7")
         folder = self.manual_backup(
             {"catalog.sqlite3": future.read_bytes()}, name="futuro"
         )
@@ -395,6 +395,58 @@ class InspectBackupTests(RestoreBase):
         self.assertEqual(snapshot(folder), before)
         with closing(sqlite3.connect(path)) as connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+
+    def test_v5_catalog_without_observations_is_accepted_without_migrating_the_source(self):
+        path = self.root / "v5.sqlite3"
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute(
+                "CREATE TABLE records (source TEXT NOT NULL, info_hash_v1 TEXT,"
+                " info_hash_v2 TEXT, kind TEXT NOT NULL, title TEXT NOT NULL,"
+                " season INTEGER, quality TEXT, confidence TEXT NOT NULL,"
+                " destination TEXT NOT NULL, included INTEGER NOT NULL,"
+                " error TEXT NOT NULL DEFAULT '',"
+                " server TEXT NOT NULL DEFAULT '', PRIMARY KEY (server, source))"
+            )
+            connection.execute(
+                "CREATE TABLE send_history (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " source TEXT NOT NULL, info_hash_v1 TEXT, info_hash_v2 TEXT,"
+                " title TEXT NOT NULL, destination TEXT NOT NULL,"
+                " server TEXT NOT NULL, sent_at TEXT NOT NULL,"
+                " result TEXT NOT NULL, message TEXT NOT NULL DEFAULT '')"
+            )
+            connection.execute(
+                "INSERT INTO records (source, info_hash_v1, kind, title, season,"
+                " quality, confidence, destination, included, server)"
+                " VALUES ('a.torrent', ?, 'Serie', 'T', 1, '1080p', 'alta', '/d', 1,"
+                " 'http://s')",
+                ("a" * 40,),
+            )
+            connection.execute(
+                "INSERT INTO send_history (source, title, destination, server,"
+                " sent_at, result) VALUES ('a.torrent', 'T', '/d', 'http://s',"
+                " '2026-12-01T00:00:00Z', 'ok')"
+            )
+            connection.execute("PRAGMA user_version=5")
+        folder = self.manual_backup(
+            {"catalog.sqlite3": path.read_bytes()}, name="v5"
+        )
+        before = snapshot(folder)
+
+        with inspect_backup(folder) as inspection:
+            catalog = inspection.component("catalog.sqlite3")
+            self.assertEqual(catalog.schema_version, 5)
+            self.assertEqual(catalog.records, 1)
+            self.assertEqual(catalog.send_history, 1)
+        self.assertEqual(snapshot(folder), before)
+        with closing(sqlite3.connect(path)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+        self.assertNotIn("observed_locations", tables)
 
     def test_concurrent_source_change_is_detected(self):
         self.write_state()

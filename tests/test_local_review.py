@@ -1773,19 +1773,44 @@ class LocalReviewTests(unittest.TestCase):
         window._fill_torrents([])
         self.assertEqual(self._status_text(window), "Enviado · ausente")
         self.assertNotIn("ausente", window.local_table.item(0, 8).text().lower())
-        # Ausente permite corregir el catálogo, pero no reenviar.
+        # Ausente conserva el historial y bloquea ubicación y reenvío: sus
+        # metadatos siguen editables, pero la ruta no.
         self.assertTrue(window.local_group._send_locked(record))
         title_item = window.local_table.item(0, 2)
         checkbox = window.local_table.item(0, 7)
         assert title_item is not None and checkbox is not None
         self.assertTrue(title_item.flags() & Qt.ItemFlag.ItemIsEditable)
-        self.assertTrue(window.local_table.cellWidget(0, 5).isEnabled())
+        self.assertFalse(window.local_table.cellWidget(0, 5).isEnabled())
         self.assertFalse(checkbox.flags() & Qt.ItemFlag.ItemIsEnabled)
         # Una consulta fallida no puede convertir la ausencia en un hecho.
         window.local_group.set_remote_unreliable()
         self.assertEqual(self._status_text(window), "Sin comprobar")
         self.assertTrue(window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
         self.assertFalse(window.local_table.cellWidget(0, 5).isEnabled())
+
+    def test_absent_sent_record_blocks_combo_browser_and_internal_destination_defense(self):
+        _source, window, record = self._sent_window()
+        window._fill_torrents([])
+        group = window.local_group
+        history = group._catalog.list_sends()
+        self.assertEqual(self._status_text(window), "Enviado · ausente")
+        # El desplegable queda deshabilitado también en ausencia.
+        self.assertFalse(window.local_table.cellWidget(0, 5).isEnabled())
+        # El navegador no se abre: no hay forma de elegir una ruta nueva.
+        with mock.patch.object(group, "_browser_opener", return_value="/otra/ruta") as browser:
+            group._on_row_double_clicked(0, 0)
+            browser.assert_not_called()
+        # Una llamada interna (otra ruta de código) tampoco corrige el destino.
+        group._change(record.source, destination="/otra/ruta")
+        group._choose_destination(record.source, "/otra/ruta")
+        saved = next(r for r in group._records if r.source == record.source)
+        self.assertEqual(saved.destination, record.destination)
+        self.assertEqual(group._catalog.list_sends(), history)
+        self.assertIn("no se puede editar", group.status_label.text().lower())
+        # Y la ausencia nunca habilita el reenvío.
+        group._change(record.source, included=True)
+        self.assertEqual(group.included_records(), [])
+        self.assertFalse(saved.included)
 
     def test_successful_send_does_not_assert_presence_without_a_remote_query(self):
         source = self.root / "DEMO.Serie.S02E01.torrent"

@@ -282,7 +282,7 @@ class CatalogFileTests(CatalogTempDir):
                 )
             ]
 
-        self.assertEqual(version, 5)
+        self.assertEqual(version, 6)
         self.assertEqual(primary_key, ["server", "source"])
         self.assertEqual(
             columns,
@@ -329,7 +329,7 @@ class CatalogFileTests(CatalogTempDir):
         self.assertEqual(catalog.list_records(), [])
 
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
 
     def test_v2_catalog_migration_deletes_only_serverless_records(self):
         path = self.dir / "v2.sqlite3"
@@ -365,7 +365,7 @@ class CatalogFileTests(CatalogTempDir):
         self.assertEqual([item.source for item in records], ["remoto.torrent"])
 
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
 
     def test_rejects_unknown_schema_version_without_rewriting(self):
         path = self.dir / "ajeno.sqlite3"
@@ -661,7 +661,7 @@ class SendHistoryFileTests(CatalogTempDir):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             columns = [row[1] for row in conn.execute("PRAGMA table_info(send_history)")]
 
-        self.assertEqual(version, 5)
+        self.assertEqual(version, 6)
         self.assertEqual(
             columns,
             ["id", "source", "info_hash_v1", "info_hash_v2", "title",
@@ -693,7 +693,7 @@ class SendHistoryFileTests(CatalogTempDir):
         self.assertEqual([r.source for r in catalog.list_records()], ["a.torrent"])
         self.assertEqual(catalog.list_sends(), [])
         with closing(sqlite3.connect(path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
 
 
 class CatalogMigrationV5Tests(CatalogTempDir):
@@ -734,7 +734,7 @@ class CatalogMigrationV5Tests(CatalogTempDir):
         self.assertEqual([send.source for send in catalog.list_sends()], ["a.torrent"])
 
         version, rowids, tables = self._raw_state(path)
-        self.assertEqual(version, 5)
+        self.assertEqual(version, 6)
         # El rowid es el orden visible del catálogo: debe sobrevivir intacto.
         self.assertEqual(
             rowids,
@@ -745,6 +745,7 @@ class CatalogMigrationV5Tests(CatalogTempDir):
         )
         self.assertIn("records", tables)
         self.assertIn("send_history", tables)
+        self.assertIn("observed_locations", tables)
         self.assertNotIn("records_v5", tables)
 
     def test_v4_migration_installs_composite_primary_key(self):
@@ -805,7 +806,7 @@ class CatalogMigrationV5Tests(CatalogTempDir):
         self.addCleanup(catalog.close)
         self.assertEqual(len(catalog.list_records()), 2)
         self.assertEqual(len(catalog.list_sends()), 1)
-        self.assertEqual(self._raw_state(path)[0], 5)
+        self.assertEqual(self._raw_state(path)[0], 6)
 
     def test_v3_migration_keeps_serverless_rows_like_before(self):
         # El borrado de filas «sin servidor» sólo aplica a v1/v2 (anteriores a
@@ -831,7 +832,7 @@ class CatalogMigrationV5Tests(CatalogTempDir):
             ["con.torrent", "sin.torrent"],
         )
         self.assertEqual(catalog.list_sends(), [])
-        self.assertEqual(self._raw_state(path)[0], 5)
+        self.assertEqual(self._raw_state(path)[0], 6)
 
     def test_waits_for_a_write_lock_held_by_another_window(self):
         path = self._v4([(1, "a.torrent", "http://servidor-a")])
@@ -862,7 +863,7 @@ class CatalogMigrationV5Tests(CatalogTempDir):
         self.assertFalse(thread.is_alive())
         self.assertNotIn("error", result)
         self.assertEqual(result["records"], ["a.torrent"])
-        self.assertEqual(self._raw_state(path)[0], 5)
+        self.assertEqual(self._raw_state(path)[0], 6)
 
     def test_initial_version_read_waits_for_an_exclusive_lock(self):
         # Otra ventana puede mantener BEGIN EXCLUSIVE más tiempo que
@@ -928,7 +929,7 @@ class CatalogMigrationV5Tests(CatalogTempDir):
                 self.assertFalse(thread.is_alive())
                 self.assertNotIn("error", result)
                 self.assertEqual(result["records"], ["a.torrent"])
-                self.assertEqual(self._raw_state(path)[0], 5)
+                self.assertEqual(self._raw_state(path)[0], 6)
 
     def test_gives_up_with_catalog_error_when_the_lock_is_never_released(self):
         path = self._v4([(1, "a.torrent", "http://servidor-a")])
@@ -976,7 +977,7 @@ class CatalogMigrationV5Tests(CatalogTempDir):
             self.assertEqual(result, expected)
 
         version, rowids, _tables = self._raw_state(path)
-        self.assertEqual(version, 5)
+        self.assertEqual(version, 6)
         self.assertEqual([row[0] for row in rowids], [index for index, _, _ in rows])
         self.assertEqual(len(rowids), len(rows))
 

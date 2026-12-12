@@ -159,7 +159,7 @@ class BackupContentsTests(BackupTempDir):
 
         with closing(sqlite3.connect(result.path / "catalog.sqlite3")) as conn:
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM records").fetchone()[0], 3)
 
     def test_does_not_copy_torrent_files_or_downloads(self):

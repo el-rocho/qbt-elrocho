@@ -1154,13 +1154,13 @@ class LocalReviewPanel(QGroupBox):
         return self._status_value(record)
 
     def _destination_locked(self, record: LocalRecord) -> bool:
-        """No confundir una corrección local con mover una descarga existente.
+        """La ubicación de un enviado no se edita, esté presente o ausente.
 
-        Tras enviar solo se corrige el destino si una consulta fiable confirma
-        que el torrent ya no está en qBitTorrent. Mientras esté presente o sin
-        comprobar, la ubicación se obtiene de la consulta, no de una edición.
+        La ruta solo cambia al observar qBitTorrent. Ni el desplegable ni el
+        navegador permiten corregirla, aunque la consulta demuestre ausencia:
+        el historial de envío se conserva y el reenvío sigue bloqueado.
         """
-        return self._is_sent(record) and self._remote_present(record) is not False
+        return self._is_sent(record)
 
     def _send_locked(self, record: LocalRecord) -> bool:
         """Bloquea el reenvío de enviados y de coincidencias remotas presentes."""
@@ -1440,6 +1440,78 @@ class LocalReviewPanel(QGroupBox):
         options = candidate_destinations(kind, self._directories(), self._records, self._server())
         return [option for option in options if _valid_destination(option)]
 
+    def _compatible_roots(self, kind: str, server: str) -> list[str]:
+        """Raíces del servidor indicado que pueden recibir un envío de este tipo.
+
+        La observación pertenece a un servidor concreto: una raíz configurada
+        para otra instancia no demuestra que la ruta exista en el servidor
+        activo, así que no autoriza el destino de una revisión pendiente.
+        """
+        roots = [
+            directory for directory in self._directories()
+            if getattr(directory, "server", "") == server
+        ]
+        if kind != "Sin determinar":
+            roots = _kind_directories(kind, roots)
+        return [directory.path for directory in roots
+                if getattr(directory, "path", "")]
+
+    def _fresh_import_destination(
+        self, server: str, v1: str | None, v2: str | None,
+    ) -> str | None:
+        """Ubicación de la foto remota fiable para esta identidad.
+
+        Solo vale una fotografía completa y fiable del servidor activo que
+        contenga exactamente una coincidencia estable (no ``moving``) y una
+        ruta absoluta sin caracteres de control ni ``..``. Es más reciente que
+        cualquier observación guardada y, por tanto, tiene prioridad al
+        reimportar una ficha eliminada.
+        """
+        if (not self._remote_checked or self._remote_server != server
+                or not self._remote_snapshot.complete):
+            return None
+        matches = self._remote_snapshot.matching(v1, v2)
+        if len(matches) != 1:
+            return None
+        torrent = matches[0]
+        if torrent.get("state") == "moving":
+            return None
+        destination = torrent.get("save_path")
+        if (not isinstance(destination, str) or not destination
+                or not _valid_destination(destination)
+                or _has_parent_reference(destination)):
+            return None
+        return destination.strip()
+
+    def _observed_import_destination(
+        self, server: str, v1: str | None, v2: str | None, kind: str,
+        sent: bool,
+    ) -> str | None:
+        """Destino de una ficha reimportada: foto fresca, observación o nada.
+
+        Una revisión que todavía puede enviarse solo adopta la ubicación si
+        está dentro de las raíces compatibles: observar una ruta no autoriza a
+        enviar allí. Un enviado no se reenvía, así que puede mostrar su
+        ubicación observada aunque quede fuera; la interfaz lo advierte.
+        """
+        if (v1 is None and v2 is None) or self._catalog is None or not server:
+            return None
+        fresh = self._fresh_import_destination(server, v1, v2)
+        if fresh is not None:
+            # La fotografía manda sobre la observación anterior: se conserva
+            # para que una reimportación posterior no vuelva a la ruta vieja.
+            self._catalog.remember_observed_location(server, v1, v2, fresh)
+            observed = fresh
+        else:
+            observed = self._catalog.last_observed_location(server, v1, v2)
+        if observed is None:
+            return None
+        if not _valid_destination(observed) or _has_parent_reference(observed):
+            return None
+        if sent:
+            return observed
+        return _remote_save_path(observed, self._compatible_roots(kind, server)) or None
+
     def _proposed_destination(self, kind: str, title: str,
                               season: int | None = None,
                               exclude_source: str | None = None) -> DestinationProposal:
@@ -1692,6 +1764,22 @@ class LocalReviewPanel(QGroupBox):
             destination_proposal = self._proposed_destination(
                 proposal.kind, proposal.title, proposal.season, exclude_source=source
             )
+            sent = bool(
+                (v1 is not None or v2 is not None)
+                and self._has_sent_identity(v1, v2, server)
+            )
+            # Una identidad ya enviada conserva su bloqueo aunque la ficha se
+            # hubiera eliminado. El destino del historial no sirve como
+            # ubicación actual: es la ruta elegida al enviar.
+            observed = self._observed_import_destination(
+                server, v1, v2, proposal.kind, sent
+            )
+            if observed is not None:
+                destination_proposal = DestinationProposal(observed, "servidor")
+            elif sent:
+                # Sin observación no se presenta una propuesta como si fuera la
+                # ubicación real: el histórico se muestra aparte y sin edición.
+                destination_proposal = DestinationProposal("", "baja")
             # El valor interno de confianza califica el destino y, cuando este
             # es inequívoco, conserva la procedencia del título («catálogo» o
             # «título»). La columna la resume a Alta/Media/Baja al dibujar;
@@ -1704,7 +1792,7 @@ class LocalReviewPanel(QGroupBox):
                 else destination_proposal.confidence
             )
             included = not error and previous is None
-            if included and self._has_sent_identity(v1, v2, server):
+            if included and sent:
                 # Un historial correcto de este servidor prohíbe reenviar,
                 # aunque la fila se hubiera quitado y ahora se reimporte.
                 included = False
@@ -1929,7 +2017,17 @@ class LocalReviewPanel(QGroupBox):
         if record.kind == "Sin determinar":
             messages.append("Tipo pendiente de revisión")
         if not record.destination:
-            messages.append("Elegir destino")
+            if self._is_sent(record):
+                # El historial es una ruta elegida al enviar, no una ubicación
+                # observada: se muestra aparte y nunca como destino editable.
+                sent = self._sent_identity(record)
+                detail = (
+                    f"destino del envío registrado: {sent.destination}"
+                    if sent is not None else "sin destino de envío registrado"
+                )
+                messages.append(f"Sin ubicación observada; {detail}")
+            else:
+                messages.append("Elegir destino")
         # El estado «Enviado · ausente» ya informa de la ausencia; no se repite
         # aquí para no duplicar el mismo aviso en cada consulta.
         return "; ".join(messages)
@@ -1945,7 +2043,9 @@ class LocalReviewPanel(QGroupBox):
             self._server(),
             tuple(directory.path for directory in self._directories()),
             tuple((r.source, r.info_hash_v1, r.info_hash_v2, r.title,
-                   r.kind, r.destination, r.error, self._is_sent(r)) for r in records),
+                   r.kind, r.destination, r.error, self._is_sent(r),
+                   getattr(self._sent_identity(r), "destination", None))
+                  for r in records),
             self._remote_checked, self._remote_server,
             tuple(tuple(t.get(key) for key in (
                 "hash", "info_hash_v1", "info_hash_v2", "infohash_v1",
@@ -2206,9 +2306,8 @@ class LocalReviewPanel(QGroupBox):
             return
         if self._destination_locked(record) and "destination" in changes:
             self._reject(
-                "La ubicación de un torrent enviado se actualiza al consultar "
-                "qBitTorrent. Editar el catálogo no mueve sus archivos; consulte "
-                "el servidor antes de corregir una ubicación ausente."
+                "La ubicación de un torrent ya enviado no se puede editar: se "
+                "actualiza al consultar qBitTorrent."
             )
             self._render()
             return
@@ -2414,11 +2513,18 @@ class LocalReviewPanel(QGroupBox):
         self._render()
 
     def _sync_destinations(self) -> bool:
-        """Actualiza solo las ubicaciones de identidades enviadas y observadas.
+        """Guarda la ubicación observada y actualiza la de las enviadas.
 
         Una respuesta parcial, ambigua o de otro servidor no corrige nada. La
         ruta declarada puede estar fuera de las raíces configuradas: observarla
         no autoriza a enviar allí ni acredita que sus archivos existan.
+
+        La observación se guarda por servidor e identidad aunque la revisión no
+        se haya enviado, para poder recuperarla al reimportar. El destino de la
+        revisión solo se reescribe si ya consta como enviada: una propuesta
+        pendiente no se sustituye por la ruta remota. No se escribe si la
+        ubicación guardada ya coincide, para que una consulta repetida no abra
+        una transacción de escritura.
         """
         if (self._catalog is None or self._restore_locked
                 or not self._remote_checked or not self._remote_snapshot.complete
@@ -2426,10 +2532,8 @@ class LocalReviewPanel(QGroupBox):
             return True
         if not self._reload_records():
             return False
-        updates = []
+        updates: list[tuple[LocalRecord, str, bool]] = []
         for record in self._visible_records():
-            if not self._is_sent(record):
-                continue
             matches = self._remote_snapshot.matching(
                 record.info_hash_v1, record.info_hash_v2,
             )
@@ -2440,16 +2544,36 @@ class LocalReviewPanel(QGroupBox):
                     or not _valid_destination(destination)
                     or _has_parent_reference(destination)):
                 continue
-            if destination != record.destination:
-                updates.append((record, destination))
+            # «Sin servidor» no es una instalación: una observación ahí no
+            # podría aislarse después por servidor.
+            observed = (
+                self._catalog.last_observed_location(
+                    record.server, record.info_hash_v1, record.info_hash_v2,
+                )
+                if record.server else None
+            )
+            update_record = (
+                self._is_sent(record) and destination != record.destination
+            )
+            if update_record or (record.server and observed != destination):
+                updates.append((record, destination, update_record))
         if not updates:
             return True
         try:
             with self._catalog.batch():
-                for record, destination in updates:
-                    # UPDATE condicionado: no pisa una corrección concurrente,
-                    # ni una nueva identidad, ni vuelve a insertar una fila.
-                    self._catalog.update_observed_destination(record, destination)
+                for record, destination, update_record in updates:
+                    if record.server:
+                        self._catalog.remember_observed_location(
+                            record.server, record.info_hash_v1,
+                            record.info_hash_v2, destination,
+                        )
+                    if update_record:
+                        # UPDATE condicionado: no pisa una corrección
+                        # concurrente, ni una nueva identidad, ni vuelve a
+                        # insertar una fila.
+                        self._catalog.update_observed_destination(
+                            record, destination
+                        )
         except CatalogError as exc:
             self._reload_records()
             self._reject(f"No se pudieron actualizar las ubicaciones del catálogo. {exc}")
@@ -2466,8 +2590,11 @@ class LocalReviewPanel(QGroupBox):
         usa además como evidencia para las revisiones nuevas y se descarta al
         cambiar de servidor. En identidades enviadas, una coincidencia completa
         y única actualiza el destino desde ``save_path`` (excepto al mover).
-        Los destinos pendientes de envío se conservan. Se desmarca «Incluir»
-        en las filas presentes o enviadas, sin alterar el historial.
+        Esa misma coincidencia guarda la última ubicación observada por
+        servidor e identidad, aunque la revisión no se haya enviado, para
+        recuperarla si la ficha se elimina y se reimporta. Los destinos
+        pendientes de envío se conservan. Se desmarca «Incluir» en las filas
+        presentes o enviadas, sin alterar el historial.
 
         ``reliable=False`` conserva la lista para proponer destinos, pero el
         estado remoto queda «sin comprobar»: una consulta truncada o fallida
