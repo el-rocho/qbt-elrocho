@@ -105,7 +105,7 @@ _TYPE_FILTER_KINDS = {
 # desconocido (catálogos antiguos o editados) falla cerrado a Baja, igual que
 # una fila sin destino.
 _CONFIDENCE_HIGH = frozenset({"alta", "manual", "catálogo", "título", "servidor"})
-_CONFIDENCE_MEDIUM = frozenset({"media"})
+_CONFIDENCE_MEDIUM = frozenset({"media", "archivo"})
 
 
 def confidence_label(confidence: str, destination: str = "") -> str:
@@ -627,13 +627,14 @@ class _ReviewTable(QTableWidget):
 class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
                  browser_opener=None, send_callback=None, restore_locked=False,
-                 force_start=False) -> None:
+                 force_start=False, after_add=None) -> None:
         super().__init__("Archivos locales")
         self._directories = directories
         self._dir_cache = dir_cache
         self._server = server if server is not None else (lambda: "")
         self._browser_opener = browser_opener
         self._send_callback = send_callback
+        self._after_add = after_add
         self._rendering = False
         self._warning_snapshot = None
         self._local_matches = MatchIndex()
@@ -1154,17 +1155,15 @@ class LocalReviewPanel(QGroupBox):
         return self._status_value(record)
 
     def _destination_locked(self, record: LocalRecord) -> bool:
-        """La ubicación de un enviado no se edita, esté presente o ausente.
-
-        La ruta solo cambia al observar qBitTorrent. Ni el desplegable ni el
-        navegador permiten corregirla, aunque la consulta demuestre ausencia:
-        el historial de envío se conserva y el reenvío sigue bloqueado.
-        """
-        return self._is_sent(record)
+        return self._is_sent(record) and self._send_locked(record)
 
     def _send_locked(self, record: LocalRecord) -> bool:
-        """Bloquea el reenvío de enviados y de coincidencias remotas presentes."""
-        return self._is_sent(record) or self._remote_present(record) is True
+        """Una recuperación requiere historial y ausencia fiable en este servidor."""
+        present = self._remote_present(record)
+        if self._identity_in(self._unrecorded_sends, record.server,
+                             record.info_hash_v1, record.info_hash_v2):
+            return True
+        return present is True or (self._sent_identity(record) is not None and present is not False)
 
     def _reconcile_locks(self) -> bool:
         """Desmarca en disco las filas que ya no pueden enviarse.
@@ -1328,6 +1327,7 @@ class LocalReviewPanel(QGroupBox):
         el estado vuelve a «Sin comprobar» hasta una respuesta completa.
         """
         self._remote_checked = False
+        self._reconcile_locks()
         self._sent_since_snapshot.clear()
         self._render()
 
@@ -1425,7 +1425,9 @@ class LocalReviewPanel(QGroupBox):
         files, _ = QFileDialog.getOpenFileNames(
             self, "Seleccionar torrents", "", "Archivos torrent (*.torrent)"
         )
-        self.import_files(files)
+        added = self.import_files(files)
+        if added and self._after_add:
+            self._after_add(added)
 
     def _log_import(self, source: str, event: str, reason: str = "") -> None:
         """Anota un resultado; un fallo del registro no afecta a la importación."""
@@ -1629,7 +1631,7 @@ class LocalReviewPanel(QGroupBox):
             server, chosen = None, server
         self._change(source, server, destination=chosen or "")
 
-    def import_files(self, files: list[str]) -> None:
+    def import_files(self, files: list[str]) -> set[str] | None:
         if self._restore_locked:
             self._error(self._restore_locked_message())
             return
@@ -1681,6 +1683,7 @@ class LocalReviewPanel(QGroupBox):
         self._reconcile_locks()
         self._render()
         self._report_import_outcome(imported, unchanged, outcomes)
+        return set(imported + unchanged)
 
     def _import_into_batch(
         self, files: list[str], imported: list[str], unchanged: list[str],
@@ -1793,8 +1796,7 @@ class LocalReviewPanel(QGroupBox):
             )
             included = not error and previous is None
             if included and sent:
-                # Un historial correcto de este servidor prohíbe reenviar,
-                # aunque la fila se hubiera quitado y ahora se reimporte.
+                # Recuperar exige marcar la fila expresamente tras comprobar la ausencia.
                 included = False
             record = LocalRecord(source, v1, v2, proposal.kind, proposal.title,
                                  proposal.season, proposal.quality, confidence,
@@ -2313,8 +2315,9 @@ class LocalReviewPanel(QGroupBox):
             return
         if changes.get("included") and self._send_locked(record):
             self._reject(
-                "Este torrent ya está en el servidor o se envió antes; no se "
-                "puede volver a enviar."
+                "Ya se envió a este servidor. Actualice la lista para comprobar si sigue presente."
+                if self._is_sent(record) else
+                "Torrent presente o sin ausencia confirmada. Actualice la lista del servidor."
             )
             self._render()
             return
@@ -2336,7 +2339,7 @@ class LocalReviewPanel(QGroupBox):
                     self._reject("Destino no válido: indique una ruta absoluta sin caracteres de control.")
                     self._render()
                     return
-                destination = self._selected_root_destination(record, raw)
+                destination = raw if self._is_sent(record) else self._selected_root_destination(record, raw)
                 if destination is None:
                     self._reject("No se puede proponer una subcarpeta segura; elija el destino manualmente.")
                     self._render()
@@ -2436,7 +2439,7 @@ class LocalReviewPanel(QGroupBox):
         return True
 
     def _selected_sources(self) -> list[tuple[str, str]]:
-        """Parejas (servidor, ruta) de las filas seleccionadas.
+        """Parejas (ruta, servidor) de las filas seleccionadas.
 
         Se leen de la propia fila, no del servidor activo en este instante:
         entre dibujar y pulsar «Quitar» la URL pudo cambiar y la selección no
@@ -2594,7 +2597,7 @@ class LocalReviewPanel(QGroupBox):
         servidor e identidad, aunque la revisión no se haya enviado, para
         recuperarla si la ficha se elimina y se reimporta. Los destinos
         pendientes de envío se conservan. Se desmarca «Incluir» en las filas
-        presentes o enviadas, sin alterar el historial.
+        presentes o sin ausencia fiable tras un envío, sin alterar el historial.
 
         ``reliable=False`` conserva la lista para proponer destinos, pero el
         estado remoto queda «sin comprobar»: una consulta truncada o fallida

@@ -582,18 +582,17 @@ al reabrir, la fila enviada vuelve a **Sin comprobar**, conservando la última r
 
 **Edición selectiva.** **Tipo, Título y Temporada** se pueden corregir después del
 envío. Estas correcciones no recalculan el destino de un enviado ni modifican
-qBitTorrent. El **Destino** de un enviado es de solo lectura en cualquier estado,
-también con la ausencia confirmada: ni el desplegable, ni el navegador de carpetas
-del doble clic, ni una edición interna lo cambian; solo lo reescribe una consulta
-al servidor. Solicitar movimientos reales con confirmación queda fuera de esta fase.
+qBitTorrent. Desde 0.2.13, **Destino** solo se habilita para un
+envío anterior si se ha comprobado su ausencia. Editarlo prepara la recuperación:
+no mueve ni borra archivos y no cambia envíos anteriores.
 
 **Avisos y límites.** Si qBitTorrent declara `missingFiles`, aparece un aviso de
 archivos ausentes sin confundirlo con ausencia del torrent. Una ruta observada fuera
 de las raíces configuradas se muestra y se advierte, sin cambiar esas raíces ni
 autorizar envíos. Rutas relativas, con controles o `..`, identidades ambiguas y
 consultas parciales no sustituyen el destino. Un error o cancelación conserva la
-última ruta y deja el estado sin comprobar. No se buscan automáticamente nuevas
-ubicaciones en el disco ni se comprueba existencia o integridad: retirar un torrent
+última ruta y deja el estado sin comprobar. Actualizar la lista de torrents no
+equivale a revisar las carpetas ni comprueba la integridad: retirar un torrent
 no demuestra que se hayan borrado sus datos, y un cambio desde el explorador puede
 no ser conocido por qBitTorrent.
 
@@ -605,19 +604,19 @@ Si dos observaciones compatibles con la misma identidad declaran rutas distintas
 se usa ninguna. Las observaciones no se borran al quitar fichas ni al limpiar el
 catálogo; solo desaparecen si se elimina la base.
 
-**Protección contra reenvíos (prueba 0.2.12).** Un envío anterior al mismo
-servidor sigue excluido de **Incluir**, incluso después de quitar la ficha y
-reimportarla. Antes de enviar se consulta la lista remota y se recorren las
-carpetas configuradas. Revisa las coincidencias de identidad, nombre y tamaño,
-y archivos comunes entre paquetes. Una ruta observada no prueba que los datos
-sigan allí. Si el inventario es parcial, no se descartan coincidencias adicionales.
+**Recuperación dentro del envío normal (desde 0.2.13).** Al pulsar
+**Añadir archivos .torrent** se revisa el catálogo y se consulta el servidor.
+Se muestran las coincidencias de identidad, de nombre y tamaño y de archivos
+comunes. Aunque el torrent no figure en el servidor, se recorren sus carpetas
+configuradas con los límites del índice. Una propuesta basada en archivos exige
+una única carpeta compatible con toda la estructura y los tamaños declarados.
+Con varias ubicaciones o un inventario incompleto, revisa los avisos y elige tú.
 
-Para recuperar un envío anterior, selecciona una sola fila y pulsa **Reenviar…**.
-Se exige ausencia fiable, destino dentro de una raíz compatible y confirmación
-independiente. La operación solicita el alta detenida sin forzar inicio (Web API
-2.11.4 o posterior); no cambia el destino histórico. Verifica los datos en
-qBittorrent antes de iniciar. Si el alta no se confirma, consulta el servidor
-antes de repetir: es posible que haya recibido la solicitud.
+Un envío anterior queda desmarcado. Si la ausencia es fiable, elige el destino,
+marca **Incluir** y pulsa **Enviar a qBitTorrent**. Revisa el resumen: los reenvíos
+se solicitan detenidos, sin inicio forzado (Web API 2.11.4 o posterior). La
+aplicación vuelve a consultar antes del alta. Si no puede confirmarla, revisa
+el servidor antes de repetir. Verifica los datos en qBittorrent antes de iniciar.
 
 **Desincronización y errores.** El historial se relee antes de cada edición o
 envío. Utilice una sola ventana para editar y enviar: la coordinación entre

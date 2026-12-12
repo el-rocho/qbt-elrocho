@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from .status import (
@@ -521,7 +521,9 @@ def _physical_message(
 ) -> str | None:
     if not view.manifest:
         return None
-    verified, unknown, example, total = _physical_match(view.manifest, by_suffix)
+    # Para avisar basta el nombre del archivo aunque se haya movido. Solo
+    # _save_paths exige además la estructura interna completa del paquete.
+    verified, unknown, example, total = _physical_match(_file_names(view.manifest), by_suffix)
     found = verified + unknown
     if found == 0 or example is None:
         return None
@@ -538,10 +540,30 @@ def _physical_message(
         )
     if checked:
         message += f"; {checked}"
-    return message
+    if verified:
+        message += "; coincidencia de nombre y tamaño"
+    return message + ". Integridad no comprobada"
 
 
-def analyze(records, torrents, entries) -> dict[str, str]:
+def _save_paths(manifest, by_suffix):
+    """Raíces comunes de guardado, no la carpeta interna del paquete."""
+    common = None
+    for (relative, size), count in manifest.items():
+        parts = _components(relative)
+        candidates = set()
+        if count != 1 or not parts or any(part in (".", "..") for part in parts):
+            return set()
+        for entry in by_suffix.get((parts, size), ()):
+            path = (PurePosixPath if entry.path.startswith("/") else PureWindowsPath)(entry.path)
+            if path.is_absolute() and len(path.parents) >= len(parts):
+                candidates.add(str(path.parents[len(parts) - 1]))
+        common = candidates if common is None else common & candidates
+        if not common:
+            return set()
+    return common or set()
+
+
+def analyze(records, torrents, entries, *, locations=None) -> dict[str, str]:
     """Devuelve un aviso en español por cada revisión con posibles duplicados.
 
     Ante una lista remota recibida, las comprobaciones incompletas se
@@ -622,6 +644,8 @@ def analyze(records, torrents, entries) -> dict[str, str]:
         physical_finding = _physical_message(view, by_suffix)
         if physical_finding:
             parts.append(physical_finding)
+            if locations is not None and not invalid_entries:
+                locations[view.record.source] = _save_paths(view.manifest, by_suffix)
         if not parts:
             if remote_available:
                 incomplete = [msg for msg in (view.unchecked, remote_note, entries_note) if msg]

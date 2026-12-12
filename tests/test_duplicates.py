@@ -440,6 +440,25 @@ class DuplicateAnalysisTests(unittest.TestCase):
         self.assertIn("parte de los archivos", message)
         self.assertIn("1 de 2", message)
 
+    def test_files_in_renamed_folder_warn_without_suggesting_wrong_root(self):
+        path = self.write(v1_info("Season", files=[("ep01.mkv", 10), ("ep02.mkv", 20)]), "a.torrent")
+        local = record(path, *self._hashes(path))
+        locations = {}
+        notes = analyze([local], [], [("/media/otra/ep01.mkv", 10)], locations=locations)
+        self.assertIn("/media/otra/ep01.mkv", notes.get(str(path), ""))
+        self.assertFalse(locations[str(path)])
+
+    def test_save_path_strips_manifest_root_and_requires_all_files_in_one_place(self):
+        path = self.write(v1_info("Serie", files=[("ep01.mkv", 10), ("ep02.mkv", 20)]), "a.torrent")
+        local = record(path, *self._hashes(path))
+        locations = {}
+        entries = [("/media/Serie/ep01.mkv", 10), ("/otro/Serie/ep02.mkv", 20)]
+        analyze([local], [], entries, locations=locations)
+        self.assertFalse(locations[str(path)])
+        entries.append(("/media/Serie/ep02.mkv", 20))
+        analyze([local], [], entries, locations=locations)
+        self.assertEqual(locations[str(path)], {"/media"})
+
     def test_physical_file_with_different_size_is_not_a_match(self):
         local_path = self.write(v1_info("Pelicula.mkv", length=1000), "uno.torrent")
         local = record(local_path, *self._hashes(local_path))

@@ -20,6 +20,7 @@ from .qbittorrent import QBittorrentError
 from .status import (
     MAX_REMOTE_TORRENTS,
     complete_hashes,
+    declared_hashes_are_complete,
     remote_may_be_identity,
     torrent_identity,
 )
@@ -67,43 +68,6 @@ def _record_hashes(record) -> dict[str, str]:
     return hashes
 
 
-def _full_hash(value: object, length: int) -> bool:
-    """El valor es un hash hexadecimal completo de la longitud indicada."""
-    if not isinstance(value, str) or not value:
-        return False
-    if length == 40:
-        return bool(complete_hashes(value, None))
-    return bool(complete_hashes(None, value))
-
-
-def _declared_hashes_are_complete(torrent: dict) -> bool:
-    """Ningún campo de identidad presente declara un hash truncado.
-
-    qBittorrent puede omitir o dejar vacía una familia que no usa. Un valor
-    presente con otra longitud, en cambio, no es una identidad demostrable y
-    podría ser el prefijo de la que se busca; se rechaza la fotografía entera.
-    """
-    for field in ("info_hash_v1", "infohash_v1", "info_hash"):
-        value = torrent.get(field)
-        if value is None or value == "":
-            continue
-        if not _full_hash(value, 40):
-            return False
-    for field in ("info_hash_v2", "infohash_v2"):
-        value = torrent.get(field)
-        if value is None or value == "":
-            continue
-        if not _full_hash(value, 64):
-            return False
-    generic = torrent.get("hash")
-    if generic is None or generic == "":
-        return True
-    # El hash genérico puede ser una v1 completa o una v2 completa; un valor de
-    # 40 caracteres también puede ser una v2 truncada, que la comprobación de
-    # ambigüedad trata aparte.
-    return _full_hash(generic, 40) or _full_hash(generic, 64)
-
-
 def _complete_snapshot(client) -> tuple[list[dict], list[tuple[dict, dict[str, str]]]]:
     """Consulta fresca de ``torrents/info`` que puede demostrar ausencia.
 
@@ -132,7 +96,7 @@ def _complete_snapshot(client) -> tuple[list[dict], list[tuple[dict, dict[str, s
                 "Respuesta no válida de qBitTorrent para torrents/info: "
                 "entrada no es objeto"
             )
-        if not _declared_hashes_are_complete(torrent):
+        if not declared_hashes_are_complete(torrent):
             raise QBittorrentError(
                 "La consulta de torrents contiene un hash truncado o no "
                 "válido; no se puede demostrar la ausencia"

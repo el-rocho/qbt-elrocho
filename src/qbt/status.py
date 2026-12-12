@@ -135,6 +135,9 @@ def remote_may_be_identity(
     for torrent in torrents:
         if not isinstance(torrent, dict):
             continue
+        remote_v1, remote_v2 = torrent_identity(torrent)
+        if (v1 and v1 == remote_v1) or (v2 and v2 == remote_v2):
+            return True
         generic = _full_hash(torrent.get("hash"), 40)
         if generic is None:
             continue
@@ -143,6 +146,34 @@ def remote_may_be_identity(
         if v2 is not None and v2.startswith(generic):
             return True
     return False
+
+
+def declared_hashes_are_complete(torrent: dict) -> bool:
+    """Ningún campo de identidad presente declara un hash truncado.
+
+    qBittorrent puede omitir o dejar vacía una familia que no usa. Un valor
+    presente con otra longitud, en cambio, no es una identidad demostrable y
+    podría ser el prefijo de la que se busca; se rechaza la fotografía entera.
+    """
+    for field in ("info_hash_v1", "infohash_v1", "info_hash"):
+        value = torrent.get(field)
+        if value is None or value == "":
+            continue
+        if not _full_hash(value, 40):
+            return False
+    for field in ("info_hash_v2", "infohash_v2"):
+        value = torrent.get(field)
+        if value is None or value == "":
+            continue
+        if not _full_hash(value, 64):
+            return False
+    generic = torrent.get("hash")
+    if generic is None or generic == "":
+        return True
+    # El hash genérico puede ser una v1 completa o una v2 completa; un valor de
+    # 40 caracteres también puede ser una v2 truncada, que la comprobación de
+    # ambigüedad trata aparte.
+    return bool(_full_hash(generic, 40) or _full_hash(generic, 64))
 
 
 def snapshot_identities_complete(torrents: object) -> bool:
@@ -154,7 +185,8 @@ def snapshot_identities_complete(torrents: object) -> bool:
     """
     if not isinstance(torrents, list) or len(torrents) > MAX_REMOTE_TORRENTS:
         return False
-    return all(torrent_identity(torrent) != (None, None) for torrent in torrents)
+    return all(torrent_identity(t) != (None, None) and declared_hashes_are_complete(t)
+               for t in torrents)
 
 
 class IdentityIndex:
@@ -174,6 +206,9 @@ class IdentityIndex:
             self._entries.append((hashes, payload))
             for key, value in hashes.items():
                 self._by_hash.setdefault((key, value), []).append(position)
+
+    def shares_hash(self, v1, v2) -> bool:
+        return any(pair in self._by_hash for pair in complete_hashes(v1, v2).items())
 
     def matching(self, v1, v2) -> list:
         hashes = complete_hashes(v1, v2)
@@ -198,7 +233,10 @@ class RemoteSnapshot:
         self._identities = IdentityIndex(
             (v1, v2, torrent) for (v1, v2), torrent in zip(identities, entries)
         )
-        self.complete = valid and all(pair != (None, None) for pair in identities)
+        self.complete = valid and all(
+            pair != (None, None) and declared_hashes_are_complete(torrent)
+            for pair, torrent in zip(identities, entries)
+        )
         self._generic = {
             value for torrent in entries if isinstance(torrent, dict)
             if (value := _full_hash(torrent.get("hash"), 40)) is not None
@@ -213,7 +251,10 @@ class RemoteSnapshot:
 
     def may_be_identity(self, v1, v2) -> bool:
         hashes = complete_hashes(v1, v2)
-        return any(value[:40] in self._generic for value in hashes.values())
+        # Un híbrido con una familia compartida y otra contradictoria no
+        # es coincidencia exacta, pero tampoco permite afirmar ausencia.
+        return (self._identities.shares_hash(v1, v2)
+                or any(value[:40] in self._generic for value in hashes.values()))
 
 
 def status_for(sent: bool, present: bool | None) -> str:

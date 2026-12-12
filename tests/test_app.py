@@ -1646,13 +1646,123 @@ class MainWindowTests(unittest.TestCase):
             ask.assert_not_called()
         self.assertIn("no comprobado", self.window.local_status_label.text())
 
+    def _add_from_dialog(self, source):
+        with mock.patch("qbt.local_review.QFileDialog.getOpenFileNames",
+                        return_value=([str(source)], "")):
+            self.window.local_group.add_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+
+    def test_import_moved_iso_finds_file_without_post(self):
+        source = Path(self.prefs.name) / "antiX-26 1 x64-core iso.torrent"
+        name = "antiX-26.1_x64-core.iso"
+        make_torrent(source, name=name)
+        panel = self.window.local_group
+        panel.import_files([str(source)])
+        record = replace(panel._records[0], destination="/library/books")
+        panel.record_send(record, self.base_url, "2026-01-01T10:00:00+00:00", "ok")
+        assert panel._catalog is not None
+        original = panel._catalog.list_sends()
+        panel._catalog.clear()
+        panel.refresh()
+        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        for path in DEFAULT_PATHS:
+            files = [{"type": "file", "name": name, "size": 1}]
+            self.route(self.dir_route(path), json.dumps(files if path == "/library/movies" else []))
+        self._add_from_dialog(source)
+        table = self.window.local_table
+        destination = table.cellWidget(0, 5)
+        status, include, warnings = (table.item(0, col) for col in (6, 7, 8))
+        assert isinstance(destination, QComboBox) and status and include and warnings
+        self.assertEqual(destination.currentText(), "/library/movies")
+        self.assertIn(name, warnings.text())
+        self.assertIn("Integridad no comprobada", warnings.text())
+        self.assertEqual(status.text(), "Enviado · ausente")
+        self.assertEqual(include.checkState(), Qt.CheckState.Unchecked)
+        self.assertTrue(include.flags() & Qt.ItemFlag.ItemIsEnabled)
+        self.assertEqual(panel._catalog.list_sends(), original)
+        self.assertFalse(any(r["method"] == "POST" for r in self.requests()))
+
+    def test_add_scans_new_files_and_never_chooses_between_copies(self):
+        source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source, name="Episode.mkv")
+        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        for path in DEFAULT_PATHS:
+            self.route(self.dir_route(path), '[{"type":"file","name":"Episode.mkv","size":1}]')
+        self._add_from_dialog(source)
+        row = self.window.local_group._records[0]
+        self.assertFalse(row.included)
+        self.assertFalse(row.destination)
+        warning = self.window.local_table.item(0, 8)
+        assert warning is not None
+        self.assertIn("Varias ubicaciones", warning.text())
+        self.assertIn("/library/series", warning.text())
+
+    def test_add_partial_inventory_does_not_guess_even_with_one_match(self):
+        source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source, name="Episode.mkv")
+        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        self.route(self.dir_route("/library/series"), '[{"type":"file","name":"Episode.mkv","size":1}]')
+        self._add_from_dialog(source)
+        row = self.window.local_group._records[0]
+        warning = self.window.local_table.item(0, 8)
+        assert warning is not None
+        self.assertIn("no comprobado", warning.text())
+        self.assertIn("Episode.mkv", warning.text())
+        self.assertFalse(row.included)
+        self.assertFalse(row.destination)
+
+    def test_import_failure_relocks_previously_absent_record(self):
+        original = self._select_audited()
+        self.route("/api/v2/torrents/info?includeFiles=true", "", status=500)
+        self._add_from_dialog(original[0].source)
+        panel = self.window.local_group
+        self.assertFalse(panel.included_records())
+        self.assertTrue(panel._send_locked(panel._records[0]))
+        warning = self.window.local_table.item(0, 8)
+        assert warning is not None
+        self.assertIn("no comprobado", warning.text())
+
+    def test_import_ambiguous_remote_identity_keeps_recovery_locked(self):
+        original = self._select_audited()
+        self.route("/api/v2/torrents/info?includeFiles=true", json.dumps([
+            {"name": "Incompleto", "infohash_v1": "b" * 40, "infohash_v2": "bad"},
+        ]))
+        self._add_from_dialog(original[0].source)
+        panel = self.window.local_group
+        self.assertEqual(panel.status(panel._records[0]), "Sin comprobar")
+        self.assertTrue(panel._send_locked(panel._records[0]))
+
+    def test_automatic_suggestion_is_not_reused_when_file_disappears(self):
+        source = Path(self.prefs.name) / "antiX.torrent"
+        make_torrent(source, name="antiX.iso")
+        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        for path in DEFAULT_PATHS:
+            self.route(self.dir_route(path), "[]")
+        route = self.dir_route("/library/movies")
+        self.route(route, '[{"type":"file","name":"antiX.iso","size":1}]')
+        self._add_from_dialog(source)
+        panel = self.window.local_group
+        self.assertEqual(panel._records[0].destination, "/library/movies")
+        self.assertFalse(panel._records[0].included)
+        panel._change(panel._records[0].source, included=True)
+        self.route(route, "[]")
+        with mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+            self.window.send_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+            ask.assert_not_called()
+        self.assertFalse(panel._records[0].destination)
+        self.assertFalse(panel.included_records())
+
     def _select_audited(self):
         self._import_included()
         panel = self.window.local_group
         record = panel._records[0]
         panel.record_send(record, self.base_url, "2026-01-01T10:00:00+00:00", "ok")
-        self.window.local_table.selectRow(0)
-        self.assertEqual(panel._selected_sources(), [(record.source, record.server)])
+        self.window._fill_torrents([])
+        checkbox = self.window.local_table.item(0, 7)
+        assert checkbox is not None
+        checkbox.setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(len(panel.included_records()), 1)
         self.route(self.TORRENTS_PATH, "[]")
         self.route("/api/v2/torrents/info?includeFiles=true", "[]")
         for path in DEFAULT_PATHS:
@@ -1660,12 +1770,48 @@ class MainWindowTests(unittest.TestCase):
         assert panel._catalog is not None
         return panel._catalog.list_sends()
 
+    def test_normal_button_no_post_if_absent_torrent_returns_after_confirmation(self):
+        original = self._select_audited()
+        panel = self.window.local_group
+        def confirm(*_args):
+            self.route(self.TORRENTS_PATH, json.dumps([{
+                "name": "Regresó", "infohash_v1": original[0].info_hash_v1,
+            }]))
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question", side_effect=confirm) as ask, \
+             mock.patch.object(self.window, "_show_issue_dialog"):
+            self.window.send_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+            ask.assert_called_once()
+        assert panel._catalog is not None
+        self.assertIn(original[0], panel._catalog.list_sends())
+        self.assertFalse(any(r["method"] == "POST" for r in self.requests()))
+        self.assertFalse(panel.included_records())
+
+    def test_add_found_files_but_incomplete_identity_is_not_sendable(self):
+        source = Path(self.prefs.name) / "antiX.torrent"
+        make_torrent(source, name="antiX.iso")
+        self.route("/api/v2/torrents/info?includeFiles=true", '[{"name":"Sin hash"}]')
+        for path in DEFAULT_PATHS:
+            self.route(self.dir_route(path), "[]")
+        self.route(self.dir_route("/library/movies"), '[{"type":"file","name":"antiX.iso","size":1}]')
+        self._add_from_dialog(source)
+        panel = self.window.local_group
+        record = panel._records[0]
+        self.assertFalse(record.included)
+        self.assertTrue(panel._send_locked(record))
+        warning = self.window.local_table.item(0, 8)
+        assert warning is not None
+        self.assertIn("antiX.iso", warning.text())
+        self.assertIn("no comprobado", warning.text())
+
     def test_recover_requires_explicit_confirmation(self):
         original = self._select_audited()
         assert self.window.local_group._catalog is not None
-        with mock.patch("qbt.app.QInputDialog.getItem", return_value=("/library/series", True)), \
-             mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
-            self.window.recover_button.click()
+        self.assertFalse(hasattr(self.window, "recover_button"))
+        with mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+            self.window.send_button.click()
             self.assertTrue(wait_until(lambda: not self.window.busy))
             ask.assert_called_once()
             self.assertIn("detenido", ask.call_args.args[2])
@@ -1699,10 +1845,12 @@ class MainWindowTests(unittest.TestCase):
                 }]))
             send(handler)
 
+        panel._change(record.source, destination=dest)
+        self.window.local_group.force_start_check.setChecked(True)
         with mock.patch.object(_Handler, "do_POST", add), \
-             mock.patch("qbt.app.QInputDialog.getItem", return_value=(dest, True)), \
+             mock.patch("qbt.app.QMessageBox.information"), \
              mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
-            self.window.recover_button.click()
+            self.window.send_button.click()
             self.assertTrue(wait_until(lambda: not self.window.busy))
         assert panel._catalog is not None
         history = panel._catalog.list_sends()
@@ -1711,8 +1859,13 @@ class MainWindowTests(unittest.TestCase):
         latest = next(item for item in history if item != original[0])
         self.assertEqual((latest.destination, latest.result), (dest, "ok"))
         self.assertIn("Reenvío", latest.message)
-        self.assertEqual(panel.current_record(record.source, record.server), record)
-        self.assertEqual(sum(r["path"].endswith("/add") for r in self.requests()), 1)
+        updated = panel.current_record(record.source, record.server)
+        assert updated is not None
+        self.assertFalse(updated.included)
+        posts = [r for r in self.requests() if r["path"].endswith("/add")]
+        self.assertEqual(len(posts), 1)
+        self.assertIn(b'name="stopped"\r\n\r\ntrue', posts[0]["body"])
+        self.assertIn(b'name="forced"\r\n\r\nfalse', posts[0]["body"])
 
     def test_send_posts_torrent_and_records_history(self):
         self._import_included()

@@ -4,6 +4,7 @@ from qbt.status import (
     MAX_REMOTE_TORRENTS,
     PENDING,
     PRESENT,
+    RemoteSnapshot,
     SENT_ABSENT,
     SENT_PRESENT,
     UNCHECKED,
@@ -17,6 +18,12 @@ from qbt.status import (
 
 
 class StatusTests(unittest.TestCase):
+    def test_differing_hybrid_with_shared_v1_cannot_prove_absence(self):
+        snapshot = RemoteSnapshot([{"infohash_v1": "a" * 40, "infohash_v2": "b" * 64}])
+        self.assertFalse(snapshot.has_identity("a" * 40, "c" * 64))
+        self.assertTrue(snapshot.may_be_identity("a" * 40, "c" * 64))
+        self.assertFalse(snapshot.may_be_identity("e" * 40, "d" * 64))
+
     def test_sent_and_presence_map_to_the_five_visible_states(self):
         self.assertEqual(status_for(False, False), PENDING)
         self.assertEqual(status_for(False, None), PENDING)

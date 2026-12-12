@@ -111,18 +111,20 @@ class CatalogSyncTests(unittest.TestCase):
         self.window._fill_torrents([self.remote(state="uploading")])
         self.assertNotIn("archivos ausentes", self.window.local_table.item(0, 8).text())
 
-    def test_sent_location_never_opens_a_browser_even_when_absence_is_confirmed(self):
-        with mock.patch.object(self.group, "_browser_opener", return_value="/corregida") as browser:
+    def test_browser_edits_recovery_destination_only_after_confirmed_absence(self):
+        path = "/library/series/corregida"
+        with mock.patch.object(self.group, "_browser_opener", return_value=path) as browser:
             self.group._on_row_double_clicked(0, 0)
             browser.assert_not_called()
             self.window._fill_torrents([])
             self.assertEqual(self.group.status(self.saved()), "Enviado · ausente")
-            self.assertFalse(self.window.local_table.cellWidget(0, 5).isEnabled())
+            self.assertTrue(self.window.local_table.cellWidget(0, 5).isEnabled())
             self.group._on_row_double_clicked(0, 0)
-            browser.assert_not_called()
-        self.assertEqual(self.saved().destination, self.original.destination)
+            browser.assert_called_once()
+        self.assertEqual(self.saved().destination, path)
         self.assertEqual(self.catalog.list_sends(), self.history)
-        self.assertTrue(self.group._send_locked(self.saved()))
+        self.assertFalse(self.group._send_locked(self.saved()))
+        self.assertFalse(self.saved().included)
 
     def test_unsafe_or_unusable_remote_paths_do_not_replace_the_saved_location(self):
         for path in (None, "", "relativa", "/series/../otra", "/series/\n", "/series/\x7f", 42):
@@ -200,16 +202,16 @@ class CatalogSyncTests(unittest.TestCase):
         self.assertFalse(self.window.local_table.cellWidget(0, 5).isEnabled())
         self.assertTrue(self.group._send_locked(self.saved()))
 
-    def test_absence_keeps_history_and_blocks_location_correction_and_resend(self):
+    def test_absence_keeps_history_and_allows_explicit_recovery_only(self):
         self.window._fill_torrents([])
-        saved = self.saved()
-        self.assertEqual(self.group.status(saved), "Enviado · ausente")
-        self.assertFalse(self.window.local_table.cellWidget(0, 5).isEnabled())
-        self.group._change(self.original.source, destination="/correccion/local")
-        self.group._choose_destination(self.original.source, "/correccion/local")
-        self.assertEqual(self.saved().destination, self.original.destination)
-        self.assertIn("no se puede editar", self.group.status_label.text().lower())
+        self.assertEqual(self.group.status(self.saved()), "Enviado · ausente")
+        self.assertTrue(self.window.local_table.cellWidget(0, 5).isEnabled())
+        self.assertFalse(self.saved().included)
+        self.group._choose_destination(self.original.source, "/library/series/otra")
+        self.assertEqual(self.saved().destination, "/library/series/otra")
         self.group._change(self.original.source, included=True)
+        self.assertEqual(self.group.included_records(), [self.saved()])
+        self.window._fill_torrents([self.remote()])
         self.assertFalse(self.saved().included)
         self.assertEqual(self.group.included_records(), [])
         self.assertEqual(self.catalog.list_sends(), self.history)

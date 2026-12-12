@@ -65,23 +65,19 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión de prueba 0.2.12; sin release estable ni validación manual en Windows.** La corrección de ubicaciones observadas no está en el instalador de prueba 0.2.10. Pulsa **Actualizar** en
+**Versión 0.2.13.** Pulsa **Actualizar** en
 **Servidor qBitTorrent → Archivos .torrent** para actualizar también la ubicación
 que qBittorrent declara para los torrents enviados. No cambia los destinos que
 ya revisaste para los pendientes de envío ni añade torrents nuevos a tu catálogo.
 
-Puedes corregir **Tipo, Título y Temporada** después de enviar, sin habilitar un
-nuevo envío. El **Destino** de un enviado no se edita en ningún estado: se
-actualiza solo al consultar qBittorrent, porque cambiar un dato local no movería
-sus descargas. En la 0.2.10 todavía se podía corregir a mano tras confirmar la
-ausencia; desde la versión de prueba 0.2.11 esa edición ya no existe.
+Puedes corregir **Tipo, Título y Temporada** después de enviar.
+**Destino** queda bloqueado mientras el torrent esté presente
+o no se pueda confirmar su ausencia. Si está ausente, puedes elegir la carpeta
+para recuperarlo. Esto no mueve los archivos.
 
 La última ubicación observada se guarda por servidor e identidad, aparte del
-historial de envíos y aunque la ficha se elimine. Si vuelves a añadir el mismo
-`.torrent`, se recupera esa ubicación; si no consta ninguna, el Destino queda
-vacío y el aviso muestra, separado, el destino del envío registrado, que no
-acredita dónde está hoy el torrent. Una ficha que aún no se ha enviado solo
-adopta una ubicación observada dentro de tus carpetas configuradas.
+historial. Al reimportar se distingue la ubicación observada de la propuesta
+por archivos encontrados. La ruta original del envío no acredita la ubicación actual.
 
 La ayuda de **Destino** conserva la ruta del envío original y, cuando está
 disponible, la ubicación del contenido declarada por qBittorrent. **Avisos**
@@ -117,8 +113,8 @@ La copia puede contener rutas y direcciones personales. La configuración se cop
 
 - Solo se incorporan los `.torrent` que seleccionas. La aplicación no vigila carpetas ni añade archivos automáticamente.
 - Quitar revisiones de la lista no borra los `.torrent` originales. La aplicación tampoco mueve ni borra tus descargas existentes.
-- **Nuevo en la prueba 0.2.12:** antes de confirmar, la aplicación revisa el catálogo, los torrents del servidor y las carpetas configuradas. Las coincidencias de nombre y tamaño son indicios, no pruebas de integridad. Si la presencia del torrent no se puede comprobar, no se envía. Un inventario de archivos incompleto se indica en el resumen.
-- Un envío anterior sigue bloqueado en el lote normal. Para recuperarlo selecciona una sola fila y pulsa **Reenviar…**. Si ya no figura en el servidor, elige una carpeta compatible y confirma el alta detenida. No se fuerza el inicio. En qBittorrent, comprueba los datos antes de iniciar. El historial conserva cada intento sin modificar los anteriores.
+- **Desde 0.2.13:** al añadir archivos y antes de enviar se buscan coincidencias en las carpetas configuradas. El nombre y el tamaño son indicios, no prueban integridad. La aplicación propone una carpeta si hay una única ubicación compatible y se ha podido completar el recorrido.
+- Si el torrent ya se envió y está ausente, revisa **Destino**, marca **Incluir** y pulsa **Enviar a qBitTorrent**. Los reenvíos se identifican en el resumen y se solicitan detenidos, incluso con inicio forzado. Comprueba los datos en qBittorrent antes de iniciar. El historial original se conserva.
 - La contraseña y la sesión no se guardan en disco. Si el servidor exige credenciales, tendrás que volver a comprobar el acceso al abrir la aplicación; por ello, la consulta automática al inicio puede fallar hasta que inicies sesión.
 - **Forzar inicio (F)** es opcional y está desactivado por defecto. Los nuevos torrents enviados con esta opción ignoran la cola y los límites de ratio y tiempo de siembra, por lo que pueden compartir indefinidamente. No modifica torrents existentes. Requiere qBittorrent 5.1 o posterior y compatibilidad de su API; si no está disponible, los torrents se envían normalmente y la aplicación lo avisa.
 
