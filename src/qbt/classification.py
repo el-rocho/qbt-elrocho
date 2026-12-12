@@ -6,7 +6,7 @@ import re
 
 _PREFIX = re.compile(r"^(?:\[[^]]+\])+\s*")
 _SEASON_EPISODE = re.compile(r"(?i)(?:\bS(\d{1,2})(?:E\d{1,3})?\b|\bSeason[ ._-]*(\d{1,2})\b)")
-_QUALITY = re.compile(r"(?i)\b(480|720|1080|2160)p\b")
+_QUALITY = re.compile(r"(?i)(?<!\d)(480|720|1080|2160)p\b")
 _YEAR = re.compile(r"(?<!\w)((?:19|20)\d{2})(?!\w)")
 _BRACKET_BEFORE = re.compile(r"[\(\[]\s*$")
 _BRACKET_AFTER = re.compile(r"^\s*[\)\]]")

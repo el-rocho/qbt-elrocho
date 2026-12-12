@@ -33,6 +33,25 @@ class ClassificationTests(unittest.TestCase):
             ("Película", "Oppenheimer (2023)", None, "1080p", "alta"),
         )
 
+    def test_movie_with_quality_attached_to_source(self):
+        result = classify("[Torrentland][18695]Tiempo.de.Victoria.(2026).BDRip1080p.ESP-ENG.DD+.5.1.SUBS.x264-GODPremiere.torrent")
+        self.assertEqual((result.kind, result.title, result.quality, result.confidence),
+                         ("Película", "Tiempo de Victoria (2026)", "1080p", "alta"))
+
+    def test_other_qualities_attached_to_source(self):
+        for name, quality in (
+            ("Some.Movie.(2021).WEB-DL720p.mkv", "720p"),
+            ("Some.Movie.(2021).HDTV2160p.mkv", "2160p"),
+        ):
+            with self.subTest(name=name):
+                result = classify(name)
+                self.assertEqual((result.kind, result.title, result.quality, result.confidence),
+                                 ("Película", "Some Movie (2021)", quality, "alta"))
+
+    def test_resolution_inside_larger_number_is_not_quality(self):
+        result = classify("Some.Movie.(2021).12160p.mkv")
+        self.assertEqual((result.kind, result.quality), ("Sin determinar", None))
+
     def test_bare_trailing_year_is_not_assumed_to_be_the_release_year(self):
         # Sin paréntesis, el último año puede formar parte del título. No se
         # reescribe el título ni se declara un año de estreno no justificado.

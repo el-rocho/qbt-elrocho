@@ -16,8 +16,11 @@ _VERSION_TEXT = re.compile(r"^v?\d+(?:\.\d+){1,3}$")
 # Primer WebAPI con `app/getDirectoryContent?withMetadata` (changelog oficial 2.11.8).
 _MIN_WEBAPI_DIRECTORY_METADATA = (2, 11, 8)
 # Primer WebAPI que interpreta `forced` en `torrents/add`: qBittorrent 5.1.0
-# (WebAPI 2.11.4). Las 5.0.x (2.11.2) aceptan `stopped` pero ignoran `forced`.
+# (WebAPI 2.11.4). Las 5.0.x (2.11.2) no lo admiten.
 _MIN_WEBAPI_FORCE_START = (2, 11, 4)
+# `stopped` en `torrents/add` está disponible desde qBittorrent 5.1.0. En
+# versiones anteriores no se garantiza que detenga el torrent.
+_MIN_WEBAPI_STOPPED = (2, 11, 4)
 
 
 class QBittorrentError(RuntimeError):
@@ -448,7 +451,6 @@ class QBittorrentClient:
         traducen en excepciones; un 401/403 invalida la sesión como en el resto
         de la API.
         """
-        endpoint = "torrents/add"
         fields = {"savepath": save_path, "autoTMM": "false"}
         force_start_applied = None
         if force_start:
@@ -463,22 +465,68 @@ class QBittorrentClient:
             fields,
             "torrents", filename, content, "application/x-bittorrent", boundary,
         )
+        self._post_add(body, boundary)
+        return force_start_applied
+
+    def _post_add(self, body: bytes, boundary: str) -> None:
+        """Ejecuta el POST de ``torrents/add`` y traduce cualquier rechazo.
+
+        No reintenta: un timeout o un error HTTP deja el resultado en duda y
+        repetir el POST podría duplicar el torrent. Acepta el ``Ok.`` antiguo y
+        el JSON moderno con ``success_count`` mayor que cero.
+        """
+        endpoint = "torrents/add"
         status, response = self._request(
             "POST", endpoint, data=body,
             content_type=f"multipart/form-data; boundary={boundary}",
         )
         text = self._decode_text(response, endpoint)
         if status == 200 and text == "Ok.":
-            return force_start_applied
+            return
         if text == "Fails.":
             raise QBittorrentError("qBitTorrent rechazó el torrent (Fails.)")
         added = _parse_add_result(response)
         if added is not None:
             if added["failure_count"] == 0 and added["success_count"] > 0:
-                return force_start_applied
+                return
             raise QBittorrentError(
                 "qBitTorrent no añadió el torrent: no es válido o ya está en el servidor"
             )
         raise QBittorrentError(
             f"Respuesta inesperada de qBitTorrent para {endpoint}: {text or 'vacía'}"
         )
+
+    def add_torrent_stopped(self, content: bytes, filename: str, save_path: str) -> None:
+        """Añade un ``.torrent`` detenido, sin iniciar la descarga ni forzarla.
+
+        Se consulta la versión de Web API justo antes del POST: ``stopped``
+        requiere qBittorrent 5.1.0 (WebAPI 2.11.4) o posterior. Si la versión
+        no lo admite se lanza un error y no se envía nada; nunca se degrada a
+        un alta normal, que empezaría a descargar.
+
+        El cuerpo fija ``autoTMM=false`` para respetar ``savepath``,
+        ``stopped=true`` y ``forced=false``, y ``skip_checking=false`` para no
+        saltarse la comprobación de datos. Un error de transporte no se
+        reintenta. El método solo confirma que el servidor aceptó el alta: no
+        demuestra que el torrent quede detenido ni que sus datos sean íntegros.
+        """
+        webapi_version = self.webapi_version()
+        components = _version_components(webapi_version)
+        if not (components[0] == 2 and components >= _MIN_WEBAPI_STOPPED):
+            raise QBittorrentError(
+                "qBitTorrent no admite añadir torrents detenidos con esta "
+                f"versión de Web API ({webapi_version}); no se envía"
+            )
+        fields = {
+            "savepath": save_path,
+            "autoTMM": "false",
+            "stopped": "true",
+            "forced": "false",
+            "skip_checking": "false",
+        }
+        boundary = f"----qbt-elrocho-{secrets.token_hex(16)}"
+        body = _multipart_body(
+            fields,
+            "torrents", filename, content, "application/x-bittorrent", boundary,
+        )
+        self._post_add(body, boundary)

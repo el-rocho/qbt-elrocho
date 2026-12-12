@@ -1611,6 +1611,109 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(history[b_url].destination, "/srv/b/series/season-1")
         self.assertEqual({s.result for s in history.values()}, {"ok"})
 
+    def test_preflight_present_blocks_before_confirmation(self):
+        self._import_included()
+        record = self.window.local_group._records[0]
+        self.route("/api/v2/torrents/info?includeFiles=true", json.dumps([
+            {"name": record.title, "infohash_v1": record.info_hash_v1}
+        ]))
+        with mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+            self.window.send_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+            ask.assert_not_called()
+        self.assertFalse(self.window.local_group.included_records())
+        self.assertFalse(any(r["path"].endswith("/add") for r in self.requests()))
+
+    def test_preflight_files_without_torrent_and_cancel(self):
+        self._import_included()
+        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        for path in DEFAULT_PATHS:
+            entries = [{"type": "file", "name": "DEMO Serie", "size": 1}]
+            self.route(self.dir_route(path), json.dumps(entries if path == "/library/series" else []))
+        with mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+            self.window.send_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+            self.assertIn("/library/series/DEMO Serie", ask.call_args.args[2])
+            self.assertIn("Integridad no comprobada", ask.call_args.args[2])
+        self.assertFalse(any(r["path"].endswith("/add") for r in self.requests()))
+
+    def test_preflight_partial_identity_stops_submission(self):
+        self._import_included()
+        self.route("/api/v2/torrents/info?includeFiles=true", '[{"name":"incompleto"}]')
+        with mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+            self.window.send_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+            ask.assert_not_called()
+        self.assertIn("no comprobado", self.window.local_status_label.text())
+
+    def _select_audited(self):
+        self._import_included()
+        panel = self.window.local_group
+        record = panel._records[0]
+        panel.record_send(record, self.base_url, "2026-01-01T10:00:00+00:00", "ok")
+        self.window.local_table.selectRow(0)
+        self.assertEqual(panel._selected_sources(), [(record.source, record.server)])
+        self.route(self.TORRENTS_PATH, "[]")
+        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        for path in DEFAULT_PATHS:
+            self.route(self.dir_route(path), "[]")
+        assert panel._catalog is not None
+        return panel._catalog.list_sends()
+
+    def test_recover_requires_explicit_confirmation(self):
+        original = self._select_audited()
+        assert self.window.local_group._catalog is not None
+        with mock.patch("qbt.app.QInputDialog.getItem", return_value=("/library/series", True)), \
+             mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+            self.window.recover_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+            ask.assert_called_once()
+            self.assertIn("detenido", ask.call_args.args[2])
+            self.assertEqual(ask.call_args.args[-1], QMessageBox.StandardButton.No)
+        self.assertEqual(self.window.local_group._catalog.list_sends(), original)
+        self.assertFalse(any(r["path"].endswith("/add") for r in self.requests()))
+
+    def test_preflight_failure_reports_reason_without_sending(self):
+        self._import_included()
+        self.route("/api/v2/torrents/info?includeFiles=true", "", status=500)
+        self.window.send_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertIn("500", self.window.local_status_label.text())
+        self.assertIn("no comprobado", self.window.local_status_label.text())
+        self.assertFalse(any(r["path"].endswith("/add") for r in self.requests()))
+
+    def test_recovery_appends_distinct_audit_without_editing_record(self):
+        original = self._select_audited()
+        panel = self.window.local_group
+        record = panel._records[0]
+        dest = "/library/series/otra"
+        self.route("/api/v2/app/webapiVersion", "2.11.8")
+        self.route("/api/v2/torrents/add", "Ok.")
+        send = _Handler.do_POST
+
+        def add(handler):
+            if handler.path == "/api/v2/torrents/add":
+                self.route(self.TORRENTS_PATH, json.dumps([{
+                    "name": record.title, "infohash_v1": record.info_hash_v1,
+                    "hash": record.info_hash_v1, "state": "stoppedDL", "save_path": dest,
+                }]))
+            send(handler)
+
+        with mock.patch.object(_Handler, "do_POST", add), \
+             mock.patch("qbt.app.QInputDialog.getItem", return_value=(dest, True)), \
+             mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.recover_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+        assert panel._catalog is not None
+        history = panel._catalog.list_sends()
+        self.assertEqual(len(history), 2, self.window.local_status_label.text())
+        self.assertIn(original[0], history)
+        latest = next(item for item in history if item != original[0])
+        self.assertEqual((latest.destination, latest.result), (dest, "ok"))
+        self.assertIn("Reenvío", latest.message)
+        self.assertEqual(panel.current_record(record.source, record.server), record)
+        self.assertEqual(sum(r["path"].endswith("/add") for r in self.requests()), 1)
+
     def test_send_posts_torrent_and_records_history(self):
         self._import_included()
         self.assertEqual(self.window.local_table.item(0, 7).checkState(), Qt.Checked)

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 MAX_TORRENT_BYTES = 8 * 1024 * 1024
 MAX_DEPTH = 32
@@ -23,6 +25,21 @@ class TorrentIdentity:
     info_hash_v1: str | None
     info_hash_v2: str | None
     content_name: str
+
+
+@dataclass(frozen=True)
+class TorrentManifest:
+    """Identidad y lista estable de archivos declarados por el .torrent.
+
+    ``files`` contiene pares ``(ruta relativa con la raíz del contenido,
+    tamaño)``. Es solo metainformación para comparar: ninguna de estas rutas se
+    usa para abrir archivos ni para comprobar integridad.
+    """
+
+    identity: TorrentIdentity
+    content_name: str
+    files: tuple[tuple[str, int], ...]
+    total_size: int
 
 
 @dataclass(frozen=True)
@@ -230,22 +247,32 @@ def _validate_v2(info: dict[bytes, _Node]) -> None:
 
 def read_torrent(path: str | Path) -> TorrentIdentity:
     """Lee la identidad sin regenerar bencode ni tocar el archivo original."""
+    return identify_torrent(_read_bounded(path))
+
+
+def read_torrent_manifest(path: str | Path) -> TorrentManifest:
+    """Relee un .torrent con el mismo límite y devuelve identidad y archivos.
+
+    La relectura vuelve a validar la estructura y calcula los hashes sobre los
+    bytes leídos. El llamador debe comparar la identidad con la que guardó antes
+    de confiar en el manifiesto: el archivo pudo cambiar desde la importación.
+    """
+    return manifest_from_bytes(_read_bounded(path))
+
+
+def _read_bounded(path: str | Path) -> bytes:
     source = Path(path)
     try:
         with source.open("rb") as handle:
             data = handle.read(MAX_TORRENT_BYTES + 1)
     except OSError as exc:
         raise TorrentError(f"No se pudo leer {source.name}: {exc.strerror or exc}") from None
-    return identify_torrent(data)
+    if len(data) > MAX_TORRENT_BYTES:
+        raise TorrentError(f"El archivo supera el límite de {MAX_TORRENT_BYTES} bytes")
+    return data
 
 
-def identify_torrent(data: bytes) -> TorrentIdentity:
-    """Calcula la identidad de los mismos bytes que se van a usar.
-
-    Un envío no debe volver a leer el archivo después de cargar su contenido:
-    el archivo podría cambiar entre ambas lecturas y subirse bytes cuya
-    identidad no coincide con la revisión guardada.
-    """
+def _parse_torrent(data: bytes) -> tuple[TorrentIdentity, dict[bytes, _Node]]:
     if len(data) > MAX_TORRENT_BYTES:
         raise TorrentError(f"El archivo supera el límite de {MAX_TORRENT_BYTES} bytes")
 
@@ -271,7 +298,99 @@ def identify_torrent(data: bytes) -> TorrentIdentity:
             v1 = hashlib.sha1(raw_info).hexdigest()
         else:
             v1 = None
-        return TorrentIdentity(v1, hashlib.sha256(raw_info).hexdigest(), content_name)
+        identity = TorrentIdentity(
+            v1, hashlib.sha256(raw_info).hexdigest(), content_name
+        )
+    else:
+        _validate_v1(info)
+        identity = TorrentIdentity(
+            hashlib.sha1(raw_info).hexdigest(), None, content_name
+        )
+    return identity, info
 
-    _validate_v1(info)
-    return TorrentIdentity(hashlib.sha1(raw_info).hexdigest(), None, content_name)
+
+def identify_torrent(data: bytes) -> TorrentIdentity:
+    """Calcula la identidad de los mismos bytes que se van a usar.
+
+    Un envío no debe volver a leer el archivo después de cargar su contenido:
+    el archivo podría cambiar entre ambas lecturas y subirse bytes cuya
+    identidad no coincide con la revisión guardada.
+    """
+    return _parse_torrent(data)[0]
+
+
+def manifest_from_bytes(data: bytes) -> TorrentManifest:
+    """Identidad y manifiesto de los mismos bytes, validando una sola vez."""
+    identity, info = _parse_torrent(data)
+    files = _manifest_files(info, identity.content_name)
+    return TorrentManifest(
+        identity=identity,
+        content_name=identity.content_name,
+        files=files,
+        total_size=sum(size for _path, size in files),
+    )
+
+
+def _decode_component(value: bytes) -> str:
+    return value.decode("utf-8", "replace")
+
+
+def _rooted_path(content_name: str, raw: str) -> str:
+    """Ruta relativa cuya primera componente es siempre la raíz del contenido."""
+    raw = raw.strip("/")
+    if not raw:
+        return content_name
+    if raw == content_name or raw.startswith(content_name + "/"):
+        return raw
+    return f"{content_name}/{raw}"
+
+
+def _v2_manifest_files(
+    tree: dict[bytes, _Node],
+    content_name: str,
+    prefix: tuple[bytes, ...] = (),
+    depth: int = 0,
+) -> Iterator[tuple[str, int]]:
+    if depth > MAX_DEPTH:
+        raise TorrentError(f"'file tree' supera la profundidad máxima ({MAX_DEPTH})")
+    for name, node in tree.items():
+        fields = _require_dict(node, "Cada entrada de 'file tree'")
+        path = prefix + (name,)
+        if b"" in fields:
+            leaf = _require_dict(fields[b""], "La entrada de archivo de 'file tree'")
+            raw = "/".join(_decode_component(part) for part in path)
+            yield _rooted_path(content_name, raw), cast(int, leaf[b"length"].value)
+        else:
+            yield from _v2_manifest_files(fields, content_name, path, depth + 1)
+
+
+def _manifest_files(
+    info: dict[bytes, _Node], content_name: str
+) -> tuple[tuple[str, int], ...]:
+    """Archivos declarados, con la raíz del contenido como prefijo común.
+
+    En un híbrido manda la estructura v1, que es la que define la vista de
+    archivos clásica; el árbol v2 se usa solo cuando no hay disposición v1.
+    """
+    if b"files" in info:
+        files = cast(list[_Node], info[b"files"].value)
+        result = []
+        for entry in files:
+            fields = _require_dict(entry, "Cada entrada de 'files'")
+            parts = cast(list[_Node], fields[b"path"].value)
+            raw = "/".join(
+                _decode_component(cast(bytes, part.value)) for part in parts
+            )
+            result.append((
+                _rooted_path(content_name, raw),
+                cast(int, fields[b"length"].value),
+            ))
+        return tuple(result)
+    if b"length" in info:
+        return ((content_name, cast(int, info[b"length"].value)),)
+    tree = info.get(b"file tree")
+    if tree is None:
+        raise TorrentError("El torrent no declara archivos")
+    return tuple(_v2_manifest_files(
+        _require_dict(tree, "El campo 'file tree'"), content_name
+    ))

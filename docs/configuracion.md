@@ -352,8 +352,10 @@ mismos avisos quedan en la etiqueta de la pestaña correspondiente.
 La aplicación interpreta el nombre sin modificar ni enviar el archivo. Reconoce
 una serie por `S01`, `S01E02` o `Season 1`, con prioridad sobre las demás
 formas. Una película solo se reconoce cuando hay un año entre 1900 y 2099 y una
-calidad explícita (`480p`, `720p`, `1080p` o `2160p`): sin calidad no se
-arriesga esa clasificación. Un año suelto se mantiene tal cual porque puede
+calidad explícita (`480p`, `720p`, `1080p` o `2160p`), que puede ir pegada a
+la etiqueta de fuente, como en `BDRip1080p`: sin calidad no se arriesga esa
+clasificación. La cifra debe ser la resolución completa: en `12160p` no se
+reconoce `2160p`. Un año suelto se mantiene tal cual porque puede
 formar parte del título, como en `Blade Runner 2049`. Un año entre paréntesis o
 corchetes se conserva como `(año)`; con varios años, el último puede tratarse
 como año de estreno. Un archivo `.torrent` situado en una carpeta llamada
@@ -603,11 +605,19 @@ Si dos observaciones compatibles con la misma identidad declaran rutas distintas
 se usa ninguna. Las observaciones no se borran al quitar fichas ni al limpiar el
 catálogo; solo desaparecen si se elimina la base.
 
-**Protección contra reenvíos.** El historial sigue impidiendo marcar **Incluir** y
-reenviar una identidad enviada a ese servidor, aunque haya desaparecido. No hay
-reenvío extraordinario en esta fase. Una coincidencia remota exacta también impide
-reenviar. **Eliminar seleccionados** quita solo las fichas: conserva el historial y
-los `.torrent`, y reimportar la misma identidad no elimina esta protección.
+**Protección contra reenvíos (prueba 0.2.12).** Un envío anterior al mismo
+servidor sigue excluido de **Incluir**, incluso después de quitar la ficha y
+reimportarla. Antes de enviar se consulta la lista remota y se recorren las
+carpetas configuradas. Revisa las coincidencias de identidad, nombre y tamaño,
+y archivos comunes entre paquetes. Una ruta observada no prueba que los datos
+sigan allí. Si el inventario es parcial, no se descartan coincidencias adicionales.
+
+Para recuperar un envío anterior, selecciona una sola fila y pulsa **Reenviar…**.
+Se exige ausencia fiable, destino dentro de una raíz compatible y confirmación
+independiente. La operación solicita el alta detenida sin forzar inicio (Web API
+2.11.4 o posterior); no cambia el destino histórico. Verifica los datos en
+qBittorrent antes de iniciar. Si el alta no se confirma, consulta el servidor
+antes de repetir: es posible que haya recibido la solicitud.
 
 **Desincronización y errores.** El historial se relee antes de cada edición o
 envío. Utilice una sola ventana para editar y enviar: la coordinación entre

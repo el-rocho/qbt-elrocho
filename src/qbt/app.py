@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QInputDialog,
     QLineEdit,
     QMainWindow,
     QMessageBox,
@@ -44,6 +45,7 @@ from .config import (
     save as save_config,
 )
 from .connection_dialog import ConnectionDialog, URL_PLACEHOLDER
+from .destinations import _has_parent_reference, _join_path, _path_within
 from .directory_browser import DirectoryBrowserDialog
 from .directory_dialog import DirectoryConfigDialog
 from .directory_index import (
@@ -692,6 +694,15 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
     «(no registrado)». Esta capa de presentación no escribe en el catálogo.
     """
 
+    review_notes = None
+
+    def _warnings(self, record: LocalRecord) -> str:
+        warning = super()._warnings(record)
+        note = (self.review_notes or {}).get((record.server, record.source))
+        if note and note[0] == record and note[1]:
+            return f"Última revisión: {note[1]} · {warning}".rstrip(" ·")
+        return warning
+
     def _is_unrecorded(self, record: LocalRecord) -> bool:
         """Envío aceptado en esta sesión sin entrada en el historial."""
         return self._identity_in(
@@ -863,6 +874,8 @@ class MainWindow(QMainWindow):
         self._issue_dialog: ErrorDetailsDialog | None = None
         # Registros del lote de envío activo (clave: ruta de origen), para
         # poder registrar el historial cuando llega el resultado de cada uno.
+        self._review_cancel = threading.Event()
+        self._review_result = None
         self._send_records: dict[str, LocalRecord] = {}
         # Valor de «Forzar inicio» aprobado en la confirmación del lote activo.
         # Se congela al confirmar: cambiar la preferencia mientras se envía no
@@ -895,7 +908,7 @@ class MainWindow(QMainWindow):
         local_group = _HistoryAwareReviewPanel(
             self._settings, self._directories, self._dir_cache, catalog_path,
             self._current_server, browser_opener=self._open_directory_browser,
-            send_callback=self._send_torrents,
+            send_callback=self._preflight,
             restore_locked=self._restore_pending,
             force_start=self._app_config.force_start,
         )
@@ -906,6 +919,10 @@ class MainWindow(QMainWindow):
         local_group.set_restore_locked(self._restore_pending)
         self.local_status_label = local_group.status_label
         self.send_button = local_group.send_button
+        self.recover_button = QPushButton("Reenviar…")
+        self.recover_button.setToolTip("Recuperar un envío anterior: seleccione una sola fila.")
+        self.recover_button.clicked.connect(lambda: self._preflight(recovery=True))
+        local_group.button_row.insertWidget(2, self.recover_button)
         self.local_table = local_group.table
         self.local_table.horizontalHeader().setStretchLastSection(False)
         self.local_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
@@ -1339,6 +1356,8 @@ class MainWindow(QMainWindow):
 
     def _label_for_context(self, context: str) -> QLabel:
         """Etiqueta de origen de la consulta, no la pestaña visible al responder."""
+        if context == "preflight":
+            return self.local_status_label
         if context == "setup_access" and self._setup_dialog is not None:
             return self._setup_dialog.status_label
         if context == "torrents":
@@ -1472,6 +1491,7 @@ class MainWindow(QMainWindow):
         self.send_button.setEnabled(
             not busy and not offline and self.local_group._catalog is not None
         )
+        self.recover_button.setEnabled(self.send_button.isEnabled() and not self._restore_pending)
         if self._setup_dialog is not None:
             self._setup_dialog.set_busy(busy)
 
@@ -1828,7 +1848,139 @@ class MainWindow(QMainWindow):
             if not self._tasks:
                 self.close()
 
-    def _send_torrents(self) -> None:
+    def _recovery_candidate(self, source, server):
+        panel = self.local_group
+        record = panel.current_record(source, server)
+        if (server != self._current_server() or not record or record.error
+                or not panel._reload_sends() or panel._is_unrecorded(record)):
+            return None
+        return record if panel._sent_identity(record) else None
+
+    def _preflight(self, *, recovery=False) -> None:
+        panel = self.local_group
+        if self.busy or self._closing or self._restore_pending or not panel.commit_edits():
+            return
+        if recovery:
+            selection = panel._selected_sources()
+            if len(selection) != 1:
+                panel._reject("Seleccione una sola fila enviada para recuperarla.")
+                return
+            source, server = selection[0]
+            record = self._recovery_candidate(source, server)
+            if not record:
+                panel._reject("Solo se pueden recuperar envíos registrados en este servidor.")
+                return
+            marked = [record]
+        else:
+            marked = panel.included_records()
+        if not marked:
+            panel._reject("No hay torrents marcados para enviar.")
+            return
+        server = self._current_server()
+        if not server or self.url_edit.text().rstrip("/") != server:
+            panel._reject("Revise el servidor antes de enviar.")
+            return
+        self._review_result = None
+        panel.review_notes = None
+        records = panel._visible_records()
+        roots = tuple(d.path for d in self._directories())
+        limits = self._index_limits
+        cancel = self._review_cancel = threading.Event()
+
+        def review(client):
+            torrents = client.torrents_info(include_files=True)
+            if len(torrents) > MAX_REMOTE_TORRENTS:
+                raise QBittorrentError("Lista de torrents incompleta")
+            index = build_directory_index(
+                client, roots, server=server, limits=limits, is_cancelled=cancel.is_set,
+            )
+            if cancel.is_set():
+                return None
+            files = [(_join_path(path, entry["name"]), entry.get("size"))
+                     for path, children in index.entries.items()
+                     for entry in children if entry["type"] == "file"]
+            from .duplicates import analyze
+
+            notes = {source: _display_text(text, limit=None)
+                     for source, text in analyze(records, torrents, files if roots else None).items()}
+            if not index.complete or not roots:
+                for record in marked:
+                    notes[record.source] = (notes.get(record.source, "") +
+                                            " · Inventario completo no comprobado").strip(" ·")
+            if recovery and not cancel.is_set():
+                from .recovery import check_absent
+                check_absent(client, marked[0])
+            return server, marked, torrents, notes, roots, recovery
+
+        self._start_query(review, "preflight", "Comprobando posibles duplicados…")
+
+    def _finish_review(self, server, marked, torrents, notes, roots, recovery):
+        if server != self._current_server() or roots != tuple(d.path for d in self._directories()):
+            return
+        panel = self.local_group
+        panel.review_notes = {(server, r.source): (r, notes.get(r.source, "")) for r in marked}
+        panel.set_remote_torrents(torrents)
+        if recovery:
+            record = marked[0]
+            if panel._remote_present(record) is not False:
+                panel._reject("Torrent presente o no comprobado. No se puede reenviar.")
+                return
+            self._confirm_recovery(record, notes.get(record.source, ""))
+            return
+        if panel.included_records() != marked:
+            panel._reject("Hay torrents ya presentes o cambios en la selección. Revise las filas.")
+            return
+        if any(panel._remote_present(r) is not False for r in marked):
+            panel._reject("Servidor no comprobado: faltan identidades fiables. No se envió nada.")
+            return
+        self._send_torrents(notes)
+
+    def _confirm_recovery(self, record, note):
+        from .recovery import recover
+
+        panel = self.local_group
+        server = record.server
+        roots = panel._compatible_roots(record.kind, server)
+        if not roots:
+            panel._reject("Configure una carpeta compatible antes de reenviar.")
+            return
+        options = list(roots)
+        if (record.confidence == "servidor" and record.destination not in options
+                and any(_path_within(root, record.destination) for root in roots)):
+            options.insert(0, record.destination)
+        destination, ok = QInputDialog.getItem(
+            self, "Reenviar detenido", "Carpeta de guardado para este envío:", options, 0, True,
+        )
+        if not ok:
+            return
+        if (_has_parent_reference(destination) or not destination
+                or any(ord(c) < 32 for c in destination)
+                or not any(_path_within(root, destination) for root in roots)):
+            panel._reject("El destino debe estar dentro de una carpeta compatible.")
+            return
+        answer = QMessageBox.question(
+            self, "Reenviar detenido",
+            f"Envío anterior registrado. No figura en {server}.\n{record.title} → {destination}\n"
+            f"{note}\nIntegridad no comprobada. Se solicitará añadirlo detenido, sin forzar inicio. "
+            "Compruebe los archivos en qBitTorrent antes de iniciar. ¿Reenviar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if (self.busy or self._closing or self._restore_pending
+                or self.url_edit.text().rstrip("/") != server
+                or self._recovery_candidate(record.source, server) != record
+                or panel._compatible_roots(record.kind, server) != roots):
+            panel._reject("La ficha o el servidor han cambiado. No se ha reenviado.")
+            return
+        approved = replace(record, destination=destination)
+        self._send_records = {approved.source: approved}
+        self._send_force_start = False
+        self._start_query(lambda client: recover(client, approved),
+                          "send:" + approved.source, "Reenviando detenido…")
+
+    def _send_torrents(self, notes=None) -> None:
         """Aprueba y envía los torrents marcados «Incluir» en un lote."""
         if self._restore_pending:
             QMessageBox.warning(
@@ -1872,8 +2024,12 @@ class MainWindow(QMainWindow):
         # puede haberse actualizado o degradado desde la última comprobación.
         force_start = self._app_config.force_start
         details = "\n".join(
-            f"• {record.title} → {record.destination}" for record in records
+            f"• {record.title} → {record.destination}"
+            + (f"\n  {notes[record.source]}" if notes and notes.get(record.source) else "")
+            for record in records
         )
+        if notes is not None:
+            details += "\nIntegridad no comprobada. El envío normal puede iniciar la descarga."
         hidden = self.local_group.included_outside_filters(records)
         hidden_note = ""
         if hidden:
@@ -2637,6 +2793,7 @@ class MainWindow(QMainWindow):
                 "color: #9a6700;",
             )
             return
+        self._review_cancel.set()
         task = self._tasks.get(self._active_id) if self._active_id is not None else None
         if task is not None:
             task.cancel()
@@ -2657,7 +2814,9 @@ class MainWindow(QMainWindow):
         # reenviarse. El resto de consultas se descartan como hasta ahora.
         if (self._closing or self._cancel_requested) and not context.startswith("send:"):
             return
-        if context == "setup_access":
+        if context == "preflight":
+            self._review_result = payload
+        elif context == "setup_access":
             self._setup_capabilities = payload
             access = "Sesión autenticada" if self._setup_client.authenticated else "Acceso sin credenciales"
             self._show_status(
@@ -2694,6 +2853,8 @@ class MainWindow(QMainWindow):
                 )
                 if force_start_not_applied:
                     self._send_force_start_warning = True
+                if not self._batch:
+                    warning = "Reenvío confirmado: detenido o en comprobación; integridad no comprobada."
                 audited = self._record_send(record, "ok", warning)
                 if audited:
                     # Desmarcado dirigido: no reescribe otros campos ni
@@ -2708,6 +2869,7 @@ class MainWindow(QMainWindow):
                     prefix = (
                         f"Enviado. {warning}"
                         if force_start_not_applied else
+                        warning if not self._batch else
                         "Enviado; inicio forzado solicitado"
                         if self._send_force_start else "Enviado"
                     )
@@ -2769,7 +2931,10 @@ class MainWindow(QMainWindow):
             source = context.split(":", 1)[1]
             record = self._send_records.get(source)
             if record is not None:
-                self._record_send(record, "error", message)
+                if not self._batch:
+                    message = "Reenvío no confirmado. Revise qBitTorrent antes de reintentar. " + message
+                    self.local_group.set_remote_unreliable()
+                self._record_send(record, "error", _display_text(message, limit=None))
         if context == "torrents":
             # Una consulta fallida no demuestra que falte ningún torrent.
             self.local_group.set_remote_unreliable()
@@ -2805,6 +2970,15 @@ class MainWindow(QMainWindow):
         self._cancel_requested = False
         self._send_cancelled = False
         self._set_busy(False)
+        if context == "preflight" and not self._closing:
+            result, self._review_result = self._review_result, None
+            if not cancelled and result is not None:
+                self._finish_review(*result)
+            else:
+                reason = "Consulta cancelada" if cancelled else self.local_status_label.text()
+                self.local_group.set_remote_unreliable()
+                self.local_group._reject(f"Servidor no comprobado. No se ha enviado nada. {reason}")
+            return
         if cancelled and context == "setup_access":
             self._discard_setup_session()
         if send_stopped:
@@ -2895,6 +3069,7 @@ class MainWindow(QMainWindow):
                 self._batch_dialog.hide()
                 self._batch_dialog.deleteLater()
                 self._batch_dialog = None
+            self._review_cancel.set()
             for task in self._tasks.values():
                 if active_send and task.request_id == self._active_id:
                     # Un POST ya iniciado no se puede deshacer: se deja
