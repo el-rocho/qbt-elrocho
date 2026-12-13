@@ -11,11 +11,11 @@ destinos previos, la aplicación elige la primera en el orden configurado o de
 listado y la marca con confianza `baja`; el destino solo queda vacío cuando no
 hay candidata, el título no permite una subcarpeta segura o la raíz aplicable
 declara opciones contradictorias. El destino se revisa siempre antes de enviar.
-El botón **Actualizar** de la barra superior consulta en un solo lote los
-torrents y el nivel inmediato de todas las carpetas configuradas; la consulta
-normal de carpetas sigue siendo de un nivel. El índice recursivo de tres niveles
-es una acción expresa separada para mejorar las propuestas. Véase «Límites del
-índice recursivo».
+El botón **Actualizar** de la barra de acciones de la revisión local consulta en
+un solo lote los torrents y el nivel inmediato de todas las carpetas
+configuradas; la consulta normal de carpetas sigue siendo de un nivel. El índice
+recursivo de tres niveles es una acción expresa separada para mejorar las
+propuestas. Véase «Límites del índice recursivo».
 
 ## Instalar y abrir
 
@@ -171,10 +171,11 @@ no configura el servidor, el cortafuegos ni los certificados.
 
 ## Directorios de almacenamiento
 
-Abra **Configurar**, en la barra superior de la ventana principal, y pulse
-**Añadir**. Escriba la ruta, elija su tipo y pulse **Aceptar**. Las nuevas
-instalaciones empiezan con una lista vacía; las existentes conservan sus rutas
-guardadas. No es obligatorio dividir el almacenamiento por categorías.
+Abra **Configurar**, en la barra de acciones de la revisión local, en la parte
+superior de la ventana, y pulse **Añadir**. Escriba la ruta, elija su tipo y pulse
+**Aceptar**. Las nuevas instalaciones empiezan con una lista vacía; las
+existentes conservan sus rutas guardadas. No es obligatorio dividir el
+almacenamiento por categorías.
 
 **Subcarpeta por directorio.** La tabla de **Configurar directorios de descarga**
 —el diálogo que abre **Configurar**— tiene tres columnas —Ruta, Tipo y
@@ -287,9 +288,12 @@ versión previa.
 
 ### Actualizar torrents y carpetas; índice recursivo
 
-La barra superior de la ventana principal reúne **Configurar**, **Actualizar**,
-**Enviar a qBitTorrent** y **Forzar inicio (F)**, en ese orden. Las pestañas
-**Archivos .torrent** y **Archivos descargados** ya no tienen botones para
+La barra de acciones de la revisión local reúne en una sola fila, con
+**Añadir archivos .torrent** y **Eliminar seleccionados** a la izquierda, las
+acciones **Configurar**, **Actualizar**, **Enviar a qBitTorrent** y
+**Forzar inicio (F)**, en ese orden, a la derecha. La sección ya no muestra el
+rótulo «Archivos locales»: la barra abre el área. Las pestañas
+**Archivos .torrent** y **Archivos descargados** no tienen botones para
 actualizar torrents o el nivel inmediato; la consulta recursiva conserva el suyo
 en **Archivos descargados**.
 
@@ -474,9 +478,9 @@ aplica al archivo seleccionado.
 ## Enviar a qBitTorrent
 
 Marque «Incluir» en las filas que quiera enviar, revise el destino de cada una y
-pulse **Enviar a qBitTorrent**, en la barra superior. La aplicación pide una
-confirmación explícita con la lista de títulos y destinos; solo se envían las filas marcadas y el simple
-marcado no aprueba ni envía nada.
+pulse **Enviar a qBitTorrent**, en la barra de acciones de la revisión local. La
+aplicación pide una confirmación explícita con la lista de títulos y destinos;
+solo se envían las filas marcadas y el simple marcado no aprueba ni envía nada.
 
 Cada torrent se envía con su destino elegido (campo `savepath` de la Web API) y
 `autoTMM=false`, de modo que qBitTorrent respete esa ruta en vez de aplicar su
@@ -503,11 +507,11 @@ torrent ni credenciales. Tras un envío exitoso, la fila se desmarca
 automáticamente y queda protegida contra reenvíos; si el envío falla, sigue marcada para
 reintentarlo o revisarlo.
 
-**Forzar inicio.** La casilla **Forzar inicio (F)** está en la barra superior de
-la ventana principal, justo a la derecha de **Enviar a qBitTorrent**, y
-desactivada por defecto. Su estado se
-guarda al cambiarlo y se mantiene hasta que el usuario vuelva a modificarlo,
-incluso al cerrar y abrir la aplicación. En cada envío se aplica el estado actual
+**Forzar inicio.** La casilla **Forzar inicio (F)** está en la barra de acciones
+de la revisión local, en la parte superior de la ventana y justo a la derecha de
+**Enviar a qBitTorrent**, y desactivada por defecto. Su estado se guarda al
+cambiarlo y se mantiene hasta que el usuario vuelva a modificarlo, incluso al
+cerrar y abrir la aplicación. En cada envío se aplica el estado actual
 a los torrents de ese lote; la confirmación avisa si está activada. Los envíos
 nuevos añaden `forced=true` y `stopped=false` a `torrents/add`: qBittorrent los
 arranca en marcha forzada, sin respetar la cola ni los límites de ratio ni de
@@ -645,10 +649,12 @@ el envío. La validación manual en Windows está pendiente.
 ## Filtros de la revisión local
 
 **Publicados desde la v0.2.0; la validación manual en Windows sigue pendiente.**
-**Archivos locales** conserva en su fila de acciones **Añadir archivos .torrent**
-y **Eliminar seleccionados**; **Enviar a qBitTorrent** y **Forzar inicio (F)**
-están en la barra superior de la ventana. En el panel, tras esa fila, van la
-búsqueda, el botón **Limpiar** y los filtros de Estado, Tipo y Fecha, espaciados
+La barra de acciones reúne **Añadir archivos .torrent** y **Eliminar
+seleccionados** a la izquierda, y **Configurar**, **Actualizar**, **Enviar a
+qBitTorrent** y **Forzar inicio (F)** a la derecha, separados por un hueco
+flexible. La sección no muestra un rótulo propio; esta documentación sigue
+llamando «Archivos locales» a esa área. Bajo la barra van la búsqueda,
+el botón **Limpiar** y los filtros de Estado, Tipo y Fecha, espaciados
 uniformemente; por último, el contador y los mensajes informativos. «Mostrando N
 de M» resume cuántas revisiones del servidor activo cumplen los filtros.
 

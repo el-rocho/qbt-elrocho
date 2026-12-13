@@ -791,14 +791,17 @@ class LocalFilterTests(unittest.TestCase):
 
     # --- filas de controles de la revisión local --------------------------
 
-    def test_action_buttons_and_search_filters_are_on_separate_rows(self):
+    def test_action_row_and_search_filters_are_on_separate_rows(self):
         window = self.window()
         window.resize(window.sizeHint().expandedTo(window.minimumSizeHint()))
         window.show()
         QApplication.processEvents()
         group = window.local_group
         layout = group.layout()
-        self.assertEqual(layout.itemAt(0).layout(), group.button_row)
+        # La barra de acciones es la primera fila del panel, en su propio
+        # marco; después van búsqueda, mensajes y tabla.
+        self.assertIs(layout.itemAt(0).widget(), group.actions_frame)
+        self.assertEqual(layout.itemAt(0).widget().layout(), group.button_row)
         self.assertEqual(layout.itemAt(1).layout(), group.search_row)
         self.assertEqual(layout.itemAt(2).layout(), group.info_row)
         self.assertIs(layout.itemAt(3).widget(), group.table)
@@ -809,25 +812,26 @@ class LocalFilterTests(unittest.TestCase):
         self.assertFalse(hasattr(group, "clear_button"))
         self.assertEqual(group.search_clear_button.text(), "Limpiar")
 
+        # Añadir y eliminar comparten fila con las acciones del servidor y el
+        # envío: dos a la izquierda, el resto a la derecha del hueco flexible.
         buttons = [
             group.button_row.itemAt(index).widget()
             for index in range(group.button_row.count())
             if group.button_row.itemAt(index).widget() is not None
         ]
-        self.assertEqual(buttons, [group.add_button, group.remove_button])
-        # El envío se elevó a la barra superior, junto a Configurar y
-        # Actualizar; ya no comparte fila con Añadir/Eliminar.
-        actions = [
-            window.main_actions_row.itemAt(index).widget()
-            for index in range(window.main_actions_row.count())
-            if window.main_actions_row.itemAt(index).widget() is not None
-        ]
-        self.assertEqual(actions[:4], [
+        self.assertEqual(buttons, [
+            group.add_button,
+            group.remove_button,
             window.directory_config_button,
             window.refresh_button,
             group.send_button,
             group.force_start_check,
         ])
+        stretch = [
+            index for index in range(group.button_row.count())
+            if group.button_row.itemAt(index).spacerItem() is not None
+        ]
+        self.assertEqual(stretch, [2])
 
     def test_filters_are_equally_spaced_after_clear_at_wide_window_size(self):
         window = self.window()

@@ -10,9 +10,9 @@ import unicodedata
 from PySide6.QtCore import QEvent, QRect, QStringListModel, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
-    QProgressDialog, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+    QSizePolicy, QProgressDialog, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -54,7 +54,7 @@ from .status import (
     identities_match,
     status_for,
 )
-from .style import SEND_BUTTON_QSS
+from .style import ACTIONS_BAR_QSS, SEND_BUTTON_QSS
 
 KINDS = ("Sin determinar", "Película", "Serie", "Libro", "Otros")
 
@@ -628,7 +628,12 @@ class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
                  browser_opener=None, send_callback=None, restore_locked=False,
                  force_start=False, after_add=None) -> None:
-        super().__init__("Archivos locales")
+        super().__init__()
+        # La sección ya no muestra rótulo visible: el título ocupaba una fila
+        # entera y la barra de acciones identifica el área. El nombre se
+        # conserva para lectores de pantalla.
+        self.setFlat(True)
+        self.setAccessibleName("Archivos locales")
         self._directories = directories
         self._dir_cache = dir_cache
         self._server = server if server is not None else (lambda: "")
@@ -670,10 +675,13 @@ class LocalReviewPanel(QGroupBox):
         self._catalog = None
         layout = QVBoxLayout(self)
         self.add_button = QPushButton("Añadir archivos .torrent")
+        self.add_button.setAccessibleName("Añadir archivos .torrent")
         self.add_button.clicked.connect(self.choose_files)
         self.remove_button = QPushButton("Eliminar seleccionados")
+        self.remove_button.setAccessibleName("Eliminar los archivos seleccionados")
         self.remove_button.clicked.connect(self.remove_selected)
         self.send_button = QPushButton("Enviar a qBitTorrent")
+        self.send_button.setAccessibleName("Enviar los archivos seleccionados a qBitTorrent")
         self.send_button.setStyleSheet(SEND_BUTTON_QSS)
         self.send_button.clicked.connect(self._request_send)
         self.force_start_check = QCheckBox("Forzar inicio (F)")
@@ -687,17 +695,25 @@ class LocalReviewPanel(QGroupBox):
             "torrents ya existentes en el servidor. Requiere qBitTorrent 5.1 o "
             "superior (Web API 2.11.4); si no lo permite, se añade normalmente y se avisa."
         )
-        # Fila 1: incorporación y eliminación a la izquierda; envío principal
-        # y su preferencia persistente al extremo derecho.
-        self.button_row = QHBoxLayout()
+        # Barra única de acciones: añadir y eliminar a la izquierda; el hueco
+        # flexible deja a la derecha las acciones del servidor y el envío, que
+        # la ventana principal añade a esta misma fila. Así el panel sirve
+        # igual suelto (pruebas, herramientas) que dentro de la ventana.
+        self.actions_frame = QFrame()
+        self.actions_frame.setObjectName("actionsBar")
+        self.actions_frame.setStyleSheet(ACTIONS_BAR_QSS)
+        self.button_row = QHBoxLayout(self.actions_frame)
+        self.button_row.setContentsMargins(8, 6, 8, 6)
+        self.button_row.setSpacing(8)
         self.button_row.addWidget(self.add_button)
         self.button_row.addWidget(self.remove_button)
         self.button_row.addStretch(1)
         self.button_row.addWidget(self.send_button)
         self.button_row.addWidget(self.force_start_check)
-        layout.addLayout(self.button_row)
+        layout.addWidget(self.actions_frame)
 
-        # Fila 2: búsqueda primero y, a su derecha, filtros con huecos iguales.
+        # Tras la barra: búsqueda primero y, a su derecha, filtros con huecos
+        # iguales.
         self._build_filters()
         self.search_label = QLabel("Buscar:")
         self.search_edit = QLineEdit()
@@ -716,7 +732,7 @@ class LocalReviewPanel(QGroupBox):
         self.search_row.addWidget(self.date_filter)
         layout.addLayout(self.search_row)
 
-        # Fila 3: contador y mensajes informativos, sobre la tabla.
+        # Después, contador y mensajes informativos, sobre la tabla.
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)

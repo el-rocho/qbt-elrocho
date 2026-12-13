@@ -27,6 +27,18 @@ HIGHLIGHTED_ACTION_QSS = (
     "}"
 )
 
+# Barra de acciones de la sección local. Un único marco agrupa, en la misma
+# fila, añadir y eliminar (izquierda) con Configurar, Actualizar, Enviar y
+# Forzar inicio (derecha). El fondo y el borde usan la paleta del sistema para
+# mantener el contraste con y sin tema oscuro.
+ACTIONS_BAR_QSS = (
+    "QFrame#actionsBar {"
+    " background-color: palette(alternate-base);"
+    " border: 1px solid palette(mid);"
+    " border-radius: 6px;"
+    "}"
+)
+
 # Nombre histórico del estilo de envío; conserva compatibilidad con el panel
 # de revisión local y sus pruebas.
 SEND_BUTTON_QSS = HIGHLIGHTED_ACTION_QSS

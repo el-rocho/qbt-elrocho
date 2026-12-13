@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
-    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -942,23 +941,14 @@ class MainWindow(QMainWindow):
         for column, width in enumerate(DEFAULT_COLUMN_WIDTHS["local"]):
             self.local_table.setColumnWidth(column, width)
 
-        # Barra superior de acciones principales. Sustituye a los botones
-        # «Actualizar» y «Consultar/Actualizar carpetas» de las pestañas: una
-        # sola actualización consulta torrents y todas las carpetas del
-        # servidor activo. El orden solicitado es Configurar → Actualizar →
-        # Enviar a qBitTorrent, con «Forzar inicio» junto al envío.
-        self.main_actions_frame = QFrame()
-        self.main_actions_frame.setObjectName("mainActions")
-        self.main_actions_frame.setStyleSheet(
-            "QFrame#mainActions {"
-            " background-color: palette(alternate-base);"
-            " border: 1px solid palette(mid);"
-            " border-radius: 6px;"
-            "}"
-        )
-        self.main_actions_row = QHBoxLayout(self.main_actions_frame)
-        self.main_actions_row.setContentsMargins(8, 6, 8, 6)
-        self.main_actions_row.setSpacing(8)
+        # Barra de acciones consolidada en una sola fila dentro de la revisión
+        # local: «Añadir archivos .torrent» y «Eliminar seleccionados» a la
+        # izquierda, y tras el hueco flexible «Configurar» → «Actualizar» →
+        # «Enviar a qBitTorrent» con «Forzar inicio». El panel ya no muestra
+        # rótulo de sección: la barra abre el área. La actualización es única y
+        # consulta torrents y todas las carpetas del servidor activo.
+        self.main_actions_frame = local_group.actions_frame
+        self.main_actions_row = local_group.button_row
         self.directory_config_button = QPushButton("Configurar")
         self.directory_config_button.setToolTip(
             "Configura las carpetas de descarga del servidor activo."
@@ -968,7 +958,6 @@ class MainWindow(QMainWindow):
         # resalta con el mismo estilo que «Actualizar» y «Enviar».
         self.directory_config_button.setStyleSheet(HIGHLIGHTED_ACTION_QSS)
         self.directory_config_button.clicked.connect(self._open_directory_config)
-        self.main_actions_row.addWidget(self.directory_config_button)
         self.refresh_button = QPushButton("Actualizar")
         self.refresh_button.setStyleSheet(HIGHLIGHTED_ACTION_QSS)
         self.refresh_button.setToolTip(
@@ -977,13 +966,19 @@ class MainWindow(QMainWindow):
         )
         self.refresh_button.setAccessibleName("Actualizar torrents y carpetas")
         self.refresh_button.clicked.connect(self.refresh_all)
-        self.main_actions_row.addWidget(self.refresh_button)
-        # El envío y su preferencia se elevan a la barra principal sin perder
-        # sus conexiones: siguen perteneciendo al panel de revisión local.
-        self.main_actions_row.addWidget(self.send_button)
-        self.main_actions_row.addWidget(self.local_group.force_start_check)
-        self.main_actions_row.addStretch(1)
-        root.addWidget(self.main_actions_frame)
+        # Se insertan justo antes del envío para conservar el orden visual
+        # aunque el panel cree sus botones primero; el índice se busca en la
+        # fila en vez de fijarlo, para no depender del número de elementos.
+        send_index = self.main_actions_row.indexOf(self.send_button)
+        self.main_actions_row.insertWidget(send_index, self.directory_config_button)
+        self.main_actions_row.insertWidget(send_index + 1, self.refresh_button)
+        # El orden de tabulación sigue el orden visual de la fila: sin esto,
+        # Qt usaría el orden de creación (envío antes que Configurar).
+        QWidget.setTabOrder(local_group.add_button, local_group.remove_button)
+        QWidget.setTabOrder(local_group.remove_button, self.directory_config_button)
+        QWidget.setTabOrder(self.directory_config_button, self.refresh_button)
+        QWidget.setTabOrder(self.refresh_button, self.send_button)
+        QWidget.setTabOrder(self.send_button, local_group.force_start_check)
         root.addWidget(local_group, 1)
 
         remote_group = QGroupBox("Servidor qBitTorrent")

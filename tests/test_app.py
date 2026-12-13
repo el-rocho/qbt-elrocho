@@ -16,10 +16,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtCore import QPoint, QRect, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QHeaderView, QMessageBox, QWidget,
+    QAbstractItemView, QApplication, QComboBox, QHeaderView, QLabel, QMessageBox, QWidget,
 )
 
 from qbt import __version__
@@ -727,7 +727,114 @@ class MainWindowTests(unittest.TestCase):
         ):
             self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
 
-    def test_main_actions_are_config_refresh_and_send_at_the_top(self):
+    def test_single_action_row_groups_local_and_remote_actions(self):
+        # Una sola fila: añadir y eliminar a la izquierda; Configurar,
+        # Actualizar, Enviar y Forzar inicio a la derecha, tras el hueco.
+        window = self.window
+        row = window.main_actions_row
+        self.assertIs(row, window.local_group.button_row)
+        self.assertIs(window.main_actions_frame, window.local_group.actions_frame)
+        widgets = [
+            row.itemAt(index).widget()
+            for index in range(row.count())
+            if row.itemAt(index).widget() is not None
+        ]
+        self.assertEqual(widgets, [
+            window.local_group.add_button,
+            window.local_group.remove_button,
+            window.directory_config_button,
+            window.refresh_button,
+            window.send_button,
+            window.local_group.force_start_check,
+        ])
+        spacers = [
+            index for index in range(row.count())
+            if row.itemAt(index).spacerItem() is not None
+        ]
+        self.assertEqual(spacers, [2])
+        self.assertEqual(row.stretch(2), 1)
+        self.assertEqual(window.directory_config_button.text(), "Configurar")
+        self.assertEqual(window.refresh_button.text(), "Actualizar")
+        self.assertEqual(window.send_button.text(), "Enviar a qBitTorrent")
+        self.assertFalse(hasattr(window, "torrents_button"))
+        self.assertFalse(hasattr(window, "directory_button"))
+        # La barra vive dentro de la sección local: ya no hay un marco
+        # separado encima de ella.
+        root = window.centralWidget().layout()
+        self.assertEqual(root.indexOf(window.main_actions_frame), -1)
+        for widget in widgets:
+            self.assertTrue(window.local_group.isAncestorOf(widget))
+        self.assertIn("palette(highlight)", window.refresh_button.styleSheet())
+        self.assertIn("font-weight: bold", window.refresh_button.styleSheet())
+        self.assertIn("palette(highlight)", window.send_button.styleSheet())
+
+    def test_local_section_has_no_title_and_keeps_its_actions_accessible(self):
+        window = self.window
+        self.assertEqual(window.local_group.title(), "")
+        self.assertTrue(window.local_group.isFlat())
+        # El nombre de la sección se conserva solo para lectores de pantalla.
+        self.assertEqual(window.local_group.accessibleName(), "Archivos locales")
+        # Ninguna etiqueta conserva el rótulo de la sección.
+        self.assertEqual(
+            [label.text() for label in window.local_group.findChildren(QLabel)
+             if label.text() == "Archivos locales"],
+            [],
+        )
+        # Cada acción de la fila conserva un nombre accesible propio.
+        row = window.main_actions_row
+        for index in range(row.count()):
+            widget = row.itemAt(index).widget()
+            if widget is None:
+                continue
+            self.assertTrue(widget.accessibleName(), widget)
+        self.assertEqual(
+            window.local_group.add_button.accessibleName(),
+            "Añadir archivos .torrent",
+        )
+        self.assertEqual(
+            window.local_group.remove_button.accessibleName(),
+            "Eliminar los archivos seleccionados",
+        )
+        self.assertEqual(
+            window.send_button.accessibleName(),
+            "Enviar los archivos seleccionados a qBitTorrent",
+        )
+
+    def test_action_row_keeps_left_and_right_groups_on_one_line_and_visible(self):
+        window = self.window
+        window.show()
+        frame = window.main_actions_frame
+        row = window.main_actions_row
+        widgets = [
+            row.itemAt(index).widget()
+            for index in range(row.count())
+            if row.itemAt(index).widget() is not None
+        ]
+        for width in (window.minimumSizeHint().width(), 1400):
+            window.resize(width, max(800, window.minimumSizeHint().height()))
+            QApplication.processEvents()
+            rects = {}
+            for widget in widgets:
+                rects[widget] = QRect(widget.mapTo(frame, QPoint(0, 0)),
+                                      widget.size())
+            # Una única línea: todos los centros comparten altura.
+            centers = {widget: rect.center().y() for widget, rect in rects.items()}
+            self.assertLessEqual(max(centers.values()) - min(centers.values()), 2)
+            # Ni recortes ni solapamientos dentro del marco a cualquier ancho.
+            for widget, rect in rects.items():
+                self.assertTrue(frame.rect().contains(rect), (width, widget, rect))
+            for left, right in zip(widgets, widgets[1:]):
+                self.assertLessEqual(rects[left].right(), rects[right].left(),
+                                     (width, left, right))
+            # Añadir empieza en el margen izquierdo; Forzar inicio termina en
+            # el margen derecho del marco (margen de 8 px más el borde).
+            self.assertLessEqual(rects[widgets[0]].left(), 10)
+            self.assertGreaterEqual(rects[widgets[-1]].right(), frame.width() - 12)
+        # Con espacio de sobra, el hueco flexible separa los dos grupos.
+        self.assertGreater(
+            rects[widgets[2]].left() - rects[widgets[1]].right(), 40)
+
+    def test_action_row_tab_order_follows_visual_order(self):
         window = self.window
         row = window.main_actions_row
         widgets = [
@@ -735,26 +842,12 @@ class MainWindowTests(unittest.TestCase):
             for index in range(row.count())
             if row.itemAt(index).widget() is not None
         ]
-        self.assertEqual(widgets[:4], [
-            window.directory_config_button,
-            window.refresh_button,
-            window.send_button,
-            window.local_group.force_start_check,
-        ])
-        self.assertEqual(window.directory_config_button.text(), "Configurar")
-        self.assertEqual(window.refresh_button.text(), "Actualizar")
-        self.assertEqual(window.send_button.text(), "Enviar a qBitTorrent")
-        self.assertFalse(hasattr(window, "torrents_button"))
-        self.assertFalse(hasattr(window, "directory_button"))
-        root = window.centralWidget().layout()
-        self.assertLess(
-            root.indexOf(window.main_actions_frame),
-            root.indexOf(window.local_group),
-        )
-        self.assertFalse(window.local_group.isAncestorOf(window.send_button))
-        self.assertIn("palette(highlight)", window.refresh_button.styleSheet())
-        self.assertIn("font-weight: bold", window.refresh_button.styleSheet())
-        self.assertIn("palette(highlight)", window.send_button.styleSheet())
+        chain = []
+        widget = widgets[0]
+        for _ in range(len(widgets)):
+            chain.append(widget)
+            widget = widget.nextInFocusChain()
+        self.assertEqual(chain, widgets)
 
     def test_config_button_uses_the_highlighted_action_style(self):
         # Diseño solicitado: «Configurar» precede al envío y debe resaltarse
@@ -1002,16 +1095,20 @@ class MainWindowTests(unittest.TestCase):
         )
         self.assertGreater(row.indexOf(self.window.directory_index_button), spacer)
         self.assertGreater(row.indexOf(self.window.index_cancel_button), spacer)
-        # Las tres acciones principales conservan el orden solicitado.
+        # La única fila de acciones mantiene el orden solicitado: añadir y
+        # eliminar a la izquierda y las acciones del servidor a la derecha.
         actions = [
             self.window.main_actions_row.itemAt(index).widget()
             for index in range(self.window.main_actions_row.count())
             if self.window.main_actions_row.itemAt(index).widget() is not None
         ]
-        self.assertEqual(actions[:3], [
+        self.assertEqual(actions, [
+            self.window.local_group.add_button,
+            self.window.local_group.remove_button,
             self.window.directory_config_button,
             self.window.refresh_button,
             self.window.send_button,
+            self.window.local_group.force_start_check,
         ])
 
     def test_recursive_index_is_an_explicit_read_only_action(self):
