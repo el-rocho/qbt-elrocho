@@ -49,6 +49,7 @@ from .directory_browser import DirectoryBrowserDialog
 from .directory_dialog import DirectoryConfigDialog
 from .directory_index import (
     DEFAULT_INDEX_LIMITS,
+    MAX_INDEX_WORKERS,
     DirectoryIndex,
     build_directory_index,
     merge_cached_entries,
@@ -2027,6 +2028,7 @@ class MainWindow(QMainWindow):
                 raise QBittorrentError("Lista de torrents incompleta")
             index = build_directory_index(
                 client, roots, server=server, limits=limits, is_cancelled=cancel.is_set,
+                max_workers=MAX_INDEX_WORKERS,
             )
             if cancel.is_set():
                 return None

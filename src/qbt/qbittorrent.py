@@ -4,6 +4,7 @@ import json
 import math
 import re
 import secrets
+import threading
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
@@ -162,19 +163,23 @@ class QBittorrentClient:
             MAX_TORRENTS_RESPONSE_BYTES if max_response_bytes is None else max_response_bytes
         )
         self.max_entries = max_entries
-        # Sesión exclusivamente en memoria: cada instancia tiene su propio jar.
+        # Sesión exclusivamente en memoria. Las lecturas paralelas solo
+        # serializan las operaciones de cookies, nunca la espera de red.
+        self._session_lock = threading.RLock()
         self._cookies = CookieJar()
         self._authenticated = False
 
     @property
     def authenticated(self) -> bool:
         """True solo tras un login aceptado con cookie de sesión en memoria."""
-        return self._authenticated
+        with self._session_lock:
+            return self._authenticated
 
     def clear_session(self) -> None:
         """Olvida la sesión local. No realiza ninguna petición de red."""
-        self._cookies.clear()
-        self._authenticated = False
+        with self._session_lock:
+            self._cookies.clear()
+            self._authenticated = False
 
     def _origin_headers(self) -> dict[str, str]:
         # qBittorrent exige Referer u Origin con el mismo host y puerto que el
@@ -267,11 +272,13 @@ class QBittorrentClient:
         request = Request(url, data=data, headers=headers, method=method)
         # CookieJar usa el nombre y valor devueltos por el servidor; no se
         # asume SID ni ningún prefijo concreto.
-        self._cookies.add_cookie_header(request)
+        with self._session_lock:
+            self._cookies.add_cookie_header(request)
         try:
             with urlopen(request, timeout=self.timeout) as response:
                 status = response.status
-                self._cookies.extract_cookies(response, request)
+                with self._session_lock:
+                    self._cookies.extract_cookies(response, request)
                 content = response.read(response_limit + 1)
         except HTTPError as exc:
             # HTTPError también es una respuesta abierta; se cierra antes de
@@ -322,13 +329,15 @@ class QBittorrentClient:
                 f"qBitTorrent rechazó las credenciales en {endpoint}"
             ) from None
         probe = Request(f"{self.base_url}/api/v2/app/version")
-        self._cookies.add_cookie_header(probe)
+        with self._session_lock:
+            self._cookies.add_cookie_header(probe)
         if not probe.has_header("Cookie"):
             self.clear_session()
             raise QBittorrentAuthError(
                 f"qBitTorrent aceptó {endpoint} pero no entregó una cookie utilizable para la API"
             ) from None
-        self._authenticated = True
+        with self._session_lock:
+            self._authenticated = True
 
     @staticmethod
     def _decode_text(content: bytes, endpoint: str) -> str:

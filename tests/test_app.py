@@ -1885,6 +1885,98 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(history[b_url].destination, "/srv/b/series/season-1")
         self.assertEqual({s.result for s in history.values()}, {"ok"})
 
+    def test_add_button_runs_parallel_fresh_http_review_and_does_not_send(self):
+        source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        for root in DEFAULT_PATHS:
+            self.route(self.dir_route(root), json.dumps([
+                {"name": f"DEMO-{i}", "type": "dir"} for i in range(10)
+            ]), delay=.02)
+            for i in range(10):
+                values = [{"name": "DEMO Serie", "type": "file", "size": 1}]
+                self.route(self.dir_route(root + f"/DEMO-{i}"),
+                           json.dumps(values if (root, i) == ("/library/series", 9) else []),
+                           delay=.02)
+        client = self.window._client_for_url(self.base_url)
+        read = client.directory_content
+        lock = threading.Lock()
+        active = peak = 0
+
+        def observe(*args, **kwargs):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                return read(*args, **kwargs)
+            finally:
+                with lock:
+                    active -= 1
+
+        with mock.patch.object(client, "directory_content", side_effect=observe):
+            self._add_from_dialog(source)
+        self.assertGreater(peak, 1)
+        self.assertLessEqual(peak, 8)
+        self.assertEqual(active, 0)
+        queries = [r for r in self.requests() if "getDirectoryContent?" in r["path"]]
+        self.assertEqual(len(queries), len(DEFAULT_PATHS) * 11)
+        self.assertFalse(any(r["method"] == "POST" for r in self.requests()))
+        record = self.window.local_group._visible_records()[0]
+        self.assertEqual(record.destination, "/library/series/DEMO-9")
+        self.assertEqual(record.confidence, "archivo")
+        self.assertFalse(record.included)
+
+    def test_import_review_reads_independent_folders_concurrently_and_fresh(self):
+        source = self._import_included()
+        records = self.window.local_group._visible_records()
+        tree = {}
+        for root in DEFAULT_PATHS:
+            tree[root] = [{"name": f"DEMO-{i}", "type": "dir"} for i in range(20)]
+            tree.update({root + f"/DEMO-{i}": [] for i in range(20)})
+        expected = "/library/series/DEMO-19"
+        tree[expected] = [{"name": "DEMO Serie", "type": "file", "size": 1}]
+
+        class DelayedClient:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.calls = []
+                self.active = self.peak = 0
+
+            def torrents_info(self, include_files=False):
+                self.include_files = include_files
+                return []
+
+            def directory_content(self, path, with_metadata=True):
+                with self.lock:
+                    self.calls.append(path)
+                    self.active += 1
+                    self.peak = max(self.peak, self.active)
+                try:
+                    time.sleep(.005)
+                    return list(tree[path])
+                finally:
+                    with self.lock:
+                        self.active -= 1
+
+        with mock.patch.object(self.window, "_start_query") as start:
+            self.window._start_review(records, importing=True)
+        client = DelayedClient()
+        operation = start.call_args.args[0]
+        result = operation(client)
+        self.assertGreater(client.peak, 1, "La revisión serializa todas las lecturas de carpetas")
+        self.assertLessEqual(client.peak, 8)
+        self.assertTrue(client.include_files)
+        self.assertCountEqual(client.calls, tree)
+        self.assertEqual(len(client.calls), len(set(client.calls)))
+        self.assertEqual(result[-1][str(source.resolve())], {expected})
+        self.assertEqual(client.active, 0)
+        # Una segunda revisión relee el árbol; no afirma completitud por caché.
+        tree[expected] = []
+        result = operation(client)
+        self.assertNotIn(str(source.resolve()), result[-1])
+        self.assertEqual(len(client.calls), len(tree) * 2)
+
     def test_preflight_large_inventory_sends_only_after_confirmation(self):
         source = self._import_included()
         entries = [

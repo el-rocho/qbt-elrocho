@@ -631,6 +631,23 @@ configuradas con los límites del índice. Una propuesta basada en archivos exig
 una única carpeta compatible con toda la estructura y los tamaños declarados.
 Con varias ubicaciones o un inventario incompleto, revisa los avisos y elige tú.
 
+**Tiempo de revisión.** Desde 0.2.13 también se busca en las carpetas al añadir,
+no solo antes del envío. La revisión puede tener muchas consultas aunque añadas
+un solo `.torrent`. La optimización posterior, en el código de desarrollo y sin
+nueva release estable, evita sumar la espera de todas ellas al solapar hasta
+**ocho lecturas** de carpetas, con resultados combinados en el mismo orden y
+límites que el recorrido secuencial. Todas las rutas se leen de nuevo: no se
+sustituye una comprobación actual por un inventario guardado. La duración real
+sigue dependiendo del servidor, la red y el número de carpetas; no hay una
+promesa de uno o dos segundos para cualquier biblioteca.
+
+Cancelar deja de programar lecturas y descarta el resultado. No interrumpe las
+peticiones HTTP que ya estaban iniciadas, y la ventana espera a que terminen.
+Un error de sesión invalida toda la revisión, incluso si llega mientras se
+recogen esas últimas respuestas. Esta optimización afecta a la revisión al
+añadir y enviar; no convierte **Actualizar** en una exploración recursiva ni
+cambia la acción recursiva manual de **Archivos descargados**.
+
 Un envío anterior queda desmarcado. Si la ausencia es fiable, elige el destino,
 marca **Incluir** y pulsa **Enviar a qBitTorrent**. Revisa el resumen: los reenvíos
 se solicitan detenidos, sin inicio forzado (Web API 2.11.4 o posterior). La

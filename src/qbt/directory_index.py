@@ -34,8 +34,10 @@ from __future__ import annotations
 
 import ntpath
 import posixpath
+import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from typing import Callable, Mapping, NoReturn
@@ -76,6 +78,7 @@ class IndexLimits:
 
 
 DEFAULT_INDEX_LIMITS = IndexLimits()
+MAX_INDEX_WORKERS = 8
 
 
 def _path_key(path: str) -> str:
@@ -206,6 +209,7 @@ def build_directory_index(
     is_cancelled: Callable[[], bool] | None = None,
     on_progress: Callable[[str, int, int], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
+    max_workers: int = 1,
 ) -> DirectoryIndex:
     """Recorre las raíces en anchura y devuelve un índice inmutable en memoria.
 
@@ -215,8 +219,14 @@ def build_directory_index(
 
     ``clock`` permite inyectar un reloj en pruebas; por defecto usa
     ``time.monotonic``. El presupuesto ``limits.max_seconds`` se comprueba
-    entre consultas: no interrumpe la petición HTTP en curso.
+    entre consultas: no interrumpe la petición HTTP en curso. Con
+    ``max_workers > 1`` se solapan lecturas independientes, sin reutilizar
+    listados previos; los límites y la combinación se aplican en orden BFS.
+    Al terminar se espera siempre a todas las peticiones iniciadas.
     """
+    if (isinstance(max_workers, bool) or not isinstance(max_workers, int)
+            or not 1 <= max_workers <= MAX_INDEX_WORKERS):
+        raise ValueError(f"max_workers debe estar entre 1 y {MAX_INDEX_WORKERS}")
     roots = (roots,) if isinstance(roots, str) else tuple(dict.fromkeys(roots or ()))
     for root in roots:
         if not _is_absolute_root(root):
@@ -239,74 +249,147 @@ def build_directory_index(
     time_truncated = False
     was_cancelled = False
 
-    while queue:
-        if cancelled():
-            was_cancelled = True
-            reasons.append("cancelado por el usuario")
-            break
-        if limits.max_seconds is not None and clock() - started >= limits.max_seconds:
-            time_truncated = True
-            break
-        path, depth = queue.popleft()
-        key = _path_key(path)
-        if key in visited:
-            continue
-        if limits.max_directories is not None and directories_read >= limits.max_directories:
-            reasons.append(f"límite de {limits.max_directories} carpetas")
-            break
-        visited.add(key)
+    pending = deque()
+    abort = threading.Event()
+    failure_lock = threading.Lock()
+    auth_failures = []
 
+    def read_directory(path):
+        if abort.is_set():
+            return []
         try:
-            raw = client.directory_content(path, with_metadata=True)
-        except QBittorrentAuthError as exc:
-            # Un fallo de autenticación, aunque no traiga status_code, invalida
-            # toda la sesión: no tiene sentido seguir leyendo ramas.
-            _raise_with_path(exc, path)
+            return client.directory_content(path, with_metadata=True)
         except QBittorrentError as exc:
-            if getattr(exc, "status_code", None) in {401, 403}:
-                _raise_with_path(exc, path)
-            failed_paths.append(path)
-            failures.append((path, str(exc).strip() or exc.__class__.__name__))
-            continue
-        windows = _is_windows_path(path)
-        kept, invalid, unsafe = _sanitize_entries(raw, windows)
-        invalid_entries += invalid
-        unsafe_names.extend(unsafe)
+            if isinstance(exc, QBittorrentAuthError) or exc.status_code in {401, 403}:
+                with failure_lock:
+                    if not auth_failures:
+                        auth_failures.append((path, exc))
+                abort.set()
+            raise
 
-        remaining = limits.max_entries - entry_count
-        if len(kept) > remaining:
-            kept = kept[:max(0, remaining)]
-            entry_truncated = True
-            reasons.append(f"límite de {limits.max_entries} entradas")
+    def check_failure():
+        with failure_lock:
+            failure = auth_failures[0] if auth_failures else None
+        if failure is not None:
+            path, error = failure
+            _raise_with_path(error, path)
 
-        entries[path] = tuple(kept)
-        directories_read += 1
-        entry_count += len(kept)
-        for entry in kept:
-            if entry.get("type") == "dir":
-                folder_count += 1
+    pool = ThreadPoolExecutor(max_workers=max_workers) if max_workers > 1 else None
+    try:
+        while queue or pending:
+            check_failure()
+            if cancelled():
+                was_cancelled = True
+                reasons.append("cancelado por el usuario")
+                break
+            if limits.max_seconds is not None and clock() - started >= limits.max_seconds:
+                time_truncated = True
+                break
+            future = None
+            if pool is None:
+                path, depth = queue.popleft()
+                key = _path_key(path)
+                if key in visited:
+                    continue
+                if limits.max_directories is not None and directories_read >= limits.max_directories:
+                    reasons.append(f"límite de {limits.max_directories} carpetas")
+                    break
+                visited.add(key)
             else:
-                file_count += 1
-        if on_progress is not None:
-            on_progress(path, directories_read, entry_count)
+                # Las reservas cuentan para el límite aunque aún no se hayan leído.
+                # Solo hay hasta max_workers respuestas en vuelo, no una tarea por
+                # cada carpeta del árbol. Se consumen en orden BFS determinista.
+                while queue and _path_key(queue[0][0]) in visited:
+                    queue.popleft()
+                if not queue and not pending:
+                    break
+                if limits.max_directories is not None and directories_read >= limits.max_directories:
+                    reasons.append(f"límite de {limits.max_directories} carpetas")
+                    break
+                while queue and len(pending) < max_workers and not abort.is_set() and not cancelled():
+                    if limits.max_seconds is not None and clock() - started >= limits.max_seconds:
+                        time_truncated = True
+                        break
+                    if (limits.max_directories is not None
+                            and directories_read + len(pending) >= limits.max_directories):
+                        break
+                    next_path, next_depth = queue.popleft()
+                    key = _path_key(next_path)
+                    if key in visited:
+                        continue
+                    visited.add(key)
+                    pending.append((next_path, next_depth, pool.submit(read_directory, next_path)))
+                check_failure()
+                if not pending:
+                    continue
+                path, depth, future = pending.popleft()
 
-        if entry_truncated:
-            break
-        if cancelled():
-            was_cancelled = True
-            reasons.append("cancelado por el usuario")
-            break
+            try:
+                raw = read_directory(path) if future is None else future.result()
+            except QBittorrentAuthError as exc:
+                # Un fallo de autenticación, aunque no traiga status_code, invalida
+                # toda la sesión: no tiene sentido seguir leyendo ramas.
+                _raise_with_path(exc, path)
+            except QBittorrentError as exc:
+                if getattr(exc, "status_code", None) in {401, 403}:
+                    _raise_with_path(exc, path)
+                failed_paths.append(path)
+                failures.append((path, str(exc).strip() or exc.__class__.__name__))
+                continue
+            check_failure()
+            windows = _is_windows_path(path)
+            kept, invalid, unsafe = _sanitize_entries(raw, windows)
+            invalid_entries += invalid
+            unsafe_names.extend(unsafe)
 
-        for entry in kept:
-            if entry.get("type") != "dir":
-                continue
-            child = _join_path(path, entry["name"])
-            if _path_key(child) in visited:
-                continue
-            if depth >= limits.max_depth:
-                depth_truncated = True
-                continue
-            queue.append((child, depth + 1))
+            remaining = limits.max_entries - entry_count
+            if len(kept) > remaining:
+                kept = kept[:max(0, remaining)]
+                entry_truncated = True
+                reasons.append(f"límite de {limits.max_entries} entradas")
+
+            entries[path] = tuple(kept)
+            directories_read += 1
+            entry_count += len(kept)
+            for entry in kept:
+                if entry.get("type") == "dir":
+                    folder_count += 1
+                else:
+                    file_count += 1
+            if on_progress is not None:
+                on_progress(path, directories_read, entry_count)
+
+            if entry_truncated:
+                break
+            if cancelled():
+                was_cancelled = True
+                reasons.append("cancelado por el usuario")
+                break
+
+            for entry in kept:
+                if entry.get("type") != "dir":
+                    continue
+                child = _join_path(path, entry["name"])
+                if _path_key(child) in visited:
+                    continue
+                if depth >= limits.max_depth:
+                    depth_truncated = True
+                    continue
+                queue.append((child, depth + 1))
+
+    finally:
+        abort.set()
+        if pool is not None:
+            # Cancelar descarta las peticiones pendientes, pero las ya iniciadas
+            # deben acabar antes de liberar el cliente o cerrar la ventana.
+            pool.shutdown(wait=True, cancel_futures=True)
+        if auth_failures:
+            # Ninguna respuesta paralela puede restaurar una cookie después de
+            # invalidar la sesión: se limpia de nuevo tras reunir los hilos.
+            clear_session = getattr(client, "clear_session", None)
+            if callable(clear_session):
+                clear_session()
+            check_failure()
 
     if depth_truncated:
         reasons.append(f"límite de profundidad ({limits.max_depth})")
