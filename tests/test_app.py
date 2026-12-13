@@ -1885,6 +1885,42 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(history[b_url].destination, "/srv/b/series/season-1")
         self.assertEqual({s.result for s in history.values()}, {"ok"})
 
+    def test_preflight_large_inventory_sends_only_after_confirmation(self):
+        source = self._import_included()
+        entries = [
+            {"name": f"DEMO paquete remoto {i}", "infohash_v1": f"{i + 1:040x}",
+             "files": [
+                 {"name": f"DEMO/Carpeta de contenidos/archivo-{j:05d}.bin",
+                  "size": j, "progress": 1, "priority": 1}
+                 for j in range(1100)
+             ]}
+            for i in range(19)
+        ]
+        body = json.dumps(entries).encode("utf-8")
+        self.assertGreater(len(body), 2_000_000)
+        self.route("/api/v2/torrents/info?includeFiles=true", body)
+        for path in DEFAULT_PATHS:
+            self.route(self.dir_route(path), "[]")
+        self.route("/api/v2/torrents/add", "Ok.")
+
+        def confirm(*_args, **_kwargs):
+            self.assertFalse(any(r["method"] == "POST" for r in self.requests()))
+            return QMessageBox.StandardButton.Yes
+
+        with mock.patch("qbt.app.QMessageBox.question", side_effect=confirm) as ask:
+            self.window.send_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+            ask.assert_called_once()
+        self.assertEqual(self.requests()[0]["path"], "/api/v2/torrents/info?includeFiles=true")
+        posts = [r for r in self.requests() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["path"], "/api/v2/torrents/add")
+        self.assertIn(source.read_bytes(), posts[0]["body"])
+        self.assertNotIn("Servidor no comprobado", self.window.local_status_label.text())
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        self.assertEqual([send.result for send in catalog.list_sends()], ["ok"])
+
     def test_preflight_present_blocks_before_confirmation(self):
         self._import_included()
         record = self.window.local_group._records[0]

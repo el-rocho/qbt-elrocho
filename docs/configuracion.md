@@ -338,7 +338,7 @@ El índice muestra la duración de la última pasada. Con la versión previa sin
 presupuesto global, Javier comunicó 1342 carpetas, 5472 subcarpetas y 9675
 archivos en 18 s; el nuevo límite se ha elegido después de esa medición.
 
-Por respuesta se mantiene el tope de 2 000 entradas y 2 MB, y la aplicación
+Por respuesta de carpetas se mantiene el tope de 2 000 entradas y 2 MB, y la aplicación
 mantiene la espera de socket de 6 s de inactividad por operación, que no es un
 plazo total. Al alcanzar un tope —incluido el presupuesto de 60 s— el índice se
 marca **parcial** y muestra el motivo; no se presenta como completo. Una carpeta
@@ -966,6 +966,15 @@ su catálogo sin revisar rutas y metadatos personales.
   una contraseña errónea. No hay reintento automático.
 - **404 o respuesta no válida:** revise URL y prefijo del proxy. Compruebe acceso
   y funciones; la compatibilidad por versión no garantiza cada ruta ni permiso.
+- **«Servidor no comprobado» por tamaño de `torrents/info`:** la revisión previa
+  consulta todos los torrents del servidor con los archivos que contienen, no
+  solo los `.torrent` de la lista local. Por eso puede fallar aunque haya pocas
+  revisiones y la prueba de conexión funcione: esa prueba solo lee la versión.
+  La consulta de torrents admite hasta 32 MB y 2 000 torrents; las demás
+  respuestas conservan el límite de 2 MB. Si el mensaje todavía indica
+  `2000000 bytes` para `torrents/info`, esa instalación no contiene la corrección.
+  No borre el catálogo ni cambie permisos o credenciales por ese error. Superar
+  los límites impide comprobar el servidor y no produce ningún envío.
 - **Redirección:** escriba directamente la URL final; no se siguen redirecciones.
 - **Configuración ilegible, incompatible o URL guardada inválida:** se muestra
   un aviso persistente, no se inicia ninguna consulta automática y el archivo

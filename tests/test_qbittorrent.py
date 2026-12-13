@@ -1,6 +1,8 @@
 import json
 import threading
 import unittest
+from email.message import Message
+from io import BytesIO
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -40,6 +42,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
+
+
+class _Response(BytesIO):
+    """Respuesta en memoria para comprobar los límites de lectura exactos."""
+
+    status = 200
+
+    def info(self):
+        return Message()
 
 
 class QBittorrentClientTests(unittest.TestCase):
@@ -93,6 +104,30 @@ class QBittorrentClientTests(unittest.TestCase):
         )
         client = QBittorrentClient(self.base_url)
         self.assertEqual(client.torrents_info(include_files=True)[0]["hash"], "abc")
+
+    def test_nineteen_torrents_with_many_files_can_exceed_two_megabytes(self):
+        entries = [
+            {
+                "hash": f"{i:040x}", "name": f"DEMO paquete {i}",
+                "files": [
+                    {"name": f"DEMO/Carpeta de contenidos/archivo-{j:05d}.bin",
+                     "size": j, "progress": 1, "priority": 1}
+                    for j in range(1100)
+                ],
+            }
+            for i in range(19)
+        ]
+        body = json.dumps(entries).encode("utf-8")
+        self.assertGreater(len(body), 2_000_000)
+        self.route("/api/v2/app/version", "v5.3.0")
+        self.route("/api/v2/torrents/info?includeFiles=true", body)
+        client = QBittorrentClient(self.base_url)
+        self.assertEqual(client.version(), "v5.3.0")
+        self.assertEqual(client.torrents_info(include_files=True), entries)
+        self.assertEqual(
+            [request["path"] for request in self.server.requests],
+            ["/api/v2/app/version", "/api/v2/torrents/info?includeFiles=true"],
+        )
 
     def test_reads_remote_directory_with_exact_query(self):
         self.route(
@@ -196,6 +231,59 @@ class QBittorrentClientTests(unittest.TestCase):
         with self.assertRaises(QBittorrentError) as caught:
             QBittorrentClient(self.base_url, max_response_bytes=20).version()
         self.assertIn("límite", str(caught.exception).lower())
+
+    def test_torrent_response_budget_is_bounded_and_never_truncated(self):
+        from unittest import mock
+        from qbt.qbittorrent import MAX_TORRENTS_RESPONSE_BYTES
+
+        self.assertEqual(MAX_TORRENTS_RESPONSE_BYTES, 32_000_000)
+        client = QBittorrentClient(self.base_url)
+        body = b"[]" + b" " * (MAX_TORRENTS_RESPONSE_BYTES - 2)
+        for include_files in (False, True):
+            for overflow in (False, True):
+                with self.subTest(include_files=include_files, overflow=overflow):
+                    response = _Response(body + (b" " if overflow else b""))
+                    with mock.patch("qbt.qbittorrent.urlopen", return_value=response), mock.patch.object(
+                        response, "read", wraps=response.read,
+                    ) as read:
+                        if overflow:
+                            with self.assertRaisesRegex(QBittorrentError, "límite de 32000000 bytes"):
+                                client.torrents_info(include_files=include_files)
+                        else:
+                            self.assertEqual(client.torrents_info(include_files=include_files), [])
+                        read.assert_called_once_with(MAX_TORRENTS_RESPONSE_BYTES + 1)
+                    self.assertTrue(response.closed)
+
+    def test_non_torrent_endpoints_keep_the_smaller_read_budget(self):
+        from unittest import mock
+
+        client = QBittorrentClient(self.base_url)
+        for endpoint in ("app/version", "auth/login", "app/getDirectoryContent", "torrents/add"):
+            with self.subTest(endpoint=endpoint):
+                response = _Response(b" " * 2_000_001)
+                with mock.patch("qbt.qbittorrent.urlopen", return_value=response), mock.patch.object(
+                    response, "read", wraps=response.read,
+                ) as read:
+                    with self.assertRaisesRegex(QBittorrentError, "límite de 2000000 bytes"):
+                        client._request("GET", endpoint)
+                    read.assert_called_once_with(2_000_001)
+                self.assertTrue(response.closed)
+
+    def test_explicit_response_limit_still_applies_to_torrents(self):
+        body = json.dumps([{"name": "DEMO paquete", "hash": "a" * 40}])
+        for include_files in (False, True):
+            with self.subTest(include_files=include_files):
+                self.route(f"/api/v2/torrents/info?includeFiles={str(include_files).lower()}", body)
+                with self.assertRaisesRegex(QBittorrentError, "límite de 20 bytes"):
+                    QBittorrentClient(self.base_url, max_response_bytes=20).torrents_info(include_files)
+
+    def test_torrent_entry_limit_is_not_relaxed_by_the_larger_byte_budget(self):
+        self.route(
+            "/api/v2/torrents/info?includeFiles=true",
+            json.dumps([{"name": f"DEMO {i}", "hash": f"{i:040x}"} for i in range(2001)]),
+        )
+        with self.assertRaisesRegex(QBittorrentError, "límite de 2000 entradas"):
+            QBittorrentClient(self.base_url).torrents_info(include_files=True)
 
     def test_entry_limit_is_enforced(self):
         self.route(

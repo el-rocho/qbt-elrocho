@@ -123,6 +123,6 @@ La copia puede contener rutas y direcciones personales. La configuración se cop
 
 ## Límites y más información
 
-La consulta de torrents admite hasta **2.000 entradas por respuesta**. Si se supera el límite, no puede comprobarse la lista completa ni el estado remoto de las revisiones. La consulta de carpetas depende de la versión de qBittorrent y de sus permisos.
+La consulta de torrents admite hasta **2.000 torrents y 32 MB por respuesta**, incluidos sus metadatos de archivos. Se consulta el inventario del servidor, no solo los `.torrent` de la lista local. Si se supera un límite, no se usa una lista recortada para comprobar ausencias ni enviar. Las demás respuestas conservan el límite de 2 MB. La consulta de carpetas depende de la versión de qBittorrent y de sus permisos.
 
 Consulta la [guía de instalación y configuración](docs/configuracion.md) para conocer los requisitos, opciones avanzadas, compatibilidad, límites y solución de problemas.

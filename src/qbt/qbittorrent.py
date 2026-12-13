@@ -10,7 +10,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+# Las listas de torrents incluyen metadatos de todo el servidor y, durante la
+# revisión previa, los manifiestos de archivos. No caben necesariamente en el
+# presupuesto de las respuestas pequeñas (versión, login o directorios).
 MAX_RESPONSE_BYTES = 2_000_000
+MAX_TORRENTS_RESPONSE_BYTES = 32_000_000
 MAX_ENTRIES = 2_000
 _VERSION_TEXT = re.compile(r"^v?\d+(?:\.\d+){1,3}$")
 # Primer WebAPI con `app/getDirectoryContent?withMetadata` (changelog oficial 2.11.8).
@@ -144,7 +148,7 @@ class QBittorrentClient:
         base_url: str,
         api_key: str | None = None,
         timeout: float = 8.0,
-        max_response_bytes: int = MAX_RESPONSE_BYTES,
+        max_response_bytes: int | None = None,
         max_entries: int = MAX_ENTRIES,
     ) -> None:
         # timeout es el de urllib: inactividad por operación de socket, no un
@@ -152,7 +156,11 @@ class QBittorrentClient:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
-        self.max_response_bytes = max_response_bytes
+        # Un límite explícito conserva su alcance sobre todos los endpoints.
+        self.max_response_bytes = MAX_RESPONSE_BYTES if max_response_bytes is None else max_response_bytes
+        self.max_torrents_response_bytes = (
+            MAX_TORRENTS_RESPONSE_BYTES if max_response_bytes is None else max_response_bytes
+        )
         self.max_entries = max_entries
         # Sesión exclusivamente en memoria: cada instancia tiene su propio jar.
         self._cookies = CookieJar()
@@ -243,6 +251,10 @@ class QBittorrentClient:
         send_api_key: bool = True,
         content_type: str | None = None,
     ) -> tuple[int, bytes]:
+        response_limit = (
+            self.max_torrents_response_bytes if endpoint == "torrents/info"
+            else self.max_response_bytes
+        )
         url = f"{self.base_url}/api/v2/{endpoint}"
         if params:
             url += "?" + urlencode(params)
@@ -260,7 +272,7 @@ class QBittorrentClient:
             with urlopen(request, timeout=self.timeout) as response:
                 status = response.status
                 self._cookies.extract_cookies(response, request)
-                content = response.read(self.max_response_bytes + 1)
+                content = response.read(response_limit + 1)
         except HTTPError as exc:
             # HTTPError también es una respuesta abierta; se cierra antes de
             # traducir el error para no retener sockets entre reintentos.
@@ -269,9 +281,9 @@ class QBittorrentClient:
             self._raise_http_error(code, endpoint)
         except (URLError, TimeoutError, OSError) as exc:
             raise QBittorrentError(f"No se pudo conectar con qBitTorrent ({type(exc).__name__})") from None
-        if len(content) > self.max_response_bytes:
+        if len(content) > response_limit:
             raise QBittorrentError(
-                f"La respuesta de {endpoint} supera el límite de {self.max_response_bytes} bytes"
+                f"La respuesta de {endpoint} supera el límite de {response_limit} bytes"
             )
         if not content and not allow_empty:
             raise QBittorrentError(f"Respuesta vacía de qBitTorrent para {endpoint}")
