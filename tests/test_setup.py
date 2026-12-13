@@ -82,8 +82,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(window._app_config.connection_mode, "offline")
         self.assertFalse(window.url_edit.isEnabled())
         self.assertFalse(window.version_button.isEnabled())
-        self.assertFalse(window.torrents_button.isEnabled())
-        self.assertFalse(window.directory_button.isEnabled())
+        self.assertFalse(window.refresh_button.isEnabled())
         self.assertTrue(window.local_group.isEnabled())
 
     def test_offline_choice_is_saved_and_reopens_without_network_or_welcome(self):
@@ -106,9 +105,8 @@ class SetupTests(unittest.TestCase):
             reopened.query_directories()
         client.assert_not_called()
         self.assertIsNone(reopened._setup_dialog)
-        self.assertFalse(reopened.torrents_button.isEnabled())
+        self.assertFalse(reopened.refresh_button.isEnabled())
         self.assertFalse(reopened.version_button.isEnabled())
-        self.assertFalse(reopened.directory_button.isEnabled())
         self.assertFalse(reopened.url_edit.isEnabled())
         self.assertTrue(reopened.local_group.isEnabled())
         reopened.connection_config_button.click()
@@ -188,7 +186,7 @@ class SetupTests(unittest.TestCase):
             reopened.startup_query()
         client.assert_not_called()
         self.assertIsNone(reopened._setup_dialog)
-        self.assertTrue(reopened.torrents_button.isEnabled())
+        self.assertTrue(reopened.refresh_button.isEnabled())
 
     def test_force_start_defaults_off_and_persists_when_toggled_in_local_files(self):
         window = self.window()

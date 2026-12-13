@@ -677,17 +677,26 @@ class MainWindowTests(unittest.TestCase):
         torrents_page, directory_page = tabs.widget(0), tabs.widget(1)
         for widget in (
             self.window.torrents_table,
-            self.window.torrents_button,
             self.window.torrents_status_label,
         ):
             self.assertTrue(torrents_page.isAncestorOf(widget))
         for widget in (
-            self.window.directory_config_button,
-            self.window.directory_button,
+            self.window.directory_index_button,
+            self.window.index_cancel_button,
             self.window.directory_status_label,
             self.window.directory_tabs,
         ):
             self.assertTrue(directory_page.isAncestorOf(widget))
+        # Configurar, Actualizar y Enviar viven en la barra superior común,
+        # fuera de las pestañas.
+        for widget in (
+            self.window.directory_config_button,
+            self.window.refresh_button,
+            self.window.send_button,
+        ):
+            self.assertFalse(torrents_page.isAncestorOf(widget))
+            self.assertFalse(directory_page.isAncestorOf(widget))
+            self.assertTrue(self.window.main_actions_frame.isAncestorOf(widget))
         # Una pestaña por cada directorio configurado (creado por el fixture).
         self.assertEqual(self.window.directory_tabs.count(), 3)
         self.assertEqual(self.window.directory_tabs.tabText(0), DEFAULT_PATHS[0])
@@ -717,6 +726,138 @@ class MainWindowTests(unittest.TestCase):
             self.window.directory_status_label,
         ):
             self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
+
+    def test_main_actions_are_config_refresh_and_send_at_the_top(self):
+        window = self.window
+        row = window.main_actions_row
+        widgets = [
+            row.itemAt(index).widget()
+            for index in range(row.count())
+            if row.itemAt(index).widget() is not None
+        ]
+        self.assertEqual(widgets[:4], [
+            window.directory_config_button,
+            window.refresh_button,
+            window.send_button,
+            window.local_group.force_start_check,
+        ])
+        self.assertEqual(window.directory_config_button.text(), "Configurar")
+        self.assertEqual(window.refresh_button.text(), "Actualizar")
+        self.assertEqual(window.send_button.text(), "Enviar a qBitTorrent")
+        self.assertFalse(hasattr(window, "torrents_button"))
+        self.assertFalse(hasattr(window, "directory_button"))
+        root = window.centralWidget().layout()
+        self.assertLess(
+            root.indexOf(window.main_actions_frame),
+            root.indexOf(window.local_group),
+        )
+        self.assertFalse(window.local_group.isAncestorOf(window.send_button))
+        self.assertIn("palette(highlight)", window.refresh_button.styleSheet())
+        self.assertIn("font-weight: bold", window.refresh_button.styleSheet())
+        self.assertIn("palette(highlight)", window.send_button.styleSheet())
+
+    def test_config_button_uses_the_highlighted_action_style(self):
+        # Diseño solicitado: «Configurar» precede al envío y debe resaltarse
+        # igual que «Enviar a qBitTorrent», no como un botón secundario.
+        config_style = self.window.directory_config_button.styleSheet()
+        self.assertIn("palette(highlight)", config_style)
+        self.assertIn("font-weight: bold", config_style)
+        self.assertIn("padding: 8px 20px", config_style)
+        self.assertEqual(config_style, self.window.send_button.styleSheet())
+
+    def test_unified_refresh_queries_torrents_and_every_directory(self):
+        self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        for path in DEFAULT_PATHS:
+            self.route(self.dir_route(path), json.dumps(
+                [{"name": f"entrada-{path}", "type": "dir"}]
+            ))
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        paths = [request["path"] for request in self.requests()]
+        self.assertIn(self.TORRENTS_PATH, paths)
+        for path in DEFAULT_PATHS:
+            self.assertIn(self.dir_route(path), paths)
+        self.assertEqual(self.window.torrents_table.rowCount(), 2)
+        for path in DEFAULT_PATHS:
+            self.assertEqual(self.window.directory_tables[path].rowCount(), 1)
+        self.assertEqual(self.window._batch_title, "Actualizar")
+
+    def test_unified_refresh_still_works_without_configured_directories(self):
+        self.set_directories([])
+        self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(
+            [request["path"] for request in self.requests()],
+            [self.TORRENTS_PATH],
+        )
+        self.assertEqual(self.window.torrents_table.rowCount(), 2)
+
+    def test_refresh_without_torrent_support_or_directories_does_not_blame_the_api(self):
+        # La Web API sí admite directorios: lo único que falta son carpetas
+        # configuradas. El mensaje no puede atribuir esa carencia a la API.
+        from types import SimpleNamespace
+        self.set_directories([])
+        self.window._capabilities = SimpleNamespace(torrents=False, directories=True)
+        with mock.patch.object(self.window, "_run_batch") as batch:
+            self.window.refresh_all()
+        batch.assert_not_called()
+        text = self.window.torrents_status_label.text()
+        self.assertNotIn("ni de directorios", text)
+        self.assertNotIn("no es compatible con el listado de directorios", text)
+        self.assertIn("carpetas configuradas", text)
+        self.assertIn("Configurar", text)
+
+    def test_refresh_with_known_capabilities_degrades_without_querying_unsupported_functions(self):
+        # Con capacidades comprobadas, una función no compatible se omite y se
+        # avisa: no se lanza su consulta ni se convierte en error del lote.
+        from types import SimpleNamespace
+        path = "/mnt/a"
+        self.set_directories([DirectoryConfig(path, "Película")])
+        self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        self.window._capabilities = SimpleNamespace(torrents=True, directories=False)
+        self.window.refresh_all()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(
+            [request["path"] for request in self.requests()], [self.TORRENTS_PATH]
+        )
+        self.assertEqual(self.window.torrents_table.rowCount(), 2)
+        self.error_dialog_mock.assert_not_called()
+        self.assertIn("no es compatible con el listado de directorios",
+                      self.window.directory_status_label.text())
+
+    def test_refresh_with_unknown_capabilities_reports_the_real_error_and_keeps_them_unknown(self):
+        # Sin capacidades comprobadas no se afirma nada: la consulta se intenta
+        # y un fallo real se informa como error, sin degradar ni declarar
+        # incompatibilidad a partir de un 404.
+        path = "/mnt/a"
+        self.set_directories([DirectoryConfig(path, "Película")])
+        self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        # La ruta de la carpeta no se registra: el servidor responde 404.
+        self.assertIsNone(self.window._capabilities)
+        self.window.refresh_all()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(
+            [request["path"] for request in self.requests()],
+            [self.TORRENTS_PATH, self.dir_route(path)],
+        )
+        self.assertEqual(self.window.torrents_table.rowCount(), 2)
+        self.error_dialog_mock.assert_called_once()
+        issue = self.window._last_issue
+        assert issue is not None
+        _title, summary, details = issue
+        self.assertIn(path, details)
+        self.assertIn("404", details)
+        self.assertNotIn("no compatible", summary)
+        self.assertNotIn("no es compatible", details)
+        # Un 404 de una consulta no demuestra incompatibilidad: las
+        # capacidades siguen sin comprobar y la carpeta se reintenta.
+        self.assertIsNone(self.window._capabilities)
+        self.window.refresh_all()
+        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertEqual(
+            [request["path"] for request in self.requests()].count(self.dir_route(path)), 2
+        )
 
     def test_directory_folder_tabs_are_reorderable(self):
         # Cada carpeta de «Archivos descargados» es una pestaña que el usuario
@@ -842,9 +983,8 @@ class MainWindowTests(unittest.TestCase):
 
     def test_directory_action_buttons_have_required_labels_and_right_alignment(self):
         self.assertEqual(self.window.directory_config_button.text(),
-                         "Configurar carpetas")
-        self.assertEqual(self.window.directory_button.text(),
-                         "Consultar/Actualizar carpetas")
+                         "Configurar")
+        self.assertEqual(self.window.refresh_button.text(), "Actualizar")
         self.assertEqual(self.window.directory_index_button.text(),
                          "Consultar/Actualizar (recursiva tres niveles)")
         self.assertEqual(self.window.index_cancel_button.text(),
@@ -862,15 +1002,21 @@ class MainWindowTests(unittest.TestCase):
         )
         self.assertGreater(row.indexOf(self.window.directory_index_button), spacer)
         self.assertGreater(row.indexOf(self.window.index_cancel_button), spacer)
-        self.assertEqual(
-            {self.window.directory_config_button.text(),
-             self.window.directory_button.text()},
-            {"Configurar carpetas", "Consultar/Actualizar carpetas"},
-        )
+        # Las tres acciones principales conservan el orden solicitado.
+        actions = [
+            self.window.main_actions_row.itemAt(index).widget()
+            for index in range(self.window.main_actions_row.count())
+            if self.window.main_actions_row.itemAt(index).widget() is not None
+        ]
+        self.assertEqual(actions[:3], [
+            self.window.directory_config_button,
+            self.window.refresh_button,
+            self.window.send_button,
+        ])
 
     def test_recursive_index_is_an_explicit_read_only_action(self):
         self.assertNotEqual(self.window.directory_index_button.text(),
-                            self.window.directory_button.text())
+                            self.window.refresh_button.text())
         self.assertIn("20 000", self.window.directory_index_button.toolTip())
         self.assertIn("rutas configuradas, con profundidad", self.window.directory_index_button.toolTip())
         self.assertIn("profundidad 3",
@@ -1468,6 +1614,37 @@ class MainWindowTests(unittest.TestCase):
         self.window.startup_query()
         self.assertFalse(self.window.busy)
         self.assertEqual(self.requests(), [])
+
+    def test_startup_query_without_supported_functions_reports_it_instead_of_an_empty_batch(self):
+        # Un lote vacío no informa de nada: el arranque debe decir por qué no
+        # se consultó, sin abrir el diálogo de progreso ni dejarlo vacío.
+        from types import SimpleNamespace
+        self.set_directories([])
+        self.window._capabilities = SimpleNamespace(torrents=False, directories=False)
+        with mock.patch("qbt.app.BatchProgressDialog") as dialog:
+            self.window.startup_query()
+        dialog.assert_not_called()
+        self.assertFalse(self.window.busy)
+        self.assertEqual(self.requests(), [])
+        text = self.window.torrents_status_label.text()
+        self.assertIn("no es compatible", text)
+        self.assertIn("torrents", text)
+        self.assertIn("directorios", text)
+
+    def test_startup_query_without_torrent_support_or_directories_does_not_blame_the_api(self):
+        # La falta de carpetas es una decisión del usuario, no una carencia de
+        # la Web API: el aviso pide configurar una carpeta.
+        from types import SimpleNamespace
+        self.set_directories([])
+        self.window._capabilities = SimpleNamespace(torrents=False, directories=True)
+        with mock.patch("qbt.app.BatchProgressDialog") as dialog:
+            self.window.startup_query()
+        dialog.assert_not_called()
+        text = self.window.torrents_status_label.text()
+        self.assertIn("carpetas configuradas", text)
+        self.assertIn("Configurar", text)
+        self.assertNotIn("ni de directorios", text)
+        self.assertNotIn("no es compatible con el listado de directorios", text)
 
     def test_manual_torrents_failure_shows_modal(self):
         self.route(self.TORRENTS_PATH, b"", status=403)
@@ -2859,7 +3036,7 @@ class MainWindowTests(unittest.TestCase):
         # pero no se permite acumular otro trabajo en el grupo de hilos.
         self.assertTrue(self.window.busy)
         self.assertFalse(self.window.cancel_button.isEnabled())
-        self.assertFalse(self.window.torrents_button.isEnabled())
+        self.assertFalse(self.window.refresh_button.isEnabled())
         self.assertFalse(self.window.version_button.isEnabled())
         self.assertFalse(self.window.url_edit.isEnabled())
         self.assertIn("cancel", self.window.torrents_status_label.text().lower())
@@ -2870,7 +3047,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertEqual(self.window.torrents_table.rowCount(), 0)
         self.assertIn("cancel", self.window.torrents_status_label.text().lower())
-        self.assertTrue(self.window.torrents_button.isEnabled())
+        self.assertTrue(self.window.refresh_button.isEnabled())
         self.assertTrue(self.window.url_edit.isEnabled())
 
     def test_cancel_discards_signals_already_queued_for_delivery(self):

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from PySide6.QtWidgets import QApplication, QLabel, QCheckBox
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QCheckBox
 
 from qbt import connection_dialog as module
 from qbt.config import AppConfig
@@ -50,7 +50,15 @@ class ConnectionDialogDiagnosticsTests(unittest.TestCase):
         self.assertFalse(any(text.startswith("Las direcciones") for text in labels))
         self.assertEqual(dialog.status_label.text(), "")
         self.assertFalse(any(text.startswith("La copia incluye") for text in labels))
-        self.assertEqual(dialog.later_button.text(), "Cancelar")
+        self.assertEqual(dialog.later_button.text(), "Cerrar")
+
+    def test_close_button_closes_without_accepting(self):
+        dialog = self.dialog(connection_mode="offline")
+        dialog.open()
+        self.assertTrue(dialog.isVisible())
+        dialog.later_button.click()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
+        self.assertFalse(dialog.isVisible())
 
     def test_force_start_control_is_not_in_connection_dialog(self):
         dialog = self.dialog(force_start=True)

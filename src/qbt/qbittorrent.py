@@ -209,8 +209,12 @@ class QBittorrentClient:
                     status_code=code,
                 ) from None
             if code == 404:
+                # Un 404 no distingue una ruta inexistente de un endpoint que
+                # la versión del servidor no expone: no se afirma ninguna de
+                # las dos causas ni se deduce incompatibilidad.
                 raise QBittorrentError(
-                    f"La ruta no existe en el servidor (HTTP 404) para {endpoint}",
+                    f"HTTP 404 para {endpoint}: la ruta no existe en el servidor "
+                    "o la Web API no expone ese endpoint",
                     status_code=code,
                 ) from None
         if endpoint == "torrents/add" and code == 409:

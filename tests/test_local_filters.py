@@ -814,10 +814,20 @@ class LocalFilterTests(unittest.TestCase):
             for index in range(group.button_row.count())
             if group.button_row.itemAt(index).widget() is not None
         ]
-        self.assertEqual(buttons[:2], [group.add_button, group.remove_button])
-        self.assertEqual(buttons[-2:], [group.send_button, group.force_start_check])
-        self.assertLess(group.add_button.geometry().left(), group.send_button.geometry().left())
-        self.assertGreater(group.send_button.geometry().left(), group.button_row.geometry().center().x())
+        self.assertEqual(buttons, [group.add_button, group.remove_button])
+        # El envío se elevó a la barra superior, junto a Configurar y
+        # Actualizar; ya no comparte fila con Añadir/Eliminar.
+        actions = [
+            window.main_actions_row.itemAt(index).widget()
+            for index in range(window.main_actions_row.count())
+            if window.main_actions_row.itemAt(index).widget() is not None
+        ]
+        self.assertEqual(actions[:4], [
+            window.directory_config_button,
+            window.refresh_button,
+            group.send_button,
+            group.force_start_check,
+        ])
 
     def test_filters_are_equally_spaced_after_clear_at_wide_window_size(self):
         window = self.window()

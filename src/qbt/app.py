@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -75,7 +76,7 @@ from .restore import (
     restore_directory,
     startup_recovery_hint,
 )
-from .style import TABLE_SELECTION_QSS
+from .style import HIGHLIGHTED_ACTION_QSS, TABLE_SELECTION_QSS
 from .status import MAX_REMOTE_TORRENTS, identities_match
 from .torrent import MAX_TORRENT_BYTES, TorrentError, identify_torrent
 
@@ -940,6 +941,49 @@ class MainWindow(QMainWindow):
         self.local_table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         for column, width in enumerate(DEFAULT_COLUMN_WIDTHS["local"]):
             self.local_table.setColumnWidth(column, width)
+
+        # Barra superior de acciones principales. Sustituye a los botones
+        # «Actualizar» y «Consultar/Actualizar carpetas» de las pestañas: una
+        # sola actualización consulta torrents y todas las carpetas del
+        # servidor activo. El orden solicitado es Configurar → Actualizar →
+        # Enviar a qBitTorrent, con «Forzar inicio» junto al envío.
+        self.main_actions_frame = QFrame()
+        self.main_actions_frame.setObjectName("mainActions")
+        self.main_actions_frame.setStyleSheet(
+            "QFrame#mainActions {"
+            " background-color: palette(alternate-base);"
+            " border: 1px solid palette(mid);"
+            " border-radius: 6px;"
+            "}"
+        )
+        self.main_actions_row = QHBoxLayout(self.main_actions_frame)
+        self.main_actions_row.setContentsMargins(8, 6, 8, 6)
+        self.main_actions_row.setSpacing(8)
+        self.directory_config_button = QPushButton("Configurar")
+        self.directory_config_button.setToolTip(
+            "Configura las carpetas de descarga del servidor activo."
+        )
+        self.directory_config_button.setAccessibleName("Configurar carpetas")
+        # Diseño solicitado: «Configurar» es el paso previo al envío y se
+        # resalta con el mismo estilo que «Actualizar» y «Enviar».
+        self.directory_config_button.setStyleSheet(HIGHLIGHTED_ACTION_QSS)
+        self.directory_config_button.clicked.connect(self._open_directory_config)
+        self.main_actions_row.addWidget(self.directory_config_button)
+        self.refresh_button = QPushButton("Actualizar")
+        self.refresh_button.setStyleSheet(HIGHLIGHTED_ACTION_QSS)
+        self.refresh_button.setToolTip(
+            "Actualiza los torrents y todas las carpetas configuradas del "
+            "servidor activo. Solo lectura."
+        )
+        self.refresh_button.setAccessibleName("Actualizar torrents y carpetas")
+        self.refresh_button.clicked.connect(self.refresh_all)
+        self.main_actions_row.addWidget(self.refresh_button)
+        # El envío y su preferencia se elevan a la barra principal sin perder
+        # sus conexiones: siguen perteneciendo al panel de revisión local.
+        self.main_actions_row.addWidget(self.send_button)
+        self.main_actions_row.addWidget(self.local_group.force_start_check)
+        self.main_actions_row.addStretch(1)
+        root.addWidget(self.main_actions_frame)
         root.addWidget(local_group, 1)
 
         remote_group = QGroupBox("Servidor qBitTorrent")
@@ -1004,12 +1048,6 @@ class MainWindow(QMainWindow):
 
         torrents_page = QWidget()
         torrents_layout = QVBoxLayout(torrents_page)
-        torrents_row = QHBoxLayout()
-        self.torrents_button = QPushButton("Actualizar")
-        self.torrents_button.clicked.connect(self.query_torrents)
-        torrents_row.addWidget(self.torrents_button)
-        torrents_row.addStretch(1)
-        torrents_layout.addLayout(torrents_row)
         self.torrents_status_label = QLabel(IDLE_TORRENTS_TEXT)
         self.torrents_status_label.setWordWrap(True)
         self.torrents_status_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1032,13 +1070,8 @@ class MainWindow(QMainWindow):
         directory_layout = QVBoxLayout(directory_page)
         directory_row = QHBoxLayout()
         self.directory_buttons_row = directory_row
-        self.directory_config_button = QPushButton("Configurar carpetas")
-        self.directory_config_button.clicked.connect(self._open_directory_config)
-        directory_row.addWidget(self.directory_config_button)
-        self.directory_button = QPushButton("Consultar/Actualizar carpetas")
-        self.directory_button.clicked.connect(self.query_directories)
-        directory_row.addWidget(self.directory_button)
-        # Las dos acciones de la derecha quedan alineadas en la misma fila.
+        # Las consultas de carpetas comparten el botón «Actualizar» superior.
+        # Aquí quedan solo las acciones específicas del índice recursivo.
         directory_row.addStretch(1)
         # Acción expresa: el listado normal sigue siendo de un solo nivel. Este
         # botón lanza una lectura recursiva acotada, cancelable y de solo lectura.
@@ -1254,7 +1287,7 @@ class MainWindow(QMainWindow):
         if not self._directories():
             self._show_neutral(
                 "No hay directorios configurados para este servidor. "
-                "Abra «Configurar carpetas».", DIRECTORY_CONTEXT
+                "Abra «Configurar».", DIRECTORY_CONTEXT
             )
 
     def _show_config_error(self, message: str) -> None:
@@ -1478,12 +1511,15 @@ class MainWindow(QMainWindow):
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         offline = self._app_config.connection_mode == "offline"
-        for button in (self.version_button, self.torrents_button, self.directory_button,
-                       self.directory_index_button):
+        remote_available = (
+            self._capabilities is None
+            or self._capabilities.torrents
+            or self._capabilities.directories
+        )
+        self.refresh_button.setEnabled(not busy and not offline and remote_available)
+        for button in (self.version_button, self.directory_index_button):
             button.setEnabled(not busy and not offline)
         if self._capabilities is not None:
-            self.torrents_button.setEnabled(not busy and not offline and self._capabilities.torrents)
-            self.directory_button.setEnabled(not busy and not offline and self._capabilities.directories)
             self.directory_index_button.setEnabled(
                 not busy and not offline and self._capabilities.directories
             )
@@ -1657,6 +1693,101 @@ class MainWindow(QMainWindow):
             "Consultando torrents (solo lectura)…",
         )
 
+    def _refresh_items(self) -> list[tuple]:
+        """Consultas de la actualización unificada, según capacidades.
+
+        Incluye la lista de torrents y el nivel inmediato de cada carpeta del
+        servidor activo. Si una función no es compatible, se omite en vez de
+        fallar el lote completo. El índice recursivo no forma parte de esta
+        acción: sigue siendo una consulta expresa y separada.
+        """
+        capabilities = self._capabilities
+        items = []
+        if capabilities is None or capabilities.torrents:
+            items.append((
+                "torrents",
+                lambda client: client.torrents_info(include_files=False),
+                "Consultando torrents (solo lectura)…",
+            ))
+        if capabilities is None or capabilities.directories:
+            for directory in self._directories():
+                path = directory.path
+                items.append((
+                    f"directory:{path}",
+                    (lambda client, path=path: client.directory_content(
+                        path, with_metadata=True
+                    )),
+                    f"Consultando el nivel inmediato de {path}…",
+                ))
+        return items
+
+    def _report_no_refresh_items(self) -> None:
+        """Informa de un lote vacío en vez de lanzarlo en silencio.
+
+        ``_refresh_items`` solo queda vacío cuando la lista de torrents no es
+        compatible y, además, o las carpetas tampoco lo son o no hay ninguna
+        configurada. Sin este aviso, el diálogo de progreso se abriría con un
+        total de cero y terminaría sin decir nada al usuario.
+        """
+        capabilities = self._capabilities
+        directories_supported = capabilities is None or capabilities.directories
+        if directories_supported and not self._directories():
+            # La API admite directorios: la falta de carpetas es una decisión
+            # del usuario, no una carencia del servidor.
+            self._show_warning(
+                "La Web API no es compatible con la lista de torrents y no "
+                "hay carpetas configuradas que actualizar. Abra «Configurar» "
+                "para añadir una carpeta.",
+                "torrents",
+            )
+            return
+        self._show_error(
+            "La Web API no es compatible con las consultas de torrents ni de "
+            "directorios.",
+            "torrents",
+        )
+
+    def refresh_all(self) -> None:
+        """Actualiza torrents y todas las carpetas del servidor activo.
+
+        Sustituye a los dos botones de consulta de las pestañas. Un único lote
+        de solo lectura mantiene el orden y comparte la sesión y la
+        cancelación. Si no hay carpetas configuradas, actualiza los torrents.
+        Si además la lista de torrents no es compatible, avisa de que no hay
+        nada que actualizar sin atribuir la falta de carpetas a la API.
+        """
+        if self.busy or self._closing or self._app_config.connection_mode == "offline":
+            return
+        if self._restore_pending:
+            self._show_neutral(
+                "Hay una restauración preparada; no se consultan datos hasta "
+                "aplicarla o cancelarla."
+            )
+            return
+        try:
+            validate_base_url(self.url_edit.text())
+        except ValueError as exc:
+            self._show_error(str(exc), "torrents")
+            return
+        items = self._refresh_items()
+        if not items:
+            self._report_no_refresh_items()
+            return
+        if self._capabilities is not None:
+            if not self._capabilities.directories:
+                self._show_warning(
+                    "La Web API no es compatible con el listado de directorios: "
+                    "se actualizan solo los torrents.",
+                    DIRECTORY_CONTEXT,
+                )
+            if not self._capabilities.torrents:
+                self._show_warning(
+                    "La Web API no es compatible con la lista de torrents: se "
+                    "actualizan solo las carpetas.",
+                    "torrents",
+                )
+        self._run_batch(items, "Actualizar")
+
     def query_directories(self) -> None:
         if self._capabilities is not None and not self._capabilities.directories:
             self._show_error(
@@ -1675,7 +1806,7 @@ class MainWindow(QMainWindow):
         if not paths:
             self._show_error(
                 "No hay directorios configurados para este servidor. "
-                "Abra «Configurar carpetas».", DIRECTORY_CONTEXT
+                "Abra «Configurar».", DIRECTORY_CONTEXT
             )
             return
         items = [
@@ -1713,7 +1844,7 @@ class MainWindow(QMainWindow):
         if not roots:
             self._show_error(
                 "No hay directorios configurados para este servidor. "
-                "Abra «Configurar carpetas».",
+                "Abra «Configurar».",
                 DIRECTORY_CONTEXT,
             )
             return
@@ -2488,7 +2619,11 @@ class MainWindow(QMainWindow):
         )
 
     def startup_query(self) -> None:
-        """Configura el primer inicio; solo consulta una conexión confirmada."""
+        """Configura el primer inicio; solo consulta una conexión confirmada.
+
+        Si las capacidades comprobadas no permiten ninguna consulta, informa
+        del motivo en lugar de lanzar un lote vacío que terminaría en silencio.
+        """
         if self.busy or self._closing:
             return
         if self._restore_pending:
@@ -2508,18 +2643,10 @@ class MainWindow(QMainWindow):
             validate_base_url(self.url_edit.text())
         except ValueError:
             return
-        items = [(
-            "torrents",
-            lambda client: client.torrents_info(include_files=False),
-            "Consultando torrents (solo lectura)…",
-        )]
-        for directory in self._directories():
-            path = directory.path
-            items.append((
-                f"directory:{path}",
-                (lambda client, path=path: client.directory_content(path, with_metadata=True)),
-                f"Consultando el nivel inmediato de {path}…",
-            ))
+        items = self._refresh_items()
+        if not items:
+            self._report_no_refresh_items()
+            return
         self._run_batch(items, "Consulta inicial")
 
     def _run_batch(self, items: list[tuple], title: str,

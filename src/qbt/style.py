@@ -10,8 +10,9 @@ TABLE_SELECTION_QSS = (
 )
 
 # Botón de acción principal: fondo de acento, texto en negrita y más cuerpo
-# para distinguirlo del resto de botones de la misma fila.
-SEND_BUTTON_QSS = (
+# para distinguirlo del resto de botones de la misma fila. Se comparte entre
+# «Actualizar» y «Enviar a qBitTorrent» para que ambas acciones destaquen.
+HIGHLIGHTED_ACTION_QSS = (
     "QPushButton {"
     " background-color: palette(highlight);"
     " color: palette(highlighted-text);"
@@ -25,3 +26,7 @@ SEND_BUTTON_QSS = (
     " color: palette(dark);"
     "}"
 )
+
+# Nombre histórico del estilo de envío; conserva compatibilidad con el panel
+# de revisión local y sus pruebas.
+SEND_BUTTON_QSS = HIGHLIGHTED_ACTION_QSS

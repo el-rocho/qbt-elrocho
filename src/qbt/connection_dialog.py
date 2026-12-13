@@ -135,7 +135,7 @@ class ConnectionDialog(QDialog):
         )
         self.diagnostic_button.clicked.connect(self.show_diagnostics)
         self.save_button = QPushButton("Guardar")
-        self.later_button = QPushButton("Cancelar")
+        self.later_button = QPushButton("Cerrar")
         self.later_button.clicked.connect(self.reject)
         for button in (self.diagnostic_button, self.save_button, self.later_button):
             # Intro en la URL no debe activar una consulta o guardar el borrador.

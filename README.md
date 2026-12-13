@@ -27,15 +27,15 @@ Para conectar necesitas qBittorrent con su interfaz web (WebUI) activada y acces
 2. Introduce la dirección de la interfaz web de qBittorrent.
 3. Si utiliza usuario y contraseña, marca la opción correspondiente, introdúcelos y pulsa **Comprobar acceso y funciones**.
 4. Pulsa **Guardar**.
-5. En **Servidor qBitTorrent → Archivos descargados → Configurar carpetas**, añade las carpetas de destino y asigna un tipo a cada una.
+5. Pulsa **Configurar**, en la barra superior de la ventana principal, y añade las carpetas de destino; asigna un tipo a cada una.
 
-La ventana inicial permite elegir el modo de conexión, comprobar el acceso y guardar la configuración. La dirección del servidor de la captura se ha sustituido por un ejemplo; no se muestran credenciales. **Forzar inicio** se configura en **Archivos locales**, junto a **Enviar a qBitTorrent**; está desactivado por defecto y permanece como se haya dejado hasta que lo cambies.
+La ventana inicial permite elegir el modo de conexión, comprobar el acceso y guardar la configuración. La dirección del servidor de la captura se ha sustituido por un ejemplo; no se muestran credenciales. La captura corresponde a la interfaz anterior: el botón para cerrar sin guardar ahora se llama **Cerrar**. **Forzar inicio** está en la barra superior de acciones, junto a **Enviar a qBitTorrent**; está desactivado por defecto y permanece como se haya dejado hasta que lo cambies.
 
-![Ventana de configuración inicial de qBittorrent (URL de ejemplo; sin credenciales)](docs/capturas/qbt_ui_configuracion_inicial.png)
+![Ventana de configuración inicial de qBittorrent; captura de la interfaz anterior, con el botón Cancelar (URL de ejemplo; sin credenciales)](docs/capturas/qbt_ui_configuracion_inicial.png)
 
-Puedes activar **Subcarpeta** en cada carpeta para proponer una carpeta con el título dentro de ella. La estructura propia del torrent o la configuración de qBittorrent también pueden añadir carpetas.
+Puedes activar **Subcarpeta** en cada carpeta para proponer una carpeta con el título dentro de ella. La estructura propia del torrent o la configuración de qBittorrent también pueden añadir carpetas. El diálogo se abre con **Configurar**, en la barra superior.
 
-![Ventana Configurar directorios de descarga con la cabecera visible y las rutas por tipo (dirección del servidor anonimizada)](docs/capturas/qbt_ui_catalogo_directorio.png)
+![Ventana Configurar directorios de descarga abierta con Configurar, con la cabecera visible y las rutas por tipo (dirección del servidor anonimizada)](docs/capturas/qbt_ui_catalogo_directorio.png)
 
 *Las rutas son ejemplos: deben pertenecer al equipo o contenedor donde se ejecuta qBittorrent.*
 
@@ -44,12 +44,12 @@ Las rutas de destino son las del equipo donde se ejecuta qBittorrent, no necesar
 ## Uso habitual
 
 1. Descarga los archivos `.torrent` como haces normalmente.
-2. Si es necesario, actualiza las consultas de torrents y carpetas del servidor para disponer de información reciente.
+2. Pulsa **Actualizar**, en la barra superior, para consultar los torrents y el nivel inmediato de todas las carpetas configuradas del servidor.
 3. Pulsa **Añadir archivos .torrent** y selecciona los que quieras gestionar.
 4. Revisa el título, el tipo, la temporada y el destino; corrígelos si es necesario.
 5. Marca **Incluir** en los torrents que quieras enviar.
-6. Si lo necesitas, activa o desactiva **Forzar inicio (F)**, junto a **Enviar a qBitTorrent**; la aplicación recuerda ese estado hasta que lo cambies.
-7. Pulsa **Enviar a qBitTorrent**, revisa la lista y confirma el envío.
+6. Si lo necesitas, activa o desactiva **Forzar inicio (F)** en la barra superior, junto a **Enviar a qBitTorrent**; la aplicación recuerda ese estado hasta que lo cambies.
+7. Pulsa **Enviar a qBitTorrent**, en la barra superior, revisa la lista y confirma el envío.
 8. qBittorrent se encargará de descargar el contenido en los destinos elegidos.
 
 Para eliminar todos los archivos de la lista, limpia búsqueda y filtros, pulsa una fila,
@@ -59,16 +59,19 @@ originales permanecen en el disco.
 
 La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del archivo `.torrent` o ruta de destino y combinar la búsqueda con los filtros de estado, tipo y fecha del último envío correcto. **Limpiar** vacía solo el campo de búsqueda, no los filtros. Los filtros solo cambian lo que ves: **también se envían las filas marcadas que estén ocultas**, previa confirmación.
 
-![Archivos locales: tres filas de controles, filtros y estado; Forzar inicio junto a Enviar a qBitTorrent](docs/capturas/qbt_ui_catalogo_local.png)
+![Archivos locales: fila de acciones, filtros y estado (captura de la interfaz anterior)](docs/capturas/qbt_ui_catalogo_local.png)
 
-*La confianza orienta la revisión, pero no sustituye la comprobación de la carpeta ni la confirmación del envío.*
+*Captura de la interfaz anterior: entonces Enviar a qBitTorrent y Forzar inicio estaban dentro del panel; ahora comparten la barra superior con Configurar y Actualizar. La confianza orienta la revisión, pero no sustituye la comprobación de la carpeta ni la confirmación del envío.*
 
 ### Mantener actualizado el catálogo
 
-**Versión 0.2.13.** Pulsa **Actualizar** en
-**Servidor qBitTorrent → Archivos .torrent** para actualizar también la ubicación
-que qBittorrent declara para los torrents enviados. No cambia los destinos que
-ya revisaste para los pendientes de envío ni añade torrents nuevos a tu catálogo.
+**Versión 0.2.13.** Pulsa **Actualizar**, en la barra superior de la ventana
+principal. Una sola consulta de solo lectura actualiza la lista de torrents y el
+nivel inmediato de todas las carpetas configuradas del servidor activo; también
+actualiza la ubicación que qBittorrent declara para los torrents enviados. La
+consulta recursiva de tres niveles sigue siendo una acción separada en
+**Archivos descargados**. No cambia los destinos que ya revisaste para los
+pendientes de envío ni añade torrents nuevos a tu catálogo.
 
 Puedes corregir **Tipo, Título y Temporada** después de enviar.
 **Destino** queda bloqueado mientras el torrent esté presente
@@ -87,19 +90,19 @@ no encontrar un torrent en qBittorrent no demuestra que sus descargas se hayan b
 
 ## Consultas al servidor
 
-Además de preparar `.torrent` en **Archivos locales**, la ventana principal permite consultar la información que ya existe en qBittorrent. Estas vistas no modifican los archivos del servidor y los resultados consultados no se conservan como inventario al cerrar la aplicación.
+Además de preparar `.torrent` en **Archivos locales**, la ventana principal permite consultar la información que ya existe en qBittorrent. **Actualizar**, en la barra superior, es común a las dos pestañas: consulta torrents y el nivel inmediato de las carpetas en un solo lote. Estas vistas no modifican los archivos del servidor y los resultados consultados no se conservan como inventario al cerrar la aplicación.
 
 ### Archivos .torrent
 
-Esta pestaña muestra los torrents del servidor, su estado, el progreso y el destino:
+Esta pestaña muestra los torrents del servidor, su estado, el progreso y el destino. No tiene botón propio de actualización; usa **Actualizar**, en la barra superior.
 
-![Pestaña Archivos .torrent del servidor: estado, progreso y destino](docs/capturas/qbt_ui_pestana_torrents.png)
+![Pestaña Archivos .torrent del servidor: estado, progreso y destino (captura de la interfaz anterior, con el botón Actualizar dentro de la pestaña)](docs/capturas/qbt_ui_pestana_torrents.png)
 
 ### Archivos descargados
 
-Esta pestaña permite revisar el contenido de cada carpeta de descarga configurada. La consulta normal muestra el contenido inmediato; la recursiva explora hasta tres niveles de subcarpetas y puede tardar más. Si alcanza sus límites o encuentra errores, el resultado puede ser parcial.
+Esta pestaña permite revisar el contenido de cada carpeta de descarga configurada. **Actualizar**, en la barra superior, muestra el contenido inmediato de todas ellas; la consulta recursiva, con su propio botón en esta pestaña, explora hasta tres niveles de subcarpetas y puede tardar más. Si alcanza sus límites o encuentra errores, el resultado puede ser parcial.
 
-![Pestaña Archivos descargados: consulta del contenido de carpetas del servidor](docs/capturas/qbt_ui_pestana_archivos.png)
+![Pestaña Archivos descargados: consulta del contenido de carpetas del servidor (captura de la interfaz anterior, con los botones de consulta dentro de la pestaña)](docs/capturas/qbt_ui_pestana_archivos.png)
 
 ## Copias de seguridad
 
@@ -116,7 +119,7 @@ La copia puede contener rutas y direcciones personales. La configuración se cop
 - **Desde 0.2.13:** al añadir archivos y antes de enviar se buscan coincidencias en las carpetas configuradas. El nombre y el tamaño son indicios, no prueban integridad. La aplicación propone una carpeta si hay una única ubicación compatible y se ha podido completar el recorrido.
 - Si el torrent ya se envió y está ausente, revisa **Destino**, marca **Incluir** y pulsa **Enviar a qBitTorrent**. Los reenvíos se identifican en el resumen y se solicitan detenidos, incluso con inicio forzado. Comprueba los datos en qBittorrent antes de iniciar. El historial original se conserva.
 - La contraseña y la sesión no se guardan en disco. Si el servidor exige credenciales, tendrás que volver a comprobar el acceso al abrir la aplicación; por ello, la consulta automática al inicio puede fallar hasta que inicies sesión.
-- **Forzar inicio (F)** es opcional y está desactivado por defecto. Los nuevos torrents enviados con esta opción ignoran la cola y los límites de ratio y tiempo de siembra, por lo que pueden compartir indefinidamente. No modifica torrents existentes. Requiere qBittorrent 5.1 o posterior y compatibilidad de su API; si no está disponible, los torrents se envían normalmente y la aplicación lo avisa.
+- **Forzar inicio (F)**, en la barra superior, es opcional y está desactivado por defecto. Los nuevos torrents enviados con esta opción ignoran la cola y los límites de ratio y tiempo de siembra, por lo que pueden compartir indefinidamente. No modifica torrents existentes. Requiere qBittorrent 5.1 o posterior y compatibilidad de su API; si no está disponible, los torrents se envían normalmente y la aplicación lo avisa.
 
 ## Límites y más información
 

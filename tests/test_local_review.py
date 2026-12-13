@@ -92,9 +92,9 @@ class LocalReviewTests(unittest.TestCase):
             "Forzar inicio de los torrents enviados",
         )
         widgets = [
-            panel.button_row.itemAt(index).widget()
-            for index in range(panel.button_row.count())
-            if panel.button_row.itemAt(index).widget() is not None
+            window.main_actions_row.itemAt(index).widget()
+            for index in range(window.main_actions_row.count())
+            if window.main_actions_row.itemAt(index).widget() is not None
         ]
         self.assertEqual(widgets.index(panel.force_start_check), widgets.index(panel.send_button) + 1)
         tooltip = panel.force_start_check.toolTip().lower()

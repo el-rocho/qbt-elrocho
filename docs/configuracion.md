@@ -11,9 +11,11 @@ destinos previos, la aplicación elige la primera en el orden configurado o de
 listado y la marca con confianza `baja`; el destino solo queda vacío cuando no
 hay candidata, el título no permite una subcarpeta segura o la raíz aplicable
 declara opciones contradictorias. El destino se revisa siempre antes de enviar.
-La consulta normal de carpetas sigue siendo de un nivel; el índice recursivo de
-tres niveles es una acción expresa para mejorar las propuestas. Véase «Límites
-del índice recursivo».
+El botón **Actualizar** de la barra superior consulta en un solo lote los
+torrents y el nivel inmediato de todas las carpetas configuradas; la consulta
+normal de carpetas sigue siendo de un nivel. El índice recursivo de tres niveles
+es una acción expresa separada para mejorar las propuestas. Véase «Límites del
+índice recursivo».
 
 ## Instalar y abrir
 
@@ -75,9 +77,9 @@ deshabilitados hasta que confirme una conexión.
    registro local de importaciones: no consulta la red, no guarda el borrador y
    sigue disponible en modo sin conexión.
 4. Pulse **Guardar**. Se conserva la configuración, sin lanzar el lote inicial en
-   ese momento. Puede consultar desde las pestañas o reabrir la aplicación.
+   ese momento. Puede consultar con **Actualizar** o reabrir la aplicación.
 
-**Cancelar**, Esc y el aspa cierran el diálogo sin guardar. Puede
+**Cerrar**, Esc y el aspa cierran el diálogo sin guardar. Puede
 seguir revisando archivos locales; si no completó la configuración, la bienvenida
 reaparecerá en el próximo inicio. **Sin conexión + Guardar** es una
 preferencia persistente: no hay consulta inicial y los botones remotos quedan
@@ -128,7 +130,7 @@ definitiva.
    se leen las versiones de qBitTorrent y Web API. La contraseña desaparece del
    campo al lanzar la petición; para reintentar, vuelva a introducirla.
 4. Revise el resultado y pulse **Guardar** para aplicar la conexión y su sesión.
-   Comprobar no guarda ni sustituye la conexión activa. Cancelar descarta el
+   Comprobar no guarda ni sustituye la conexión activa. Cerrar descarta el
    borrador; cambiar URL, usuario, contraseña o modo invalida su comprobación
    anterior.
 
@@ -169,13 +171,14 @@ no configura el servidor, el cortafuegos ni los certificados.
 
 ## Directorios de almacenamiento
 
-Abra **Archivos descargados → Configurar carpetas → Añadir**. Escriba la ruta,
-elija su tipo y pulse **Aceptar**. Las nuevas instalaciones empiezan con una lista
-vacía; las existentes conservan sus rutas guardadas. No es obligatorio dividir
-el almacenamiento por categorías.
+Abra **Configurar**, en la barra superior de la ventana principal, y pulse
+**Añadir**. Escriba la ruta, elija su tipo y pulse **Aceptar**. Las nuevas
+instalaciones empiezan con una lista vacía; las existentes conservan sus rutas
+guardadas. No es obligatorio dividir el almacenamiento por categorías.
 
-**Subcarpeta por directorio.** La tabla de **Configurar carpetas** tiene tres
-columnas —Ruta, Tipo y **Subcarpeta**— y cada fila lleva su propia casilla,
+**Subcarpeta por directorio.** La tabla de **Configurar directorios de descarga**
+—el diálogo que abre **Configurar**— tiene tres columnas —Ruta, Tipo y
+**Subcarpeta**— y cada fila lleva su propia casilla,
 guardada para esa ruta y ese servidor. Dos rutas del mismo tipo pueden tener
 estados distintos; las filas nuevas empiezan desmarcadas y las existentes
 conservan su valor. Marcar la casilla hace que la propuesta añada una carpeta
@@ -213,7 +216,7 @@ Ejemplos orientativos, no valores preinstalados:
 
 1. Abra en el Explorador la carpeta que quiere consultar.
 2. Pulse **Ctrl+L** en la barra de dirección y copie la ruta completa.
-3. Péguela en **Configurar carpetas**, sin comillas y sin duplicar las barras.
+3. Péguela en **Configurar**, sin comillas y sin duplicar las barras.
 
 El nombre visible **Descargas** puede corresponder, por ejemplo, a
 `C:\Users\Ana\Downloads`, estar en OneDrive o en otra unidad. No traduzca ni
@@ -230,11 +233,12 @@ contenedor, la ruta interna puede ser distinta de la del anfitrión aunque la
 WebUI se abra con `localhost`. No convierta automáticamente una ruta en otra.
 
 El diálogo valida el formato absoluto, no la existencia ni los permisos de
-escritura. **Consultar/Actualizar carpetas** solo lee el nivel inmediato; no
-comprueba si qBitTorrent puede escribir. La aplicación no crea carpetas. La
-propuesta de destino usa ese listado temporal de primer nivel: si el nivel no se
-ha consultado, no reconoce carpetas existentes con el mismo título. Para buscar
-en niveles anidados use **Consultar/Actualizar (recursiva tres niveles)**.
+escritura. **Actualizar** solo lee el nivel inmediato de las carpetas, además de
+la lista de torrents; no comprueba si qBitTorrent puede escribir. La aplicación
+no crea carpetas. La propuesta de destino usa ese listado temporal de primer
+nivel: si el nivel no se ha consultado, no reconoce carpetas existentes con el
+mismo título. Para buscar en niveles anidados use **Consultar/Actualizar
+(recursiva tres niveles)**.
 
 Al añadir una temporada nueva, la aplicación compara el título con todo el
 catálogo del servidor sin distinguir mayúsculas, acentos, guiones, puntos u otros
@@ -281,21 +285,30 @@ No hay vuelta atrás: una versión anterior no abre un catálogo v6. Cierre la
 aplicación y copie `qbt-elrocho.sqlite3` antes de actualizar o de volver a una
 versión previa.
 
-### Consultar carpetas e índice recursivo
+### Actualizar torrents y carpetas; índice recursivo
 
-La pestaña **Archivos descargados** ofrece tres acciones de consulta sobre las
-rutas del servidor activo:
+La barra superior de la ventana principal reúne **Configurar**, **Actualizar**,
+**Enviar a qBitTorrent** y **Forzar inicio (F)**, en ese orden. Las pestañas
+**Archivos .torrent** y **Archivos descargados** ya no tienen botones para
+actualizar torrents o el nivel inmediato; la consulta recursiva conserva el suyo
+en **Archivos descargados**.
 
-- **Consultar/Actualizar carpetas** consulta de una vez **todos** los directorios
-  configurados y muestra cada uno en su propia pestaña interna con el contenido
-  del **nivel inmediato**. No es recursiva: sirve para revisar y actualizar la
-  vista y para que la propuesta reconozca carpetas del primer nivel. Solo lee;
-  no crea, mueve ni borra nada.
-- **Consultar/Actualizar (recursiva tres niveles)** recorre las rutas
-  configuradas en segundo plano y construye un índice temporal con hasta tres
-  niveles de subcarpetas bajo cada raíz. Su propósito es encontrar carpetas
-  anidadas que la consulta de un nivel no ve y mejorar la propuesta de destino;
-  no sustituye la vista de la pestaña ni se ejecuta al abrir la aplicación.
+- **Actualizar** consulta en un único lote de solo lectura la lista de torrents
+  y el **nivel inmediato** de **todos** los directorios configurados del
+  servidor activo; muestra cada carpeta en su pestaña interna. Es el sustituto
+  de los antiguos botones «Actualizar» (en **Archivos .torrent**) y
+  «Consultar/Actualizar carpetas» (en **Archivos descargados**). No es
+  recursiva, no crea, mueve ni borra nada y no añade torrents al catálogo local.
+  Si ya se conoce que la Web API no admite una de las dos consultas, actualiza
+  la otra y avisa. Si aún no se conocen las capacidades, se intentan ambas y
+  los posibles fallos se muestran en el resumen del lote. Necesita conexión,
+  por lo que está deshabilitado en modo sin conexión.
+- **Consultar/Actualizar (recursiva tres niveles)** es una acción separada, solo
+  en **Archivos descargados**. Recorre las rutas configuradas en segundo plano y
+  construye un índice temporal con hasta tres niveles de subcarpetas bajo cada
+  raíz. Su propósito es encontrar carpetas anidadas que la consulta de un nivel
+  no ve y mejorar la propuesta de destino; no sustituye la vista de la pestaña,
+  no forma parte de **Actualizar** ni se ejecuta al abrir la aplicación.
 - **Cancelar consulta** solicita detener la consulta o el índice en curso. La
   cancelación es cooperativa: se comprueba entre peticiones y no interrumpe una
   petición HTTP ya iniciada. El resultado se descarta y se conserva la evidencia
@@ -338,9 +351,9 @@ manualmente una pasada que llegue a los 60 s ni el mensaje de resultado parcial
 por tiempo. Las instalaciones sin actualizar pueden seguir aplicando los topes
 de 1000 carpetas y 30 s.
 
-**Resultados y errores.** Si alguna consulta de carpetas por lotes —la normal o
-la inicial— falla, se abre un modal de errores con un resumen y el detalle por
-ruta del mensaje real. **Copiar** copia el resumen y el detalle en texto plano
+**Resultados y errores.** Si alguna consulta de carpetas por lotes —la de
+**Actualizar** o la inicial— falla, se abre un modal de errores con un resumen y
+el detalle por ruta del mensaje real. **Copiar** copia el resumen y el detalle en texto plano
 al portapapeles para pegarlo en una incidencia; **Entendido** cierra el modal.
 Alcanzar un límite en el índice o cancelar una consulta no abre este modal: se
 informa como resultado parcial o cancelado. El modal no borra los últimos datos
@@ -419,8 +432,9 @@ siempre el destino.
 
 ## Examinar carpetas del servidor
 
-En **Configurar carpetas**, doble clic sobre una fila abre el navegador para
-esa ruta y **«Añadir»** lo abre directamente para una ruta nueva. En
+En el diálogo **Configurar directorios de descarga** (botón **Configurar**),
+doble clic sobre una fila abre el navegador para esa ruta y **«Añadir»** lo abre
+directamente para una ruta nueva. En
 **Archivos locales**, doble clic sobre una fila abre el navegador para elegir su destino, salvo
 sobre Título y Temporada, que se editan con doble clic. El
 navegador recorre las carpetas del servidor un nivel por consulta, empezando por
@@ -460,8 +474,8 @@ aplica al archivo seleccionado.
 ## Enviar a qBitTorrent
 
 Marque «Incluir» en las filas que quiera enviar, revise el destino de cada una y
-pulse **Enviar a qBitTorrent**. La aplicación pide una confirmación explícita con la
-lista de títulos y destinos; solo se envían las filas marcadas y el simple
+pulse **Enviar a qBitTorrent**, en la barra superior. La aplicación pide una
+confirmación explícita con la lista de títulos y destinos; solo se envían las filas marcadas y el simple
 marcado no aprueba ni envía nada.
 
 Cada torrent se envía con su destino elegido (campo `savepath` de la Web API) y
@@ -489,8 +503,9 @@ torrent ni credenciales. Tras un envío exitoso, la fila se desmarca
 automáticamente y queda protegida contra reenvíos; si el envío falla, sigue marcada para
 reintentarlo o revisarlo.
 
-**Forzar inicio.** La casilla **Forzar inicio (F)** está en **Archivos locales**,
-justo a la derecha de **Enviar a qBitTorrent** y desactivada por defecto. Su estado se
+**Forzar inicio.** La casilla **Forzar inicio (F)** está en la barra superior de
+la ventana principal, justo a la derecha de **Enviar a qBitTorrent**, y
+desactivada por defecto. Su estado se
 guarda al cambiarlo y se mantiene hasta que el usuario vuelva a modificarlo,
 incluso al cerrar y abrir la aplicación. En cada envío se aplica el estado actual
 a los torrents de ese lote; la confirmación avisa si está activada. Los envíos
@@ -555,8 +570,8 @@ comprobación nueva.
 ### Actualizar ubicaciones y corregir fichas enviadas
 
 **La corrección del esquema 6 corresponde a la versión de prueba 0.2.11, pendiente de validación manual en Windows; no forma parte del instalador 0.2.10.**
-Se conserva la tabla y los controles existentes. **Actualizar**, en **Servidor
-qBitTorrent → Archivos .torrent**, también actualiza el **Destino** de las identidades
+Se conserva la tabla y los controles existentes. **Actualizar**, en la barra
+superior de la ventana principal, también actualiza el **Destino** de las identidades
 enviadas cuando una consulta fiable, dentro del límite y con identidades completas,
 encuentra una coincidencia exacta y única. Se usa `save_path` sin añadir subcarpetas
 ni reinterpretar la estructura del torrent. Los destinos revisados de los pendientes
@@ -591,10 +606,10 @@ archivos ausentes sin confundirlo con ausencia del torrent. Una ruta observada f
 de las raíces configuradas se muestra y se advierte, sin cambiar esas raíces ni
 autorizar envíos. Rutas relativas, con controles o `..`, identidades ambiguas y
 consultas parciales no sustituyen el destino. Un error o cancelación conserva la
-última ruta y deja el estado sin comprobar. Actualizar la lista de torrents no
-equivale a revisar las carpetas ni comprueba la integridad: retirar un torrent
-no demuestra que se hayan borrado sus datos, y un cambio desde el explorador puede
-no ser conocido por qBitTorrent.
+última ruta y deja el estado sin comprobar. **Actualizar** consulta los torrents
+y el nivel inmediato de las carpetas, pero no recorre niveles anidados ni
+comprueba la integridad: retirar un torrent no demuestra que se hayan borrado
+sus datos, y un cambio desde el explorador puede no ser conocido por qBitTorrent.
 
 **Alcance de la observación.** Solo se guarda una coincidencia completa y única en
 la consulta del servidor activo: no se registra con respuestas parciales o ambiguas,
@@ -630,12 +645,12 @@ el envío. La validación manual en Windows está pendiente.
 ## Filtros de la revisión local
 
 **Publicados desde la v0.2.0; la validación manual en Windows sigue pendiente.**
-**Archivos locales** distribuye los controles en tres filas:
-primero, **Añadir archivos .torrent** y **Eliminar seleccionados** a la izquierda y
-**Enviar a qBitTorrent** a la derecha; después, búsqueda, botón **Limpiar** y los
-filtros de Estado, Tipo y Fecha, espaciados uniformemente; por último, el contador
-y los mensajes informativos. «Mostrando N de M» resume cuántas revisiones del
-servidor activo cumplen los filtros.
+**Archivos locales** conserva en su fila de acciones **Añadir archivos .torrent**
+y **Eliminar seleccionados**; **Enviar a qBitTorrent** y **Forzar inicio (F)**
+están en la barra superior de la ventana. En el panel, tras esa fila, van la
+búsqueda, el botón **Limpiar** y los filtros de Estado, Tipo y Fecha, espaciados
+uniformemente; por último, el contador y los mensajes informativos. «Mostrando N
+de M» resume cuántas revisiones del servidor activo cumplen los filtros.
 
 - **Tipo:** «Todos los tipos» (por defecto), «Películas», «Series», «Libros» y
   «Otros». Filtra por la columna Tipo de la revisión, no por el tipo del
@@ -948,8 +963,8 @@ su catálogo sin revisar rutas y metadatos personales.
 - **Redirección:** escriba directamente la URL final; no se siguen redirecciones.
 - **Configuración ilegible, incompatible o URL guardada inválida:** se muestra
   un aviso persistente, no se inicia ninguna consulta automática y el archivo
-  queda protegido contra guardados desde la interfaz; «Configurar carpetas»
-  queda deshabilitado. Cierre la aplicación,
+  queda protegido contra guardados desde la interfaz; «Configurar» queda
+  deshabilitado. Cierre la aplicación,
   haga una copia y restaure una configuración compatible. Si desea empezar de
   nuevo, aparte únicamente el JSON y reabra; no borre el catálogo ni el INI.
 - **Fallo al guardar:** el diálogo permanece abierto, el aviso indica que no se

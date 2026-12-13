@@ -268,7 +268,13 @@ class QBittorrentClientTests(unittest.TestCase):
         )
         with self.assertRaises(QBittorrentError) as caught:
             QBittorrentClient(self.base_url).directory_content("/nope")
-        self.assertIn("no existe", str(caught.exception))
+        message = str(caught.exception)
+        self.assertIn("no existe", message)
+        # Un 404 no demuestra incompatibilidad ni la descarta: el mensaje deja
+        # abiertas ambas causas y nombra el endpoint consultado.
+        self.assertIn("app/getDirectoryContent", message)
+        self.assertIn("HTTP 404", message)
+        self.assertNotIn("no compatible", message)
 
 
 if __name__ == "__main__":

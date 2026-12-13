@@ -154,8 +154,8 @@ class AuthUiTests(unittest.TestCase):
         self.window.url_edit.setText(self.url)
         self.window._capabilities = SimpleNamespace(torrents=True, directories=False)
         self.window._set_busy(False)
-        self.assertTrue(self.window.torrents_button.isEnabled())
-        self.assertFalse(self.window.directory_button.isEnabled())
+        self.assertTrue(self.window.refresh_button.isEnabled())
+        self.assertFalse(self.window.directory_index_button.isEnabled())
         with mock.patch.object(self.window, "_run_batch") as batch:
             self.window.query_directories()
         batch.assert_not_called()
@@ -272,7 +272,7 @@ class AuthUiTests(unittest.TestCase):
         dialog.save_button.click()
         self.assertFalse(active.authenticated)
         self.assertIsNone(self.window._client)
-        self.assertFalse(self.window.torrents_button.isEnabled())
+        self.assertFalse(self.window.refresh_button.isEnabled())
         self.assertEqual(len(self.server.requests), before)
 
     def test_authenticated_startup_batch_reuses_session(self):
@@ -346,8 +346,8 @@ class AuthUiTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertIn("Directorios: no compatible", self.dialog.status_label.text())
         self.dialog.save_button.click()
-        self.assertFalse(self.window.directory_button.isEnabled())
-        self.assertTrue(self.window.torrents_button.isEnabled())
+        self.assertFalse(self.window.directory_index_button.isEnabled())
+        self.assertTrue(self.window.refresh_button.isEnabled())
         self.assertTrue(self.window.local_group.isEnabled())
 
     def test_credentials_are_optional_masked_and_not_written(self):
