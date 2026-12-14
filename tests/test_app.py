@@ -810,7 +810,10 @@ class MainWindowTests(unittest.TestCase):
             for index in range(row.count())
             if row.itemAt(index).widget() is not None
         ]
-        for width in (window.minimumSizeHint().width(), 1400):
+        # El estilo y la fuente de Windows pueden agotar los 1400 px.
+        minimum = window.minimumSizeHint().width()
+        wide = max(1400, minimum, window.sizeHint().width()) + 160
+        for width in (minimum, 1400, wide):
             window.resize(width, max(800, window.minimumSizeHint().height()))
             QApplication.processEvents()
             rects = {}

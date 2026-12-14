@@ -65,7 +65,7 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión 0.2.14.** Pulsa **Actualizar**, en la barra de acciones de la revisión
+**Versión 0.2.15.** Pulsa **Actualizar**, en la barra de acciones de la revisión
 local. Una sola consulta de solo lectura actualiza la lista de torrents y el
 nivel inmediato de todas las carpetas configuradas del servidor activo; también
 actualiza la ubicación que qBittorrent declara para los torrents enviados. La
