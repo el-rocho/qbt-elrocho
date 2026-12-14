@@ -2176,6 +2176,46 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(panel._catalog.list_sends(), original)
         self.assertFalse(any(r["method"] == "POST" for r in self.requests()))
 
+    def test_episode_offers_matching_season_first_even_with_partial_index(self):
+        root = "/library/series"
+        series = root + "/Ejemplo"
+        folders = [f"Ejemplo.S0{s}.1080p.WEB-DL.DDP.5.1.H264-DEMO" for s in (1, 2)]
+        paths = [series + "/" + name for name in folders]
+        episode = "Ejemplo.S01E01.1080p.WEB-DL.DDP.5.1.H264-DEMO.mkv"
+        source = Path(self.prefs.name) / "[Demo][12345]Ejemplo.S01E01.1080p.WEB-DL.ESP-ENG.DD+.5.1.H.264.torrent"
+        make_torrent(source, name=episode)
+        self.set_directories([DirectoryConfig(root, "Serie"), DirectoryConfig("/otra", "Serie")])
+        self.window._fill_torrents([dict(hash="f" * 40, name=folders[0], save_path=series,
+                                         files=[dict(name=episode, size=1), dict(name="extra", size=2)])])
+        self.route(self.dir_route(root), '[{"type":"dir","name":"Ejemplo"}]')
+        self.route(self.dir_route(series), json.dumps([dict(type="dir", name=f) for f in reversed(folders)]))
+        for path in paths:
+            self.route(self.dir_route(path), json.dumps([dict(type="file", name=episode, size=1)]))
+        self.route(self.dir_route("/otra"), "", status=500)
+        self._add_from_dialog(source)
+        panel = self.window.local_group
+        combo = self.window.local_table.cellWidget(0, 5)
+        assert isinstance(combo, QComboBox)
+        self.assertEqual(combo.currentText(), "")
+        self.assertEqual([combo.itemText(i) for i in range(2)], paths)
+        editor = combo.lineEdit()
+        assert editor is not None
+        self.assertIn("S01", editor.placeholderText())
+        self.assertNotIn(paths[0], panel._destination_models["Serie"].stringList())
+        record = panel._records[0]
+        self.assertEqual(panel._row_paths(replace(record, season=2))[0], tuple(reversed(paths)))
+        self.assertEqual(panel._row_paths(replace(record, title="Otra"))[1], "")
+        self.assertEqual(panel._row_paths(replace(record, source="otro.torrent"))[0], ())
+        self.assertFalse(panel._records[0].included)
+        combo.setCurrentIndex(0)
+        combo.activated.emit(0)
+        self.assertEqual(panel._records[0].destination, paths[0])
+        self.assertEqual(panel._records[0].confidence, "manual")
+        self.window._fill_torrents([])
+        self.assertEqual(combo.currentText(), paths[0])
+        self.assertEqual(combo.findText(paths[1]), -1)
+        self.assertFalse(any(r["method"] == "POST" for r in self.requests()))
+
     def test_add_scans_new_files_and_never_chooses_between_copies(self):
         source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
         make_torrent(source, name="Episode.mkv")

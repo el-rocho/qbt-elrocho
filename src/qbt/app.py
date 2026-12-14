@@ -2103,8 +2103,7 @@ class MainWindow(QMainWindow):
                 for record in marked:
                     notes[record.source] = (notes.get(record.source, "") +
                                             " · Inventario completo no comprobado").strip(" ·")
-            return (server, marked, torrents, notes, roots, importing,
-                    locations if index.complete else dict.fromkeys(locations, ()))
+            return server, marked, torrents, notes, roots, importing, locations, index.complete
 
         self._start_query(review, "preflight", "Comprobando posibles duplicados…")
 
@@ -2150,15 +2149,19 @@ class MainWindow(QMainWindow):
         panel._reload_records()
         panel._render()
 
-    def _finish_review(self, server, marked, torrents, notes, roots, importing, locations):
+    def _finish_review(self, server, marked, torrents, notes, roots, importing, locations, complete=True):
         if server != self._current_server() or roots != tuple(d.path for d in self._directories()):
             return
         panel = self.local_group
         self._row_notes(marked, notes)
+        # Los hallazgos parciales sirven para elegir, no para aprobar una ruta.
+        verified = locations if complete else dict.fromkeys(locations, ())
         if importing:
             if not panel._reconcile_locks():
                 return
-            self._apply_locations(marked, locations)
+            for record in marked:
+                panel.set_detected_paths(record, locations.get(record.source, ()))
+            self._apply_locations(marked, verified)
             return
         panel.set_remote_torrents(torrents)
         if any(panel._remote_present(r) is None for r in marked):
@@ -2168,9 +2171,9 @@ class MainWindow(QMainWindow):
             panel._reject("Hay torrents ya presentes o cambios en la selección. Revise las filas.")
             return
         changed = [r for r in marked if r.confidence == "archivo"
-                   and locations.get(r.source) != {r.destination}]
+                   and verified.get(r.source) != {r.destination}]
         if changed:
-            self._apply_locations(changed, locations)
+            self._apply_locations(changed, verified)
             panel._reject("Cambió la ubicación propuesta o no se pudo comprobar. Revise el destino.")
             return
         self._send_torrents(notes)

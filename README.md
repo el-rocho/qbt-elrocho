@@ -65,7 +65,9 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión 0.2.20.** La sincronización reconoce los torrents híbridos identificados por su hash v1 o por el prefijo del v2 declarado. Si una entrada no es válida, el aviso indica la fase, la fila y el motivo sin mostrar nombres ni rutas privadas.
+**Versión 0.2.21.** Al añadir un original, el desplegable **Destino** muestra primero las carpetas compatibles detectadas para esa fila. En series, si una sola coincide en título y temporada, aparece en primer lugar. Con varias copias o un inventario incompleto, elige la ruta manualmente. La sugerencia no confirma la integridad del contenido.
+
+Desde la versión 0.2.20, la sincronización reconoce los torrents híbridos identificados por su hash v1 o por el prefijo del v2 declarado. Si una entrada no es válida, el aviso indica la fase, la fila y el motivo sin mostrar nombres ni rutas privadas.
 
 Al abrir la aplicación, la última lectura guardada del
 servidor activo aparece con su fecha y el aviso «pendiente de actualizar». Es una

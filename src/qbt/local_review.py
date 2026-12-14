@@ -28,6 +28,7 @@ from .destinations import (
     _kind_directories,
     _path_within,
     candidate_destinations,
+    normalize_title,
     propose_destination,
     propose_destination_with_confidence,
 )
@@ -662,6 +663,7 @@ class LocalReviewPanel(QGroupBox):
         # sin reconstruir el widget (y sin perder sus señales ya conectadas).
         self._combo_cache: dict[tuple[str, str], tuple[QComboBox, QComboBox]] = {}
         self._destination_models: dict[str, QStringListModel] = {}
+        self._detected_paths = {}
         self._last_save_error: str | None = None
         # Una restauración preparada sustituirá el catálogo al arrancar.
         # Mientras esté pendiente, esta sesión no debe escribir en él: los
@@ -1356,6 +1358,7 @@ class LocalReviewPanel(QGroupBox):
         el estado vuelve a «Sin comprobar» hasta una respuesta completa.
         """
         self._remote_checked = False
+        self._detected_paths.clear()
         self._reconcile_locks()
         self._sent_since_snapshot.clear()
         self._render()
@@ -1481,6 +1484,31 @@ class LocalReviewPanel(QGroupBox):
     def _proposal_cache(self):
         cache = self._dir_cache()
         return self._moving.filtered(cache) if self._remote_server == self._server() else cache
+
+    def set_detected_paths(self, record, paths):
+        key = (record.server, record.source)
+        self._detected_paths.pop(key, None)
+        if paths:
+            self._detected_paths[key] = (record.info_hash_v1, record.info_hash_v2, tuple(sorted(paths)))
+
+    def _row_paths(self, record):
+        found = self._detected_paths.get((record.server, record.source))
+        if not found or found[:2] != (record.info_hash_v1, record.info_hash_v2):
+            return (), ""
+        roots = self._compatible_roots(record.kind, record.server)
+        paths = [p for p in found[2] if _remote_save_path(p, roots) == p and not self._moving.contains(p)]
+        preferred = []
+        if record.kind == "Serie" and record.season is not None:
+            for path in paths:
+                folder = PureWindowsPath(path).name
+                meta = classify(folder + ".torrent")
+                if meta.season == record.season and normalize_title(meta.title) == normalize_title(record.title):
+                    preferred.append(path)
+        if len(preferred) == 1:
+            paths.remove(preferred[0])
+            paths.insert(0, preferred[0])
+            return tuple(paths), f"S{record.season:02d} · {preferred[0]}"
+        return tuple(paths), ""
 
     def _destination_options(self, kind: str) -> list[str]:
         options = candidate_destinations(kind, self._directories(), self._stable_records(), self._server())
@@ -2210,6 +2238,7 @@ class LocalReviewPanel(QGroupBox):
                     row = self.table.rowCount()
                     self.table.insertRow(row)
                 destination_locked = self._destination_locked(record)
+                detected, hint = self._row_paths(record) if not destination_locked else ((), "")
                 send_locked = self._send_locked(record)
                 status = self.status(record)
                 values = [Path(record.source).name, record.kind, record.title,
@@ -2219,7 +2248,7 @@ class LocalReviewPanel(QGroupBox):
                           self._warning_text[key], orders[record.source]]
                 signature = (record, destination_locked, send_locked, status,
                              self._warning_text[key], orders[record.source],
-                             tuple(choices_by_kind[record.kind]))
+                             tuple(choices_by_kind[record.kind]), detected, hint)
                 if self._row_signatures.get(key) == signature:
                     continue
                 self._row_signatures[key] = signature
@@ -2298,7 +2327,16 @@ class LocalReviewPanel(QGroupBox):
                         )
                     self.table.setCellWidget(row, 5, destination)
                 assert isinstance(destination, QComboBox)
-                destination.setModel(self._destination_models[record.kind])
+                if detected:
+                    # El modelo del tipo es compartido: no añadirle rutas de otra fila.
+                    choices = list(dict.fromkeys((*detected, *choices_by_kind[record.kind])))
+                    destination.setModel(QStringListModel(choices, destination))
+                    destination.setCurrentIndex(-1)
+                else:
+                    destination.setModel(self._destination_models[record.kind])
+                editor = destination.lineEdit()
+                assert editor is not None
+                editor.setPlaceholderText(hint)
                 destination.setEditText(record.destination)
                 destination.setEnabled(not destination_locked)
                 if cached_kind is not None or cached_destination is not None:
@@ -2567,6 +2605,8 @@ class LocalReviewPanel(QGroupBox):
             if self._reload_records():
                 self._render()
             return
+        for source, server in selected:
+            self._detected_paths.pop((server, source), None)
         self._last_save_error = None
         self._summary()
         if not self._reload_records():
@@ -2685,6 +2725,7 @@ class LocalReviewPanel(QGroupBox):
         self.commit_edits()
         rejected = self._last_save_error
         previous_moves = self._moving if self._remote_server == self._server() else None
+        self._detected_paths.clear()
         self._remote_torrents = torrents
         self._remote_snapshot = RemoteSnapshot(torrents)
         self._remote_server = self._server() if torrents is not None else ""
