@@ -2061,12 +2061,15 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(hasattr(client, "include_files"))
         self.assertCountEqual(client.calls, tree)
         self.assertEqual(len(client.calls), len(set(client.calls)))
-        self.assertEqual(result[-1][str(source.resolve())], {expected})
+        *_, locations, complete = result
+        self.assertIs(complete, True)
+        self.assertEqual(locations[str(source.resolve())], {expected})
         self.assertEqual(client.active, 0)
         # Una segunda revisión relee el árbol; no afirma completitud por caché.
         tree[expected] = []
-        result = operation(client)
-        self.assertNotIn(str(source.resolve()), result[-1])
+        *_, locations, complete = operation(client)
+        self.assertIs(complete, True)
+        self.assertNotIn(str(source.resolve()), locations)
         self.assertEqual(len(client.calls), len(tree) * 2)
 
     def test_preflight_large_inventory_sends_only_after_confirmation(self):
