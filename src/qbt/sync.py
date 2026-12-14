@@ -2,7 +2,7 @@
 
 import json
 
-from .inventory import remote_entries
+from .inventory import InvalidInventory, remote_entries
 from .qbittorrent import QBittorrentError
 
 
@@ -11,11 +11,13 @@ BATCH_SIZE = 50
 MAX_MANIFEST_BYTES = 64_000_000
 
 
-def _index(rows):
+def _index(rows, stage):
     try:
         return {entry[0]: entry[1:3] for entry in remote_entries(rows)}
+    except InvalidInventory as exc:
+        raise QBittorrentError(f"Inventario no válido ({stage}), {exc}.") from None
     except (ValueError, KeyError, TypeError):
-        raise QBittorrentError("Inventario incompleto o con identidades contradictorias.") from None
+        raise QBittorrentError(f"Inventario incompleto o fuera de límite ({stage}).") from None
 
 
 def synchronize(client, cancelled):
@@ -25,7 +27,7 @@ def synchronize(client, cancelled):
         return client.torrents_info(**options)
 
     rows = read(include_files=False)
-    identities = _index(rows)
+    identities = _index(rows, "listado inicial")
     keys = list(identities)
     manifests = {}
     remaining = MAX_MANIFEST_BYTES
@@ -33,7 +35,7 @@ def synchronize(client, cancelled):
         batch = keys[start:start + BATCH_SIZE]
         filters = {"hashes": batch} if len(keys) > BATCH_SIZE else {}
         details = read(include_files=True, **filters)
-        checked = _index(details)
+        checked = _index(details, f"manifiestos, lote {start // BATCH_SIZE + 1}")
         if checked != {key: identities[key] for key in batch}:
             raise QBittorrentError("Cambió el inventario durante la consulta. Pulse Actualizar.")
         for row, entry in zip(details, remote_entries(details)):
@@ -48,6 +50,6 @@ def synchronize(client, cancelled):
             rows = details
     if len(keys) > BATCH_SIZE:
         rows = read(include_files=False)
-        if _index(rows) != identities:
+        if _index(rows, "comprobación final") != identities:
             raise QBittorrentError("Cambió el inventario durante la consulta. Pulse Actualizar.")
     return [dict(row, files=manifests.get(row["hash"].lower())) for row in rows]

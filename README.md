@@ -65,7 +65,9 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión 0.2.19.** Al abrir la aplicación, la última lectura guardada del
+**Versión 0.2.20.** La sincronización reconoce los torrents híbridos identificados por su hash v1 o por el prefijo del v2 declarado. Si una entrada no es válida, el aviso indica la fase, la fila y el motivo sin mostrar nombres ni rutas privadas.
+
+Al abrir la aplicación, la última lectura guardada del
 servidor activo aparece con su fecha y el aviso «pendiente de actualizar». Es una
 referencia histórica, no una comprobación para enviar. Si falla la consulta,
 se conserva la última lectura válida.

@@ -94,47 +94,57 @@ def _timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _hash(value):
+class InvalidInventory(ValueError):
+    """Diagnóstico sin valores privados, apto para la interfaz."""
+
+
+def _hash(value, field="hash"):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", value):
-        raise ValueError
+        raise InvalidInventory(f"{field} ausente o inválido")
     return value.lower()
 
 
 def _family(row, length, *keys):
-    values = {_hash(row[k]) for k in keys if row.get(k) not in (None, "")}
+    values = {_hash(row[k], k) for k in keys if row.get(k) not in (None, "")}
     if not values:
         return None
     value = values.pop()
     if values or len(value) != length:
-        raise ValueError
+        raise InvalidInventory(f"{keys[0]} inválido o contradictorio")
     return value
 
 
 def _remote(row):
-    key = _hash(row["hash"])
+    if not isinstance(row, dict):
+        raise InvalidInventory("entrada no válida")
+    key = _hash(row.get("hash"))
     v1 = _family(row, 40, "infohash_v1", "info_hash_v1", "info_hash")
     v2 = _family(row, 64, "infohash_v2", "info_hash_v2")
     # El identificador de 40 caracteres sin familia podría ser un prefijo v2.
     if len(key) == 64:
         if v2 and key != v2:
-            raise ValueError
+            raise InvalidInventory("hash distinto del v2 declarado")
         v2 = key
-    elif (v1 and key != v1) or (not v1 and v2 and key != v2[:40]):
-        raise ValueError
+    # libtorrent 2 puede preferir el prefijo v2 también en híbridos.
+    elif (v1 or v2) and key != v1 and not (v2 and key == v2[:40]):
+        raise InvalidInventory("hash incompatible con las identidades declaradas")
     fields = [row.get(k, "") for k in ("name", "state", "save_path", "content_path")]
     if not all(isinstance(v, str) for v in fields) or not fields[0].strip():
-        raise ValueError
-    if any(path and (not _is_absolute_path(path) or _has_parent_reference(path))
-           for path in fields[2:]):
-        raise ValueError
+        raise InvalidInventory("nombre, estado o ruta no válidos")
+    for field, path in zip(("save_path", "content_path"), fields[2:]):
+        if path and (not _is_absolute_path(path) or _has_parent_reference(path)):
+            raise InvalidInventory(f"{field} no es una ruta absoluta segura")
     progress = row.get("progress")
     if progress is not None and (type(progress) not in (int, float) or not 0 <= progress <= 1):
-        raise ValueError
+        raise InvalidInventory("progress inválido")
     files = row.get("files")
     if files is not None:
         if not isinstance(files, list):
-            raise ValueError
-        files = json.dumps([_file_metadata(item) for item in files])
+            raise InvalidInventory("files no es una lista")
+        try:
+            files = json.dumps([_file_metadata(item) for item in files])
+        except ValueError:
+            raise InvalidInventory("nombre o tamaño inválido en files") from None
     return key, v1, v2, fields[0], fields[1], progress, fields[2], fields[3], files
 
 
@@ -145,15 +155,18 @@ def remote_entries(rows):
     entries = []
     keys = set()
     families = set()
-    for row in rows:
-        entry = _remote(row)
+    for number, row in enumerate(rows, 1):
+        try:
+            entry = _remote(row)
+        except InvalidInventory as exc:
+            raise InvalidInventory(f"fila {number}: {exc}") from None
         if entry[0] in keys:
-            raise ValueError
+            raise InvalidInventory(f"fila {number}: hash duplicado")
         keys.add(entry[0])
         for identity in entry[1:3]:
             if identity:
                 if identity in families:
-                    raise ValueError
+                    raise InvalidInventory(f"fila {number}: identidad completa duplicada")
                 families.add(identity)
         entries.append(entry)
     return entries

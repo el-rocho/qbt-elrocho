@@ -16,6 +16,19 @@ class SyncTests(unittest.TestCase):
         self.client.torrents_info.side_effect = answers
         return synchronize(self.client, cancelled)
 
+    def test_hybrid_id_must_match_one_declared_family(self):
+        row = dict(self.first, infohash_v1="a" * 40, infohash_v2="b" * 64)
+        for key in ("a" * 40, "B" * 40):
+            rows = [dict(row, hash=key)]
+            self.assertEqual(self.run_sync(rows, rows)[0]["hash"], key)
+        with self.assertRaisesRegex(QBittorrentError, "listado inicial.*fila 2.*hash"):
+            self.run_sync([self.first, dict(row, hash="c" * 40)])
+
+    def test_invalid_detail_reports_stage_and_field_without_private_data(self):
+        with self.assertRaisesRegex(QBittorrentError, "manifiestos.*fila 1.*save_path") as ctx:
+            self.run_sync([self.first], [dict(self.first, save_path="../privado")])
+        self.assertNotIn("privado", str(ctx.exception))
+
     def test_bad_identity_stops_before_details(self):
         for rows in ([self.first, self.first], [dict(self.first, hash="z" * 40)],
                      [dict(self.first, save_path="/a/../b")], [{}]):

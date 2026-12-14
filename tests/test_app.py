@@ -901,6 +901,32 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn("Bajas: 1", refresh([]))
         self.assertEqual(cache.load(self.base_url).rows, [])
 
+    def test_startup_hybrid_with_truncated_v2_id(self):
+        self.set_directories([])
+        v1, v2 = "a" * 40, "b" * 64
+        rows = [dict(name="Simple", hash="c" * 40, infohash_v2=""),
+                dict(name="Híbrido", hash=v2[:40], infohash_v1=v1, infohash_v2=v2)]
+        self.route(self.TORRENTS_PATH, json.dumps(rows))
+        self.route(self.MANIFEST_PATH, json.dumps([
+            dict(row, files=[dict(name="demo", size=1)]) for row in rows]))
+        self.window.startup_query()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=15))
+        self.assertIn("Altas: 2", self.window.torrents_status_label.text())
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        cache = catalog.inventory
+        self.assertEqual(cache.match(self.base_url, v1, None), v2[:40])
+        self.assertEqual(cache.match(self.base_url, None, v2), v2[:40])
+        self.assertIsNone(cache.match(self.base_url, v2[:40], None))
+        before = cache.load(self.base_url)
+        self.route(self.TORRENTS_PATH, json.dumps([dict(rows[1], hash="d" * 40)]))
+        self.window.refresh_all()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=15))
+        after = cache.load(self.base_url)
+        self.assertEqual(after.rows, before.rows)
+        self.assertEqual(after.succeeded_at, before.succeeded_at)
+        self.assertFalse(self.window.local_group._remote_checked)
+
     def test_inventory_more_than_2000_over_http_rechecks_set(self):
         self.set_directories([])
         rows = [dict(name=f"Demo {n}", hash=f"{n:040x}") for n in range(1, 2002)]
