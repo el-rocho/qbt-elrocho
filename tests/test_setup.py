@@ -74,7 +74,7 @@ class SetupTests(unittest.TestCase):
         tabs.setCurrentIndex(0)
         dialog.url_edit.setText(b)
         tabs.setCurrentIndex(1)
-        dialog.startup_check.setChecked(False)
+        self.assertFalse(dialog.startup_check.isEnabled())
         tabs.setCurrentIndex(2)
         editor = dialog.directory_editor
         self.assertTrue(tabs.widget(2).isAncestorOf(editor.table))
@@ -86,7 +86,7 @@ class SetupTests(unittest.TestCase):
         store.assert_called_once()
         config = load(self.path)
         self.assertEqual(config.base_url, b)
-        self.assertFalse(config.query_on_startup)
+        self.assertTrue(config.query_on_startup)
         self.assertEqual(config.directories, (old, DirectoryConfig("/new", "Serie", b, True)))
         self.assertEqual(window.directory_tabs.count(), 1)
 
@@ -242,28 +242,28 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(dialog.isVisible())
         self.assertIn("control", dialog.status_label.text())
 
-    def test_save_local_and_disabled_autoquery_survive_edits_and_reopen(self):
+    def test_connected_autoquery_survives_edits_and_reopen(self):
         window = self.window()
         window.startup_query()
         dialog = window._setup_dialog
         dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("local"))
         dialog.url_edit.setText("http://localhost:8080")
-        dialog.startup_check.setChecked(False)
+        self.assertFalse(dialog.startup_check.isEnabled())
         dialog.save_button.click()
         saved = load(self.path)
         self.assertEqual(saved.base_url, "http://localhost:8080")
         self.assertEqual(saved.directories, ())
         self.assertTrue(saved.setup_completed)
-        self.assertFalse(saved.query_on_startup)
+        self.assertTrue(saved.query_on_startup)
         window.url_edit.setText("http://localhost:9090")
-        self.assertFalse(load(self.path).query_on_startup)
+        self.assertTrue(load(self.path).query_on_startup)
         window.directory_config_button.click()
         dialog = window._setup_dialog
         dialog.tabs.setCurrentIndex(2)
         dialog.directory_editor._append_row("/library", "Libro")
         dialog.save_button.click()
         saved = load(self.path)
-        self.assertFalse(saved.query_on_startup)
+        self.assertTrue(saved.query_on_startup)
         self.assertTrue(saved.setup_completed)
         self.assertEqual(
             saved.directories,
@@ -271,9 +271,9 @@ class SetupTests(unittest.TestCase):
         )
         window.close()
         reopened = self.window()
-        with mock.patch("qbt.app.QBittorrentClient") as client:
+        with mock.patch.object(reopened, "_run_batch") as batch:
             reopened.startup_query()
-        client.assert_not_called()
+        batch.assert_called_once()
         self.assertIsNone(reopened._setup_dialog)
         self.assertTrue(reopened.refresh_button.isEnabled())
 

@@ -2666,7 +2666,7 @@ class LocalReviewPanel(QGroupBox):
     ) -> None:
         """Registra la última consulta remota del servidor activo.
 
-        Solo una lista completa (no ``None``, dentro del límite de 2000 y
+        Solo una lista completa (no ``None``, dentro de ``MAX_REMOTE_TORRENTS`` y
         marcada como fiable) puede demostrar presencia o ausencia. La lista se
         usa además como evidencia para las revisiones nuevas y se descarta al
         cambiar de servidor. En identidades enviadas, una coincidencia completa

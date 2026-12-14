@@ -160,7 +160,7 @@ class CatalogSyncTests(unittest.TestCase):
     def test_partial_or_oversized_snapshot_never_updates_saved_locations(self):
         self.group.set_remote_torrents([self.remote()], reliable=False)
         self.assertEqual(self.saved().destination, self.original.destination)
-        fillers = [{"hash": f"{i:040x}", "name": "DEMO"} for i in range(2000)]
+        fillers = [{"hash": f"{i:040x}", "name": "DEMO"} for i in range(10000)]
         self.window._fill_torrents([self.remote(), *fillers])
         self.assertEqual(self.saved().destination, self.original.destination)
         self.assertEqual(self.group.status(self.saved()), "Sin comprobar")

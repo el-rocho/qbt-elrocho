@@ -138,6 +138,27 @@ def _remote(row):
     return key, v1, v2, fields[0], fields[1], progress, fields[2], fields[3], files
 
 
+def remote_entries(rows):
+    """Valida la fotografía completa antes de permitir cualquier baja."""
+    if not isinstance(rows, list) or len(rows) > MAX_REMOTE_TORRENTS:
+        raise ValueError
+    entries = []
+    keys = set()
+    families = set()
+    for row in rows:
+        entry = _remote(row)
+        if entry[0] in keys:
+            raise ValueError
+        keys.add(entry[0])
+        for identity in entry[1:3]:
+            if identity:
+                if identity in families:
+                    raise ValueError
+                families.add(identity)
+        entries.append(entry)
+    return entries
+
+
 def _file_metadata(item):
     if not isinstance(item, dict) or not isinstance(item.get("name"), str):
         raise ValueError
@@ -177,6 +198,28 @@ class Inventory:
                           attempted_at=excluded.attempted_at, coverage=excluded.coverage,
                           failure=excluded.failure""",
                        (server, root, at or _timestamp(), coverage, reason))
+
+    def publish(self, server, rows):
+        db = self._connection(server)
+        entries = remote_entries(rows)
+        current = {row[0]: row[1:] for row in entries}
+        with self.catalog.batch():
+            previous = {row[1]: tuple(row[2:]) for row in db.execute(
+                "SELECT * FROM remote_torrents WHERE server=?", (server,))}
+            added = current.keys() - previous.keys()
+            removed = previous.keys() - current.keys()
+            changed = {key for key in current.keys() & previous.keys()
+                       if current[key] != previous[key]}
+            db.executemany("DELETE FROM remote_torrents WHERE server=? AND hash=?",
+                           ((server, key) for key in removed | changed))
+            db.executemany("DELETE FROM content_links WHERE server=? AND hash=?",
+                           ((server, key) for key in removed))
+            db.executemany("INSERT INTO remote_torrents VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           ((server, *row) for row in entries if row[0] in added or row[0] in changed))
+            at = _timestamp()
+            db.execute("INSERT OR REPLACE INTO inventory_sync VALUES (?,?,?,?,?,?)",
+                       (server, "", at, at, "complete", ""))
+        return at, len(added), len(changed), len(removed)
 
     def store(self, server, rows, root="", *, at=None):
         db = self._connection(server)
@@ -223,6 +266,14 @@ class Inventory:
             db.execute("INSERT OR REPLACE INTO inventory_sync VALUES (?,?,?,?,?,?)",
                        (server, root, at, at, "level" if root else "complete", ""))
         return True
+
+    def last_server(self, candidates):
+        """Último éxito solo entre las URL recordadas para este perfil."""
+        self.catalog._ensure_open()
+        rows = self.catalog._conn.execute(
+            "SELECT server FROM inventory_sync WHERE root='' AND succeeded_at IS NOT NULL "
+            "ORDER BY succeeded_at DESC, server")
+        return next((row[0] for row in rows if row[0] in candidates), None)
 
     def load(self, server, root=""):
         db = self._connection(server)

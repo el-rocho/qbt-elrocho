@@ -221,14 +221,42 @@ class InventoryTests(unittest.TestCase):
             window._on_success(1, "torrents", [])
             self.assertEqual(window.torrents_table.rowCount(), 1)
             window._active_server = A
-            window._on_success(1, "torrents", [dict(hash=V1, name="Actual")])
-            window._finish_review(A, [], [dict(self.row, name="Actual")], {}, ("/media",), True, {})
+            window._batch = True
+            window._on_success(1, "torrents", [dict(self.row, name="Actual")])
+            window._batch = False
+            window._finish_review(A, [], [dict(self.row, name="Solo revisión")], {}, ("/media",), True, {})
         finally:
             window.close()
             app.processEvents()
         with closing(Catalog(self.path)) as cat:
             self.assertEqual(cat.inventory.load(A).rows[0]["name"], "Actual")
             self.assertEqual(cat.inventory.load(A).rows[0]["files"], self.row["files"])
+
+    def test_offline_startup_displays_last_known_server_without_authorizing_it(self):
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication
+        from qbt.config import AppConfig, save
+        from qbt.app import MainWindow
+        app = QApplication.instance() or QApplication([])
+        with closing(Catalog(self.path)) as cat:
+            cat.inventory.store(A, [self.row], at=STAMP)
+            cat.inventory.store(B, [dict(self.row, name="Distinto")])
+        save(AppConfig(connection_mode="offline", setup_completed=True, remote_url=A),
+             self.path.with_suffix(".json"))
+        settings = QSettings(str(self.path.with_suffix(".ini")), QSettings.Format.IniFormat)
+        with patch("qbt.app.QBittorrentClient") as client:
+            window = MainWindow(settings=settings, catalog_path=self.path)
+            try:
+                window.startup_query()
+                client.assert_not_called()
+                self.assertEqual(window.torrents_table.rowCount(), 1)
+                self.assertIn(A, window.torrents_status_label.text())
+                self.assertIn("Sin conexión", window.torrents_status_label.text())
+                self.assertFalse(window.local_group._remote_checked)
+                self.assertEqual(window._current_server(), "")
+            finally:
+                window.close()
+                app.processEvents()
 
     def test_incomplete_or_conflicting_refresh_cannot_replace_rows(self):
         with closing(Catalog(self.path)) as cat:

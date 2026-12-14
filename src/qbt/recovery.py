@@ -75,8 +75,8 @@ def _complete_snapshot(client) -> tuple[list[dict], list[tuple[dict, dict[str, s
     al menos un hash completo. Una entrada sin identidad podría ser el torrent
     buscado y, por tanto, impide afirmar que no está. También se rechaza
     cualquier hash declarado con longitud distinta de la esperada: un valor
-    truncado no identifica y podría ocultar una coincidencia. El límite de 2000
-    entradas se comprueba aquí aunque el cliente use otro configurado.
+    truncado no identifica y podría ocultar una coincidencia. Se comprueba
+    ``MAX_REMOTE_TORRENTS`` aunque el cliente use otro límite configurado.
     """
     torrents = client.torrents_info(include_files=False)
     if not isinstance(torrents, list):
@@ -167,7 +167,7 @@ def check_absent(client, record) -> None:
     Realiza una consulta fresca a ``torrents/info`` (sin caché) y devuelve
     ``None`` solo si la fotografía completa demuestra la ausencia. Lanza
     ``QBittorrentError`` si el registro no tiene una identidad completa, si la
-    consulta falla, si supera 2000 entradas, si alguna entrada no declara
+    consulta falla, si supera ``MAX_REMOTE_TORRENTS``, si alguna entrada no declara
     identidad, si la identidad está presente, si hay un conflicto entre hashes
     o si un hash genérico truncado deja la ausencia en duda. Un fallo de red
     nunca se interpreta como ausencia.

@@ -2476,7 +2476,7 @@ class LocalReviewTests(unittest.TestCase):
         window.local_group.refresh()
         identity = read_torrent(source)
         torrents = [{"name": "DEMO", "hash": identity.info_hash_v1}]
-        torrents += [{"name": f"Relleno {i}", "hash": f"{i:040x}"} for i in range(2000)]
+        torrents += [{"name": f"Relleno {i}", "hash": f"{i:040x}"} for i in range(10000)]
         window.local_group.set_remote_torrents(torrents)
         self.assertEqual(self._status_text(window), "Sin comprobar")
 

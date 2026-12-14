@@ -18,7 +18,7 @@ UNCHECKED = "Sin comprobar"
 
 # Límite de entradas de una respuesta remota (torrents/info). Una lista mayor no
 # se considera una fotografía completa y, por tanto, no puede demostrar ausencia.
-MAX_REMOTE_TORRENTS = 2_000
+MAX_REMOTE_TORRENTS = 10_000
 
 _HEX_V1 = re.compile(r"[0-9a-f]{40}")
 _HEX_V2 = re.compile(r"[0-9a-f]{64}")

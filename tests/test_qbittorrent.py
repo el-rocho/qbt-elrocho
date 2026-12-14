@@ -280,9 +280,9 @@ class QBittorrentClientTests(unittest.TestCase):
     def test_torrent_entry_limit_is_not_relaxed_by_the_larger_byte_budget(self):
         self.route(
             "/api/v2/torrents/info?includeFiles=true",
-            json.dumps([{"name": f"DEMO {i}", "hash": f"{i:040x}"} for i in range(2001)]),
+            json.dumps([{"name": f"DEMO {i}", "hash": f"{i:040x}"} for i in range(10001)]),
         )
-        with self.assertRaisesRegex(QBittorrentError, "límite de 2000 entradas"):
+        with self.assertRaisesRegex(QBittorrentError, "límite de 10000 entradas"):
             QBittorrentClient(self.base_url).torrents_info(include_files=True)
 
     def test_entry_limit_is_enforced(self):

@@ -26,7 +26,7 @@ Para conectar necesitas qBittorrent con su interfaz web (WebUI) activada y acces
 1. Pulsa **Configurar** en la barra superior. En **qBitTorrent**, elige si qBittorrent está en este ordenador o en otro. También puedes continuar sin conexión.
 2. Introduce la dirección de la interfaz web de qBittorrent.
 3. Si utiliza usuario y contraseña, marca la opción correspondiente, introdúcelos y pulsa **Comprobar acceso y funciones**.
-4. En **Copia seguridad** puedes marcar **Consultar/Actualizar al inicio** y crear o restaurar una copia de los datos guardados.
+4. En **Copia seguridad** puedes crear o restaurar una copia. **Consultar/Actualizar al inicio** indica el modo: la consulta es automática con conexión. Elige **Sin conexión** para ver la última lectura guardada sin consultar el servidor.
 5. En **Carpetas descarga**, añade las rutas del servidor y asigna un tipo a cada una. Pulsa **Guardar** para aplicar las tres pestañas juntas. **Cerrar** descarta los cambios sin guardar.
 
 La ventana inicial permite elegir el modo de conexión, comprobar el acceso y guardar la configuración. La dirección del servidor de la captura se ha sustituido por un ejemplo; no se muestran credenciales. La captura corresponde a la interfaz anterior: el botón para cerrar sin guardar ahora se llama **Cerrar**. **Forzar inicio** está en la barra de acciones de la revisión local, junto a **Enviar a qBitTorrent**; está desactivado por defecto y permanece como se haya dejado hasta que lo cambies.
@@ -65,14 +65,14 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión 0.2.18.** Al abrir la aplicación, la última lectura guardada del
+**Versión 0.2.19.** Al abrir la aplicación, la última lectura guardada del
 servidor activo aparece con su fecha y el aviso «pendiente de actualizar». Es una
 referencia histórica, no una comprobación para enviar. Si falla la consulta,
 se conserva la última lectura válida.
 
 Antes de actualizar, crea una copia de seguridad. Al migrar el catálogo de v6
 a v7 se guarda además una copia automática del catálogo junto al original.
-Para volver a la versión anterior necesitarás la copia v6.
+Para volver a v0.2.17 necesitarás la copia v6. La v0.2.18 ya utiliza v7.
 
 Pulsa **Actualizar**, en la barra de acciones de la revisión
 local. Una sola consulta de solo lectura actualiza la lista de torrents y el
@@ -133,6 +133,10 @@ La copia puede contener rutas y direcciones personales. La configuración se cop
 
 ## Límites y más información
 
-La consulta de torrents admite hasta **2.000 torrents y 32 MB por respuesta**, incluidos sus metadatos de archivos. Se consulta el inventario del servidor, no solo los `.torrent` de la lista local. Si se supera un límite, no se usa una lista recortada para comprobar ausencias ni enviar. Las demás respuestas conservan el límite de 2 MB. La consulta de carpetas depende de la versión de qBittorrent y de sus permisos.
+**Desde v0.2.19:** al iniciar con conexión o pulsar **Actualizar** se sincroniza el inventario del servidor y se muestran altas, cambios y bajas. Al añadir originales se reutiliza la consulta de la sesión; todavía se leen las carpetas y antes de enviar se vuelve a comprobar el servidor.
+
+Si falla la consulta, **Añadir** no la repite. Pulsa **Actualizar** para volver a comprobar duplicados y destinos en el servidor.
+
+La consulta admite hasta **10.000 torrents** (2.000 en v0.2.18) y 32 MB por respuesta. Los listados de archivos se solicitan en grupos de hasta 50 torrents, con un límite conjunto de 64 MB de metadatos de archivos. Si se supera un límite, se conserva la última lectura válida y no se usa una lista recortada para comprobar ausencias ni enviar. Las demás respuestas conservan el límite de 2 MB. La consulta de carpetas depende de la versión de qBittorrent y de sus permisos.
 
 Consulta la [guía de instalación y configuración](docs/configuracion.md) para conocer los requisitos, opciones avanzadas, compatibilidad, límites y solución de problemas.

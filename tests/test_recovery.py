@@ -186,15 +186,15 @@ class CheckAbsentTests(RecoveryTestCase):
             check_absent(client, self.record)
         self.assertIn("incompleta", str(caught.exception).lower())
 
-    def test_rejects_snapshot_over_2000_entries(self):
+    def test_rejects_snapshot_over_10000_entries(self):
         v1 = self.record.info_hash_v1
         snapshot = [generic_entry(v1)] + [
-            entry("a" * 40) for _ in range(2000)
+            entry("a" * 40) for _ in range(10000)
         ]
         client = self.client([snapshot])
         with self.assertRaises(QBittorrentError) as caught:
             check_absent(client, self.record)
-        self.assertIn("2000", str(caught.exception))
+        self.assertIn("10000", str(caught.exception))
         self.assertEqual(client.info_calls, 1)
 
     def test_rejects_truncated_record_hash(self):

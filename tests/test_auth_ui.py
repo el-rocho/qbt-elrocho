@@ -46,7 +46,8 @@ class _AuthHandler(BaseHTTPRequestHandler):
         routes = {
             "/proxy/api/v2/app/version": b"v5.3.0",
             "/proxy/api/v2/app/webapiVersion": self.server.api_version,
-            "/proxy/api/v2/torrents/info?includeFiles=false": b'[{"name":"DEMO torrent"}]',
+            "/proxy/api/v2/torrents/info?includeFiles=false": b'[{"name":"DEMO torrent","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]',
+            "/proxy/api/v2/torrents/info?includeFiles=true": b'[{"name":"DEMO torrent","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]',
             "/proxy/api/v2/app/getDirectoryContent?dirPath=%2Flibrary&withMetadata=true": b'[]',
         }
         body = routes.get(self.path)
@@ -311,7 +312,7 @@ class AuthUiTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertEqual(self.window.torrents_table.rowCount(), 1)
         self.assertIn("/library", self.window._directory_cache)
-        self.assertEqual(len(self.server.requests), before + 2)
+        self.assertEqual(len(self.server.requests), before + 3)
         self.assertTrue(all(cookie == "SID=demo-session" for _, _, cookie in self.server.requests[before:]))
         self.warning.assert_not_called()
         self.information.assert_called_once()

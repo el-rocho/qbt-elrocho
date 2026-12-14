@@ -73,7 +73,7 @@ deshabilitados hasta que confirme una conexión.
    sugerencias: no son direcciones detectadas ni garantizan que el servicio esté
    disponible. En otro equipo, sustituya la X de `192.168.0.X` por la dirección
    real del ordenador o contenedor.
-3. Active o desactive **Consultar/Actualizar al inicio**. El botón **Registros** abre el
+3. **Consultar/Actualizar al inicio** refleja el modo elegido. Desde v0.2.19, la consulta es automática con conexión aunque la opción estuviera desactivada en v0.2.18. Elija **Sin conexión** para evitarla. El botón **Registros** abre el
    registro local de importaciones: no consulta la red, no guarda el borrador y
    sigue disponible en modo sin conexión.
 4. Pulse **Guardar**. Se conserva la configuración, sin lanzar el lote inicial en
@@ -289,7 +289,7 @@ Conserve la copia v6: la aplicación 0.2.17 no puede abrir el catálogo v7.
 El esquema 7 separa los torrents y los listados inmediatos por servidor. Al abrir
 o restaurar, la última lectura válida del servidor activo aparece fechada y
 pendiente de actualizar. No autoriza envíos. Una lectura fallida o ambigua no
-sustituye la última válida. Los límites son 2000 torrents y 20 000 entradas por
+sustituye la última válida. Los límites son 10 000 torrents y 20 000 entradas por
 listado de carpeta; un nombre no seguro impide guardar ese listado. No se infieren
 asociaciones entre archivos y torrents a partir de un listado sin identidades.
 
@@ -570,7 +570,7 @@ envío propio.
 Un envío correcto deja la fila en **Sin comprobar** hasta que se consulte de
 nuevo: el `POST` no demuestra por sí solo que el torrent esté presente ni cuál
 es su identidad resultante. En una revisión enviada, una consulta fallida o
-cancelada, una respuesta con más de **2 000 torrents** o una identidad
+cancelada, una respuesta con más de **10 000 torrents** o una identidad
 incompleta tampoco demuestran ausencia; en esos casos el estado sigue o vuelve a
 **Sin comprobar**. Para ampliar ese límite hará falta una versión posterior.
 
@@ -693,7 +693,7 @@ de M» resume cuántas revisiones del servidor activo cumplen los filtros.
   sin comprobar» corresponden a «Enviado · presente», «Enviado · ausente» y
   «Sin comprobar», y «En servidor (no enviado)» equivale a «Presente en
   servidor». No cambia el cálculo: una consulta fallida, cancelada, incompleta
-  o con más de 2 000 entradas deja «Sin comprobar», nunca «Enviado · ausente».
+  o con más de 10 000 entradas deja «Sin comprobar», nunca «Enviado · ausente».
   La presencia se refiere solo a registros incorporados y a la coincidencia
   exacta de su identidad con la consulta remota; no convierte los torrents del
   servidor en filas locales. Si un envío quedó sin historial, la columna añade
@@ -993,7 +993,7 @@ su catálogo sin revisar rutas y metadatos personales.
   consulta todos los torrents del servidor con los archivos que contienen, no
   solo los `.torrent` de la lista local. Por eso puede fallar aunque haya pocas
   revisiones y la prueba de conexión funcione: esa prueba solo lee la versión.
-  La consulta de torrents admite hasta 32 MB y 2 000 torrents; las demás
+  La consulta de torrents admite hasta 32 MB por respuesta y 10 000 torrents; las demás
   respuestas conservan el límite de 2 MB. Si el mensaje todavía indica
   `2000000 bytes` para `torrents/info`, esa instalación no contiene la corrección.
   No borre el catálogo ni cambie permisos o credenciales por ese error. Superar

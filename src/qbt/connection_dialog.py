@@ -115,7 +115,8 @@ class ConnectionDialog(QDialog):
         layout.addWidget(self.access_button)
         startup_row = QHBoxLayout()
         self.startup_check = QCheckBox("Consultar/Actualizar al inicio")
-        self.startup_check.setChecked(config.query_on_startup)
+        self.startup_check.setEnabled(False)
+        self.startup_check.setToolTip("Automático con conexión. Para no consultar, elija Sin conexión.")
         startup_row.addWidget(self.startup_check)
         startup_row.addStretch(1)
         backup_layout.addLayout(startup_row)
@@ -321,7 +322,7 @@ class ConnectionDialog(QDialog):
     def _update_mode(self):
         offline = self.mode_combo.currentData() == "offline"
         self.url_edit.setEnabled(not self._busy and not offline)
-        self.startup_check.setEnabled(not self._busy and not offline)
+        self.startup_check.setChecked(not offline)
         self.access_button.setEnabled(not self._busy and not offline)
         # El registro es local y debe seguir disponible sin conexión (y
         # mientras una consulta está en curso, pues no altera nada).

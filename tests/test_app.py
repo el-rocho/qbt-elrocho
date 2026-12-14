@@ -488,10 +488,11 @@ class MainWindowTests(unittest.TestCase):
         self.window._restore_column_widths()
 
     TORRENTS_PATH = "/api/v2/torrents/info?includeFiles=false"
+    MANIFEST_PATH = "/api/v2/torrents/info?includeFiles=true"
     TORRENTS_BODY = json.dumps([
-        {"hash": "a", "name": "Pelicula A", "state": "downloading", "progress": 0.5,
+        {"hash": "a" * 40, "name": "Pelicula A", "state": "downloading", "progress": 0.5,
          "save_path": "/mnt/descargas/peliculas"},
-        {"hash": "b", "name": "Serie B", "state": "pausedUP", "progress": 1.0,
+        {"hash": "b" * 40, "name": "Serie B", "state": "pausedUP", "progress": 1.0,
          "save_path": "/mnt/descargas/series"},
     ])
 
@@ -861,14 +862,71 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn("padding: 8px 20px", config_style)
         self.assertEqual(config_style, self.window.send_button.styleSheet())
 
+    def test_inventory_startup_and_refresh_publish_only_complete_sets(self):
+        self.set_directories([])
+        self.window._app_config = replace(self.window._app_config, query_on_startup=False)
+        catalog = self.window.local_group._catalog
+        assert catalog is not None
+        cache = catalog.inventory
+        rows = [dict(name="Externo", hash="a" * 40, save_path="/a", state="moving")]
+        details = "/api/v2/torrents/info?includeFiles=true"
+
+        def refresh(data, *, startup=False, files=True):
+            self.route(self.TORRENTS_PATH, json.dumps(data))
+            self.route(details, json.dumps([dict(r, files=[dict(name="x", size=1)])
+                                            if files else r for r in data]))
+            if startup:
+                self.window.startup_query()
+            else:
+                self.window.refresh_button.click()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+            return self.window.torrents_status_label.text()
+
+        self.assertIn("Altas: 1", refresh(rows, startup=True))
+        self.assertEqual([r["path"] for r in self.requests()], [self.TORRENTS_PATH, details])
+        self.assertEqual(cache.load(self.base_url).rows[0]["files"], [dict(name="x", size=1)])
+        self.assertIn("Altas: 0 · Cambios: 0 · Bajas: 0", refresh(rows))
+        rows[0].update(name="Final", save_path="/b", state="uploading")
+        self.assertIn("Cambios: 1", refresh(rows))
+        self.assertIn("manifiesto", refresh(rows, files=False))
+        last = cache.load(self.base_url)
+        self.assertIsNone(last.rows[0]["files"])
+        self.assertEqual(last.rows[0]["save_path"], "/b")
+        self.assertEqual(self.window.local_group._visible_records(), [])
+        refresh([dict(hash="mal", name="Falso")])
+        item = self.window.torrents_table.item(0, 0)
+        assert item is not None
+        self.assertEqual(item.text(), "Final")
+        self.assertEqual(cache.load(self.base_url).succeeded_at, last.succeeded_at)
+        self.assertIn("Bajas: 1", refresh([]))
+        self.assertEqual(cache.load(self.base_url).rows, [])
+
+    def test_inventory_more_than_2000_over_http_rechecks_set(self):
+        self.set_directories([])
+        rows = [dict(name=f"Demo {n}", hash=f"{n:040x}") for n in range(1, 2002)]
+        self.route(self.TORRENTS_PATH, json.dumps(rows))
+        for start in range(0, len(rows), 50):
+            batch = rows[start:start + 50]
+            hashes = "%7C".join(r["hash"] for r in batch)
+            self.route("/api/v2/torrents/info?includeFiles=true&hashes=" + hashes,
+                       json.dumps([dict(r, files=[dict(name="demo", size=1)]) for r in batch]))
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        self.assertEqual(self.window.torrents_table.rowCount(), len(rows))
+        paths = [r["path"] for r in self.requests()]
+        self.assertEqual(paths.count(self.TORRENTS_PATH), 2)
+        self.assertEqual(len(paths), 43)
+        self.assertIn("Altas: 2001", self.window.torrents_status_label.text())
+
     def test_unified_refresh_queries_torrents_and_every_directory(self):
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        self.route(self.MANIFEST_PATH, self.TORRENTS_BODY)
         for path in DEFAULT_PATHS:
             self.route(self.dir_route(path), json.dumps(
                 [{"name": f"entrada-{path}", "type": "dir"}]
             ))
         self.window.refresh_button.click()
-        self.assertTrue(wait_until(lambda: not self.window.busy))
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=15))
         paths = [request["path"] for request in self.requests()]
         self.assertIn(self.TORRENTS_PATH, paths)
         for path in DEFAULT_PATHS:
@@ -881,11 +939,12 @@ class MainWindowTests(unittest.TestCase):
     def test_unified_refresh_still_works_without_configured_directories(self):
         self.set_directories([])
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        self.route(self.MANIFEST_PATH, self.TORRENTS_BODY)
         self.window.refresh_button.click()
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertEqual(
             [request["path"] for request in self.requests()],
-            [self.TORRENTS_PATH],
+            [self.TORRENTS_PATH, self.MANIFEST_PATH],
         )
         self.assertEqual(self.window.torrents_table.rowCount(), 2)
 
@@ -911,11 +970,12 @@ class MainWindowTests(unittest.TestCase):
         path = "/mnt/a"
         self.set_directories([DirectoryConfig(path, "Película")])
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        self.route(self.MANIFEST_PATH, self.TORRENTS_BODY)
         self.window._capabilities = SimpleNamespace(torrents=True, directories=False)
         self.window.refresh_all()
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertEqual(
-            [request["path"] for request in self.requests()], [self.TORRENTS_PATH]
+            [request["path"] for request in self.requests()], [self.TORRENTS_PATH, self.MANIFEST_PATH]
         )
         self.assertEqual(self.window.torrents_table.rowCount(), 2)
         self.error_dialog_mock.assert_not_called()
@@ -929,13 +989,14 @@ class MainWindowTests(unittest.TestCase):
         path = "/mnt/a"
         self.set_directories([DirectoryConfig(path, "Película")])
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        self.route(self.MANIFEST_PATH, self.TORRENTS_BODY)
         # La ruta de la carpeta no se registra: el servidor responde 404.
         self.assertIsNone(self.window._capabilities)
         self.window.refresh_all()
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertEqual(
             [request["path"] for request in self.requests()],
-            [self.TORRENTS_PATH, self.dir_route(path)],
+            [self.TORRENTS_PATH, self.MANIFEST_PATH, self.dir_route(path)],
         )
         self.assertEqual(self.window.torrents_table.rowCount(), 2)
         self.error_dialog_mock.assert_called_once()
@@ -1702,6 +1763,7 @@ class MainWindowTests(unittest.TestCase):
         path = "/mnt/a"
         self.set_directories([DirectoryConfig(path, "Película")])
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
+        self.route(self.MANIFEST_PATH, self.TORRENTS_BODY)
         self.route(self.dir_route(path), json.dumps([{"name": "Carpeta", "type": "dir"}]))
         self.window.startup_query()
         self.assertTrue(wait_until(lambda: not self.window.busy))
@@ -1891,7 +1953,7 @@ class MainWindowTests(unittest.TestCase):
     def test_add_button_runs_parallel_fresh_http_review_and_does_not_send(self):
         source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
-        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        self.window._fill_torrents([])
         for root in DEFAULT_PATHS:
             self.route(self.dir_route(root), json.dumps([
                 {"name": f"DEMO-{i}", "type": "dir"} for i in range(10)
@@ -1919,6 +1981,7 @@ class MainWindowTests(unittest.TestCase):
 
         with mock.patch.object(client, "directory_content", side_effect=observe):
             self._add_from_dialog(source)
+        self.assertFalse(any("torrents/info" in r["path"] for r in self.requests()))
         self.assertGreater(peak, 1)
         self.assertLessEqual(peak, 8)
         self.assertEqual(active, 0)
@@ -1969,7 +2032,7 @@ class MainWindowTests(unittest.TestCase):
         result = operation(client)
         self.assertGreater(client.peak, 1, "La revisión serializa todas las lecturas de carpetas")
         self.assertLessEqual(client.peak, 8)
-        self.assertTrue(client.include_files)
+        self.assertFalse(hasattr(client, "include_files"))
         self.assertCountEqual(client.calls, tree)
         self.assertEqual(len(client.calls), len(set(client.calls)))
         self.assertEqual(result[-1][str(source.resolve())], {expected})
@@ -2069,7 +2132,7 @@ class MainWindowTests(unittest.TestCase):
         original = panel._catalog.list_sends()
         panel._catalog.clear()
         panel.refresh()
-        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        self.window._fill_torrents([])
         for path in DEFAULT_PATHS:
             files = [{"type": "file", "name": name, "size": 1}]
             self.route(self.dir_route(path), json.dumps(files if path == "/library/movies" else []))
@@ -2090,7 +2153,7 @@ class MainWindowTests(unittest.TestCase):
     def test_add_scans_new_files_and_never_chooses_between_copies(self):
         source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
         make_torrent(source, name="Episode.mkv")
-        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        self.window._fill_torrents([])
         for path in DEFAULT_PATHS:
             self.route(self.dir_route(path), '[{"type":"file","name":"Episode.mkv","size":1}]')
         self._add_from_dialog(source)
@@ -2105,7 +2168,7 @@ class MainWindowTests(unittest.TestCase):
     def test_add_partial_inventory_does_not_guess_even_with_one_match(self):
         source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
         make_torrent(source, name="Episode.mkv")
-        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        self.window._fill_torrents([])
         self.route(self.dir_route("/library/series"), '[{"type":"file","name":"Episode.mkv","size":1}]')
         self._add_from_dialog(source)
         row = self.window.local_group._records[0]
@@ -2118,7 +2181,9 @@ class MainWindowTests(unittest.TestCase):
 
     def test_import_failure_relocks_previously_absent_record(self):
         original = self._select_audited()
-        self.route("/api/v2/torrents/info?includeFiles=true", "", status=500)
+        self.route(self.TORRENTS_PATH, "", status=500)
+        self.window.refresh_all()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=15))
         self._add_from_dialog(original[0].source)
         panel = self.window.local_group
         self.assertFalse(panel.included_records())
@@ -2129,9 +2194,11 @@ class MainWindowTests(unittest.TestCase):
 
     def test_import_ambiguous_remote_identity_keeps_recovery_locked(self):
         original = self._select_audited()
-        self.route("/api/v2/torrents/info?includeFiles=true", json.dumps([
+        self.route(self.TORRENTS_PATH, json.dumps([
             {"name": "Incompleto", "infohash_v1": "b" * 40, "infohash_v2": "bad"},
         ]))
+        self.window.refresh_all()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=15))
         self._add_from_dialog(original[0].source)
         panel = self.window.local_group
         self.assertEqual(panel.status(panel._records[0]), "Sin comprobar")
@@ -2140,7 +2207,7 @@ class MainWindowTests(unittest.TestCase):
     def test_automatic_suggestion_is_not_reused_when_file_disappears(self):
         source = Path(self.prefs.name) / "antiX.torrent"
         make_torrent(source, name="antiX.iso")
-        self.route("/api/v2/torrents/info?includeFiles=true", "[]")
+        self.window._fill_torrents([])
         for path in DEFAULT_PATHS:
             self.route(self.dir_route(path), "[]")
         route = self.dir_route("/library/movies")
@@ -2151,6 +2218,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(panel._records[0].included)
         panel._change(panel._records[0].source, included=True)
         self.route(route, "[]")
+        self.route(self.MANIFEST_PATH, "[]")
         with mock.patch("qbt.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
             self.window.send_button.click()
             self.assertTrue(wait_until(lambda: not self.window.busy))

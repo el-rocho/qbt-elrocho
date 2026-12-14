@@ -11,6 +11,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .status import MAX_REMOTE_TORRENTS
+
 # Las listas de torrents incluyen metadatos de todo el servidor y, durante la
 # revisión previa, los manifiestos de archivos. No caben necesariamente en el
 # presupuesto de las respuestas pequeñas (versión, login o directorios).
@@ -150,7 +152,7 @@ class QBittorrentClient:
         api_key: str | None = None,
         timeout: float = 8.0,
         max_response_bytes: int | None = None,
-        max_entries: int = MAX_ENTRIES,
+        max_entries: int | None = None,
     ) -> None:
         # timeout es el de urllib: inactividad por operación de socket, no un
         # plazo total para la consulta completa.
@@ -162,7 +164,8 @@ class QBittorrentClient:
         self.max_torrents_response_bytes = (
             MAX_TORRENTS_RESPONSE_BYTES if max_response_bytes is None else max_response_bytes
         )
-        self.max_entries = max_entries
+        self.max_entries = MAX_ENTRIES if max_entries is None else max_entries
+        self.max_torrents = MAX_REMOTE_TORRENTS if max_entries is None else max_entries
         # Sesión exclusivamente en memoria. Las lecturas paralelas solo
         # serializan las operaciones de cookies, nunca la espera de red.
         self._session_lock = threading.RLock()
@@ -357,9 +360,10 @@ class QBittorrentClient:
             raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}") from None
         if not isinstance(data, list):
             raise QBittorrentError(f"Respuesta no válida de qBitTorrent para {endpoint}: se esperaba una lista")
-        if len(data) > self.max_entries:
+        limit = self.max_torrents if endpoint == "torrents/info" else self.max_entries
+        if len(data) > limit:
             raise QBittorrentError(
-                f"La respuesta de {endpoint} supera el límite de {self.max_entries} entradas"
+                f"La respuesta de {endpoint} supera el límite de {limit} entradas"
             )
         return data
 
@@ -397,9 +401,13 @@ class QBittorrentClient:
             force_start=force_start,
         )
 
-    def torrents_info(self, include_files: bool = False) -> list[dict]:
+    def torrents_info(self, include_files: bool = False, *, hashes=None) -> list[dict]:
         endpoint = "torrents/info"
         params = {"includeFiles": str(include_files).lower()}
+        if hashes is not None:
+            if not hashes:
+                raise ValueError("El filtro necesita identificadores")
+            params["hashes"] = "|".join(hashes)
         entries = self._json_list(endpoint, params)
         for entry in entries:
             if not isinstance(entry, dict):

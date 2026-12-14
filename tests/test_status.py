@@ -59,8 +59,8 @@ class StatusTests(unittest.TestCase):
         self.assertFalse(remote_has_identity("c" * 40, None, torrents))
         self.assertFalse(remote_has_identity(v1[:39], None, torrents))
 
-    def test_remote_limit_is_two_thousand_entries(self):
-        self.assertEqual(MAX_REMOTE_TORRENTS, 2000)
+    def test_remote_limit_is_ten_thousand_entries(self):
+        self.assertEqual(MAX_REMOTE_TORRENTS, 10000)
 
     def test_generic_40_char_hash_is_not_promoted_to_v1_when_a_v2_is_declared(self):
         # qBittorrent puede devolver en «hash» un v2 truncado a 40 caracteres.
