@@ -136,10 +136,49 @@ class FreshSnapshotPreferenceTests(_WindowCase):
         self.assertEqual(self.saved().destination, "/library/series/vieja")
         self.assertEqual(self.observation(), "/library/series/vieja")
 
-    def test_moving_snapshot_is_ignored(self):
-        self._assert_snapshot_is_ignored([
-            self.remote("/library/series/moviendo", state="moving"),
-        ])
+    def test_moving_suspends_old_observation_until_stable_refresh(self):
+        self._observe_and_delete()
+        self.window._fill_torrents([self.remote(ROOT + "/temporal", state="moving")])
+        self.window.import_files([str(self.source)])
+        self.assertEqual(self.saved().destination, ROOT)
+        self.assertEqual(self.observation(), ROOT + "/vieja")
+        self.assertTrue(self.group._remote_present(self.saved()))
+        self.assertFalse(self.saved().included)
+        self.window._fill_torrents([self.remote(ROOT + "/final", state="uploading")])
+        self.assertEqual(self.saved().destination, ROOT + "/final")
+        self.assertEqual(self.saved().info_hash_v1, self.v1)
+        self.assertEqual(self.observation(), ROOT + "/final")
+        assert self.catalog is not None
+        self.assertEqual(len(self.catalog.list_records()), 1)
+
+    def test_moving_read_after_import_withdraws_previously_suggested_path(self):
+        self._observe_and_delete()
+        self.window.import_files([str(self.source)])
+        self.assertEqual(self.saved().destination, ROOT + "/vieja")
+        self.window._fill_torrents([self.remote(ROOT + "/temporal", state="moving")])
+        self.assertEqual(self.saved().destination, ROOT)
+        self.assertEqual(self.observation(), ROOT + "/vieja")
+        self.window._fill_torrents([self.remote(ROOT + "/final", state="uploading")])
+        self.assertEqual(self.saved().destination, ROOT + "/final")
+
+    def test_moving_survives_incomplete_refresh_until_verified_location(self):
+        assert self.v1 is not None
+        self.window._fill_torrents([self.remote(ROOT + "/temporal", state="moving")])
+        self.window._fill_torrents([self.remote(ROOT + "/dudosa", hash=self.v1[:39])])
+        self.assertIsNone(self.observation())
+        self.window._fill_torrents([self.remote(ROOT + "/final", state="uploading")])
+        self.assertEqual(self.saved().destination, ROOT + "/final")
+
+    def test_moving_does_not_reuse_catalog_or_overwrite_manual_choice(self):
+        self.group._change(self.record.source, destination=ROOT + "/elegida")
+        self.window._fill_torrents([self.remote(ROOT + "/temporal", state="moving")])
+        proposed = self.group._proposed_destination("Serie", self.record.title, 2)
+        self.assertNotEqual(proposed.destination, ROOT + "/elegida")
+        self.assertNotIn(ROOT + "/elegida", self.group._destination_options("Serie"))
+        self.window._fill_torrents([self.remote(ROOT + "/final", state="uploading")])
+        self.assertEqual(self.saved().destination, ROOT + "/elegida")
+        self.assertEqual(self.saved().confidence, "manual")
+        self.assertEqual(self.observation(), ROOT + "/final")
 
     def test_ambiguous_snapshot_is_ignored(self):
         self._assert_snapshot_is_ignored([

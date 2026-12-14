@@ -23,19 +23,19 @@ Para conectar necesitas qBittorrent con su interfaz web (WebUI) activada y acces
 
 ## Configuración inicial
 
-1. Abre **Configuración** y elige si qBittorrent está en este ordenador o en otro. También puedes continuar sin conexión.
+1. Pulsa **Configurar** en la barra superior. En **qBitTorrent**, elige si qBittorrent está en este ordenador o en otro. También puedes continuar sin conexión.
 2. Introduce la dirección de la interfaz web de qBittorrent.
 3. Si utiliza usuario y contraseña, marca la opción correspondiente, introdúcelos y pulsa **Comprobar acceso y funciones**.
-4. Pulsa **Guardar**.
-5. Pulsa **Configurar**, en la barra de acciones de la revisión local, en la parte superior de la ventana, y añade las carpetas de destino; asigna un tipo a cada una.
+4. En **Copia seguridad** puedes marcar **Consultar/Actualizar al inicio** y crear o restaurar una copia de los datos guardados.
+5. En **Carpetas descarga**, añade las rutas del servidor y asigna un tipo a cada una. Pulsa **Guardar** para aplicar las tres pestañas juntas. **Cerrar** descarta los cambios sin guardar.
 
 La ventana inicial permite elegir el modo de conexión, comprobar el acceso y guardar la configuración. La dirección del servidor de la captura se ha sustituido por un ejemplo; no se muestran credenciales. La captura corresponde a la interfaz anterior: el botón para cerrar sin guardar ahora se llama **Cerrar**. **Forzar inicio** está en la barra de acciones de la revisión local, junto a **Enviar a qBitTorrent**; está desactivado por defecto y permanece como se haya dejado hasta que lo cambies.
 
 ![Ventana de configuración inicial de qBittorrent; captura de la interfaz anterior, con el botón Cancelar (URL de ejemplo; sin credenciales)](docs/capturas/qbt_ui_configuracion_inicial.png)
 
-Puedes activar **Subcarpeta** en cada carpeta para proponer una carpeta con el título dentro de ella. La estructura propia del torrent o la configuración de qBittorrent también pueden añadir carpetas. El diálogo se abre con **Configurar**, en la barra de acciones de la revisión local.
+Puedes activar **Subcarpeta** en cada carpeta para proponer una carpeta con el título dentro de ella. La estructura propia del torrent o la configuración de qBittorrent también pueden añadir carpetas. La tabla de rutas está en **Configurar → Carpetas descarga**.
 
-![Ventana Configurar directorios de descarga abierta con Configurar, con la cabecera visible y las rutas por tipo (dirección del servidor anonimizada)](docs/capturas/qbt_ui_catalogo_directorio.png)
+![Captura anterior a la unificación de Configurar, con la cabecera visible y las rutas por tipo (dirección del servidor anonimizada)](docs/capturas/qbt_ui_catalogo_directorio.png)
 
 *Las rutas son ejemplos: deben pertenecer al equipo o contenedor donde se ejecuta qBittorrent.*
 
@@ -45,7 +45,7 @@ Las rutas de destino son las del equipo donde se ejecuta qBittorrent, no necesar
 
 1. Descarga los archivos `.torrent` como haces normalmente.
 2. Pulsa **Actualizar**, en la barra de acciones de la revisión local, para consultar los torrents y el nivel inmediato de todas las carpetas configuradas del servidor.
-3. Pulsa **Añadir archivos .torrent** y selecciona los que quieras gestionar.
+3. Pulsa **Añadir archivos .torrent** y selecciona los que quieras gestionar. En lotes grandes espera a que termine «Actualizando el catálogo local…» antes de continuar.
 4. Revisa el título, el tipo, la temporada y el destino; corrígelos si es necesario.
 5. Marca **Incluir** en los torrents que quieras enviar.
 6. Si lo necesitas, activa o desactiva **Forzar inicio (F)** en esa misma barra, junto a **Enviar a qBitTorrent**; la aplicación recuerda ese estado hasta que lo cambies.
@@ -65,7 +65,7 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión 0.2.15.** Pulsa **Actualizar**, en la barra de acciones de la revisión
+**Versión 0.2.16.** Pulsa **Actualizar**, en la barra de acciones de la revisión
 local. Una sola consulta de solo lectura actualiza la lista de torrents y el
 nivel inmediato de todas las carpetas configuradas del servidor activo; también
 actualiza la ubicación que qBittorrent declara para los torrents enviados. La
@@ -106,7 +106,7 @@ Esta pestaña permite revisar el contenido de cada carpeta de descarga configura
 
 ## Copias de seguridad
 
-En **Configuración**, pulsa **Crear copia** y elige dónde guardarla. La copia contiene la configuración y el catálogo local disponibles, incluidas las revisiones, el historial de envíos y las últimas ubicaciones observadas. **No incluye los archivos `.torrent`, las descargas ni el registro de importaciones**: guárdalos por separado si los necesitas.
+En **Configurar → Copia seguridad**, pulsa **Crear copia** y elige dónde guardarla. La copia contiene la configuración y el catálogo local disponibles, incluidas las revisiones, el historial de envíos y las últimas ubicaciones observadas. **No incluye los archivos `.torrent`, las descargas ni el registro de importaciones**: guárdalos por separado si los necesitas.
 
 Para recuperarla, pulsa **Restaurar copia**, selecciona la carpeta de la copia y revisa la confirmación. Cierra las demás versiones o programas que accedan a esos datos. La aplicación se cerrará y aplicará la restauración al volver a abrirla, conservando una copia previa. Si falta algún componente en la copia, ese componente no se sustituye.
 

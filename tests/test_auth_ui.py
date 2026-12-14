@@ -184,6 +184,28 @@ class AuthUiTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertIn("2.16.2", self.dialog.status_label.text())
 
+    def test_folder_browser_uses_only_the_verified_draft_session(self):
+        self.login()
+        dialog = self.dialog
+        dialog.tabs.setCurrentIndex(2)
+        client = self.window._setup_client
+        active = self.window._client
+        with mock.patch.object(self.window, "_browse_with_client", return_value="/series") as browse:
+            dialog.directory_editor.add_button.click()
+            browse.assert_called_once_with(client, dialog, "")
+            self.assertIs(self.window._client, active)
+            self.assertTrue(client.authenticated)
+            dialog.tabs.setCurrentIndex(0)
+            dialog.url_edit.setText("http://other")
+            self.assertFalse(client.authenticated)
+            dialog.tabs.setCurrentIndex(2)
+            self.assertEqual(dialog.tabs.currentIndex(), 0)
+            self.assertIn("otro servidor", dialog.status_label.text())
+            dialog.save_button.click()
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse((self.root / "settings.json").exists())
+            self.assertEqual(browse.call_count, 1)
+
     def test_anonymous_server_still_works_and_can_check_capabilities(self):
         self.server.requires_auth = False
         self.dialog.url_edit.setText(self.url)
@@ -249,7 +271,7 @@ class AuthUiTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertFalse(client.authenticated)
         self.assertEqual(len(self.server.requests), before + 1)
-        self.assertIn("Configuración", self.window.connection_label.text())
+        self.assertIn("Configurar", self.window.connection_label.text())
         self.assertEqual(self.window.torrents_table.rowCount(), 0)
         self.assertIsNone(self.window._capabilities)
 
@@ -259,7 +281,7 @@ class AuthUiTests(unittest.TestCase):
         self.server.expired = True
         self.window.query_version()
         self.assertTrue(wait_until(lambda: not self.window.busy))
-        self.assertIn("Configuración", self.window.connection_label.text())
+        self.assertIn("Configurar", self.window.connection_label.text())
 
     def test_saving_offline_forgets_session_without_network_logout(self):
         self.login()

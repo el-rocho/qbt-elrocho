@@ -47,8 +47,11 @@ class DirectoryConfigDialog(QDialog):
         browser_opener=None,
         subfolders=None,
         server: str = "",
+        *, embedded: bool = False,
     ) -> None:
         super().__init__(parent)
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
         self.setWindowTitle("Configurar directorios de descarga")
         self.resize(760, 520)
         self._result: list[DirectoryConfig] | None = None
@@ -100,16 +103,20 @@ class DirectoryConfigDialog(QDialog):
         row_buttons.addStretch(1)
         layout.addLayout(row_buttons)
 
-        confirm = QHBoxLayout()
-        confirm.addStretch(1)
-        ok_button = QPushButton("Aceptar")
-        ok_button.setDefault(True)
-        ok_button.clicked.connect(self._accept)
-        cancel_button = QPushButton("Cancelar")
-        cancel_button.clicked.connect(self.reject)
-        confirm.addWidget(ok_button)
-        confirm.addWidget(cancel_button)
-        layout.addLayout(confirm)
+        if embedded:
+            self.add_button.setAutoDefault(False)
+            self.remove_button.setAutoDefault(False)
+        else:
+            confirm = QHBoxLayout()
+            confirm.addStretch(1)
+            ok_button = QPushButton("Aceptar")
+            ok_button.setDefault(True)
+            ok_button.clicked.connect(self._accept)
+            cancel_button = QPushButton("Cancelar")
+            cancel_button.clicked.connect(self.reject)
+            confirm.addWidget(ok_button)
+            confirm.addWidget(cancel_button)
+            layout.addLayout(confirm)
 
         for directory in directories:
             self._append_row(
@@ -174,6 +181,13 @@ class DirectoryConfigDialog(QDialog):
         rows = sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True)
         for row in rows:
             self.table.removeRow(row)
+
+    @property
+    def server(self) -> str:
+        return self._server
+
+    def draft(self) -> tuple[DirectoryConfig, ...]:
+        return tuple(self._collect())
 
     def _collect(self) -> list[DirectoryConfig]:
         result = []

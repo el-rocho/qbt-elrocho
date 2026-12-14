@@ -7,9 +7,10 @@ import posixpath
 import re
 import unicodedata
 from dataclasses import dataclass
-from pathlib import PureWindowsPath
+from pathlib import PurePosixPath, PureWindowsPath
 
 from .classification import classify
+from .status import RemoteSnapshot
 
 _PREFIX = re.compile(r"^(?:\[[^]]+\])+\s*")
 _WHITESPACE = re.compile(r"\s+")
@@ -186,6 +187,66 @@ def _kind_directories(kind: str, directories) -> list:
     """Directorios donde puede vivir el tipo: los suyos y el comodín."""
     return [directory for directory in directories
             if directory.kind == kind or directory.kind == "Sin determinar"]
+
+
+def is_moving(torrent: dict) -> bool:
+    return torrent.get("state") == "moving"
+
+
+class MovingContent:
+    """Evidencia en tránsito de una sola lectura; nunca veta una raíz compartida."""
+
+    def __init__(self, torrents):
+        moving = [t for t in torrents or () if isinstance(t, dict) and is_moving(t)]
+        self.active = bool(moving)
+        self.identities = RemoteSnapshot(moving)
+        self.paths = set()
+        for torrent in moving:
+            self._add(torrent.get("content_path"))
+            root = torrent.get("save_path")
+            if not isinstance(root, str) or not root:
+                continue
+            files = torrent.get("files")
+            items = files if isinstance(files, (list, tuple)) else ()
+            for item in (torrent, *items):
+                name = item.get("name") if isinstance(item, dict) else None
+                if isinstance(name, str) and name and not _has_parent_reference(name):
+                    path = _join_path(root, name)
+                    if _path_within(root, path) and not _path_within(path, root):
+                        self._add(path)
+
+    @staticmethod
+    def _path(value):
+        return PureWindowsPath(value) if _is_windows_path(value) else PurePosixPath(value)
+
+    def _add(self, value):
+        if isinstance(value, str) and value and not _has_parent_reference(value):
+            path = self._path(value)
+            if path.is_absolute() and path.name:
+                self.paths.add(path)
+
+    def contains(self, value: str) -> bool:
+        if not self.paths or not value:
+            return False
+        path = self._path(value)
+        return path in self.paths or any(parent in self.paths for parent in path.parents)
+
+    def filtered(self, cache):
+        if not self.paths or not cache:
+            return cache
+        return _StableEntries(cache, self)
+
+
+@dataclass
+class _StableEntries:
+    cache: object
+    moving: MovingContent
+
+    def entries_under(self, root):
+        for parent, entry in _listed_entries(self.cache, root):
+            name = entry.get("name")
+            if isinstance(name, str) and not self.moving.contains(_join_path(parent, name)):
+                yield parent, entry
 
 
 def _listed_entries(dir_cache, root: str):

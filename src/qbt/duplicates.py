@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
+from .destinations import MovingContent
 from .status import (
     complete_hashes,
     identities_match,
@@ -545,7 +546,7 @@ def _physical_message(
     return message + ". Integridad no comprobada"
 
 
-def _save_paths(manifest, by_suffix):
+def _save_paths(manifest, by_suffix, moving):
     """Raíces comunes de guardado, no la carpeta interna del paquete."""
     common = None
     for (relative, size), count in manifest.items():
@@ -554,6 +555,8 @@ def _save_paths(manifest, by_suffix):
         if count != 1 or not parts or any(part in (".", "..") for part in parts):
             return set()
         for entry in by_suffix.get((parts, size), ()):
+            if moving.contains(entry.path):
+                continue
             path = (PurePosixPath if entry.path.startswith("/") else PureWindowsPath)(entry.path)
             if path.is_absolute() and len(path.parents) >= len(parts):
                 candidates.add(str(path.parents[len(parts) - 1]))
@@ -595,6 +598,7 @@ def analyze(records, torrents, entries, *, locations=None) -> dict[str, str]:
                     f"{missing_manifests} torrent(s) sin archivos"
                 )
 
+    moving = MovingContent(torrents if remote_available else ())
     entries_available = isinstance(entries, (list, tuple))
     entries_note = None
     by_suffix: dict[tuple[tuple[str, ...], int | None], list[_Entry]] = {}
@@ -645,7 +649,7 @@ def analyze(records, torrents, entries, *, locations=None) -> dict[str, str]:
         if physical_finding:
             parts.append(physical_finding)
             if locations is not None and not invalid_entries:
-                locations[view.record.source] = _save_paths(view.manifest, by_suffix)
+                locations[view.record.source] = _save_paths(view.manifest, by_suffix, moving)
         if not parts:
             if remote_available:
                 incomplete = [msg for msg in (view.unchecked, remote_note, entries_note) if msg]

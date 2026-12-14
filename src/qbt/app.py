@@ -42,9 +42,10 @@ from .config import (
     DirectoryConfig,
     load as load_config,
     save as save_config,
+    validate_directories,
 )
 from .connection_dialog import ConnectionDialog, URL_PLACEHOLDER
-from .destinations import _has_parent_reference, _join_path, _path_within
+from .destinations import _has_parent_reference, _join_path, _path_within, is_moving
 from .directory_browser import DirectoryBrowserDialog
 from .directory_dialog import DirectoryConfigDialog
 from .directory_index import (
@@ -790,7 +791,8 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
                         matches = self._remote_snapshot.matching(
                             record.info_hash_v1, record.info_hash_v2,
                         )
-                        content = matches[0].get("content_path") if len(matches) == 1 else None
+                        content = (matches[0].get("content_path")
+                                   if len(matches) == 1 and not is_moving(matches[0]) else None)
                         if isinstance(content, str) and content:
                             note += (
                                 "\nUbicación del contenido declarada por qBitTorrent: "
@@ -952,13 +954,14 @@ class MainWindow(QMainWindow):
         self.main_actions_row = local_group.button_row
         self.directory_config_button = QPushButton("Configurar")
         self.directory_config_button.setToolTip(
-            "Configura las carpetas de descarga del servidor activo."
+            "Conexión, copias de seguridad y carpetas de descarga.\n"
+            + str(self._config_path or "Configuración en memoria")
         )
-        self.directory_config_button.setAccessibleName("Configurar carpetas")
+        self.directory_config_button.setAccessibleName("Configurar qBitTorrent, copias y carpetas")
         # Diseño solicitado: «Configurar» es el paso previo al envío y se
         # resalta con el mismo estilo que «Actualizar» y «Enviar».
         self.directory_config_button.setStyleSheet(HIGHLIGHTED_ACTION_QSS)
-        self.directory_config_button.clicked.connect(self._open_directory_config)
+        self.directory_config_button.clicked.connect(self._open_connection_config)
         self.refresh_button = QPushButton("Actualizar")
         self.refresh_button.setStyleSheet(HIGHLIGHTED_ACTION_QSS)
         self.refresh_button.setToolTip(
@@ -992,10 +995,6 @@ class MainWindow(QMainWindow):
         self.url_edit.setPlaceholderText(URL_PLACEHOLDER)
         self.url_edit.textChanged.connect(self._on_url_changed)
         url_row.addWidget(self.url_edit, 1)
-        self.connection_config_button = QPushButton("Configuración")
-        self.connection_config_button.setToolTip(str(self._config_path or "Configuración en memoria"))
-        self.connection_config_button.clicked.connect(self._open_connection_config)
-        url_row.addWidget(self.connection_config_button)
         self.version_button = QPushButton("Test conexión")
         self.version_button.clicked.connect(self.query_version)
         url_row.addWidget(self.version_button)
@@ -1328,32 +1327,63 @@ class MainWindow(QMainWindow):
             checkbox.setChecked(self._app_config.force_start)
             checkbox.blockSignals(False)
 
-    def _open_directory_config(self) -> None:
-        if self.busy or self._closing or self._config_load_error:
+    def _folder_tab_changed(self, index: int) -> None:
+        dialog = self._setup_dialog
+        if dialog is None or dialog.tabs.widget(index) is not dialog.folders:
             return
-        server = self._current_server()
-        current = [directory for directory in self._app_config.directories
-                   if directory.server == server]
-        dialog = DirectoryConfigDialog(
-            current, self, browser_opener=self._open_directory_browser, server=server,
+        try:
+            url = ("" if dialog.mode_combo.currentData() == "offline"
+                   else validate_base_url(dialog.url_edit.text()))
+            self._check_folder_server(dialog, url)
+        except ValueError as exc:
+            dialog.tabs.setCurrentIndex(0)
+            dialog.status_label.setText(str(exc))
+            return
+        editor = dialog.directory_editor
+        if editor is not None:
+            if editor.server == url:
+                return
+            dialog.folder_layout.removeWidget(editor)
+            editor.hide()
+            editor.deleteLater()
+        dialog.folder_error.clear()
+        dialog.directory_editor = DirectoryConfigDialog(
+            [item for item in self._app_config.directories if item.server == url],
+            dialog.folders, server=url, embedded=True,
+            browser_opener=self._browse_setup_folder if url else None,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        # La lista devuelta se asocia al servidor activo; la de otros servidores
-        # se conserva intacta.
-        updated = [replace(directory, server=server)
-                   for directory in (dialog.directories() or [])]
-        others = [directory for directory in self._app_config.directories
-                  if directory.server != server]
-        config = replace(self._app_config, directories=tuple(others + updated))
-        if not self._store_config(config):
-            return
-        self._directory_cache.clear()
-        self._recursive_index = None
-        self._set_index_label("")
-        self._rebuild_directory_tabs()
-        self._restore_column_widths()
-        self.local_group._render()
+        dialog.folder_layout.addWidget(dialog.directory_editor, 1)
+
+    def _check_folder_server(self, dialog: ConnectionDialog, url: str) -> None:
+        editor = dialog.directory_editor
+        if editor is not None and editor.server != url:
+            original = tuple(d for d in self._app_config.directories if d.server == editor.server)
+            if editor.draft() != original:
+                raise ValueError(
+                    "Hay cambios de carpetas de otro servidor. Vuelva a la conexión anterior "
+                    "para guardarlos o cierre sin guardar antes de cambiar de servidor."
+                )
+
+    def _browse_setup_folder(self, initial_path: str) -> str | None:
+        dialog = self._setup_dialog
+        if dialog is None or dialog.directory_editor is None or self.busy or self._closing:
+            return None
+        server = dialog.directory_editor.server
+        if not server:
+            return None
+        if (self._setup_client is not None and self._setup_capabilities is not None
+                and self._setup_client.base_url == server):
+            client = self._setup_client
+        elif dialog.auth_check.isChecked():
+            dialog.tabs.setCurrentIndex(0)
+            dialog.status_label.setText("Compruebe el acceso antes de examinar las carpetas.")
+            return None
+        elif self._client is not None and self._client.base_url == server:
+            client = self._client
+        else:
+            # Un borrador no sustituye ni invalida la sesión activa.
+            client = QBittorrentClient(server, timeout=QUERY_TIMEOUT)
+        return self._browse_with_client(client, dialog, initial_path)
 
     def _open_directory_browser(self, initial_path: str = "") -> str | None:
         """Abre el navegador de carpetas del servidor activo y devuelve la ruta elegida."""
@@ -1368,7 +1398,11 @@ class MainWindow(QMainWindow):
             )
             return None
         client = self._client_for_url(server)
-        dialog = DirectoryBrowserDialog(client, self, initial_path=initial_path)
+        return self._browse_with_client(client, self, initial_path)
+
+    @staticmethod
+    def _browse_with_client(client, parent, initial_path: str) -> str | None:
+        dialog = DirectoryBrowserDialog(client, parent, initial_path=initial_path)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             chosen = dialog.selected_path()
         else:
@@ -1519,8 +1553,7 @@ class MainWindow(QMainWindow):
             self.directory_index_button.setEnabled(
                 not busy and not offline and self._capabilities.directories
             )
-        self.directory_config_button.setEnabled(not busy and not self._config_load_error)
-        self.connection_config_button.setEnabled(not busy)
+        self.directory_config_button.setEnabled(not busy)
         # Tras pedir la cancelación el botón se apaga, pero la ventana sigue
         # ocupada hasta que el hilo termina: nunca hay dos trabajos a la vez.
         self.cancel_button.setEnabled(busy and not self._cancel_requested)
@@ -1939,7 +1972,7 @@ class MainWindow(QMainWindow):
                 self._client.clear_session()
             self._capabilities = None
             message += (
-                " Abra Configuración para comprobar el acceso o iniciar sesión "
+                " Abra «Configurar» para comprobar el acceso o iniciar sesión "
                 "de nuevo. No se reintenta automáticamente."
             )
         if self._recursive_index is not None:
@@ -2414,6 +2447,8 @@ class MainWindow(QMainWindow):
                     app_version=__version__,
                 ),
             )
+            self._setup_dialog.tabs.setTabEnabled(2, not self._config_load_error)
+            self._setup_dialog.tabs.currentChanged.connect(self._folder_tab_changed)
             self._setup_dialog.save_button.clicked.connect(self._save_connection_config)
             self._setup_dialog.access_button.clicked.connect(self._check_access)
             self._setup_dialog.restore_requested.connect(self._restore_from_folder)
@@ -2455,6 +2490,7 @@ class MainWindow(QMainWindow):
         mode = dialog.mode_combo.currentData()
         if (mode != "offline" and dialog.auth_check.isChecked()
                 and self._setup_capabilities is None):
+            dialog.tabs.setCurrentIndex(0)
             dialog.status_label.setText(
                 "Debe comprobar el acceso con sus credenciales antes de guardar."
             )
@@ -2462,11 +2498,25 @@ class MainWindow(QMainWindow):
         try:
             url = ("" if mode == "offline"
                    else validate_base_url(dialog.url_edit.text()))
+            self._check_folder_server(dialog, url)
         except ValueError as exc:
+            dialog.tabs.setCurrentIndex(0)
             dialog.status_label.setText(str(exc))
             return
+        directories = self._app_config.directories
+        editor = dialog.directory_editor
+        if editor is not None and editor.server == url:
+            try:
+                draft = validate_directories(editor.draft())
+            except ConfigError as exc:
+                dialog.tabs.setCurrentWidget(dialog.folders)
+                dialog.folder_error.setText(str(exc))
+                return
+            if draft != tuple(d for d in directories if d.server == url):
+                directories = tuple(d for d in directories if d.server != url) + draft
+        folders_changed = directories != self._app_config.directories
         updated = replace(
-            self._app_config, base_url=url, connection_mode=mode,
+            self._app_config, base_url=url, connection_mode=mode, directories=directories,
             setup_completed=True,
             query_on_startup=dialog.startup_check.isChecked(),
         )
@@ -2477,11 +2527,16 @@ class MainWindow(QMainWindow):
         elif mode == "remote":
             updated = replace(updated, remote_url=url)
         if not self._store_config(updated):
+            dialog.tabs.setCurrentIndex(0)
             dialog.status_label.setText(self.config_status_label.text())
             return
         if (url != self.url_edit.text() or mode == "offline"
                 or self._setup_capabilities is not None):
             self._reset_connection()
+        elif folders_changed:
+            self._directory_cache.clear()
+            self._recursive_index = None
+            self._set_index_label("")
         self._rebuild_directory_tabs()
         self.local_group.refresh()
         self._restore_column_widths()
@@ -3085,7 +3140,7 @@ class MainWindow(QMainWindow):
             self._capabilities = None
             self._pending = []
             message += (
-                " Abra Configuración para comprobar el acceso o iniciar sesión de nuevo. "
+                " Abra «Configurar» para comprobar el acceso o iniciar sesión de nuevo. "
                 "No se reintenta automáticamente."
             )
             self._show_error(

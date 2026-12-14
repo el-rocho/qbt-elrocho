@@ -83,6 +83,38 @@ class LocalReviewTests(unittest.TestCase):
             window.deleteLater()
         QApplication.processEvents()
 
+    def test_progress_holds_modal_until_catalog_rows_are_rendered(self):
+        from PySide6.QtWidgets import QProgressDialog
+        window = self.window()
+        window.show()
+        panel = window.local_group
+        source = self.root / "DEMO.S01E01.torrent"
+        make_torrent(source)
+        seen = []
+        render = panel._render
+        batch = panel._import_into_batch
+
+        def importing(*args):
+            args[-1].show()
+            batch(*args)
+
+        def render_rows():
+            progress = panel.findChild(QProgressDialog)
+            QTest.keyClick(progress, Qt.Key.Key_Escape)
+            progress.close()
+            seen.append((progress.isVisible(), progress.labelText(), progress.isModal()))
+            render()
+            seen.append((progress.isVisible(), panel.table.rowCount()))
+
+        with mock.patch.object(panel, "_import_into_batch", importing), \
+                mock.patch.object(panel, "_render", render_rows):
+            panel.import_files([str(source)])
+        self.assertTrue(seen[0][0])
+        self.assertIn("catálogo", seen[0][1])
+        self.assertTrue(seen[0][2])
+        self.assertEqual(seen[-1], (True, 1))
+        self.assertFalse(any(p.isVisible() for p in panel.findChildren(QProgressDialog)))
+
     def test_force_start_checkbox_is_next_to_send_button_in_local_files(self):
         window = self.window()
         panel = window.local_group
@@ -143,7 +175,6 @@ class LocalReviewTests(unittest.TestCase):
 
     def test_version5_preferences_reach_dialog_per_directory(self):
         import json
-        from qbt.directory_dialog import DirectoryConfigDialog
         server = "http://servidor-a"
         payload = {"version": 5, "base_url": server, "connection_mode": "remote",
                    "directories": [{"path": "/series/a", "kind": "Serie", "server": server},
@@ -151,26 +182,23 @@ class LocalReviewTests(unittest.TestCase):
                    "subfolders": [{"server": server, "kind": "Serie", "enabled": True}]}
         (self.root / "widths.json").write_text(json.dumps(payload), encoding="utf-8")
         window = self.window()
-        seen = []
-        def cancel(dialog):
-            seen.extend(dialog._collect())
-            return 0
-        with mock.patch.object(DirectoryConfigDialog, "exec", cancel):
-            window._open_directory_config()
+        window.directory_config_button.click()
+        dialog = window._setup_dialog
+        dialog.tabs.setCurrentIndex(2)
+        seen = dialog.directory_editor.draft()
+        dialog.reject()
         self.assertEqual([d.subfolder for d in seen], [True, True])
 
     def test_directory_dialog_saves_subfolder_for_current_server(self):
-        from qbt.directory_dialog import DirectoryConfigDialog
         from qbt.config import load
         window = self.window()
         window.url_edit.setText("http://servidor-a")
-        def accept(dialog):
-            dialog._append_row("/series/a", "Serie", True)
-            dialog._append_row("/series/b", "Serie", False)
-            dialog._accept()
-            return dialog.result()
-        with mock.patch.object(DirectoryConfigDialog, "exec", accept):
-            window._open_directory_config()
+        window.directory_config_button.click()
+        dialog = window._setup_dialog
+        dialog.tabs.setCurrentIndex(2)
+        dialog.directory_editor._append_row("/series/a", "Serie", True)
+        dialog.directory_editor._append_row("/series/b", "Serie", False)
+        dialog.save_button.click()
         configured = load(self.root / "widths.json").directories
         self.assertIn(DirectoryConfig("/series/a", "Serie", "http://servidor-a", True), configured)
         self.assertIn(DirectoryConfig("/series/b", "Serie", "http://servidor-a", False), configured)
@@ -381,6 +409,35 @@ class LocalReviewTests(unittest.TestCase):
                      "/mnt/archivo/series\\..\\fuera"):
             with self.subTest(path=path):
                 self.assertEqual(_remote_save_path(path, roots), "")
+
+    def test_moving_movie_is_not_a_destination(self):
+        from qbt.local_review import _remote_destination
+        roots = [DirectoryConfig("/mnt/peliculas", "Película", "", True)]
+        torrent = {"name": "Dune.2021.1080p.BluRay", "state": "moving",
+                   "save_path": "/mnt/peliculas/Dune", "hash": "a" * 40}
+        self.assertIsNone(_remote_destination([torrent], "Película", "Dune (2021)", None, roots))
+
+    def test_moving_season_keeps_independent_indexed_evidence(self):
+        window = self.window()
+        window._app_config = replace(window._app_config, directories=(
+            DirectoryConfig("/mnt/series", "Serie", "", True),
+        ))
+        episode = "Tierra.de.Mafiosos.S02E08.1080p.mkv"
+        class Index:
+            def entries_under(self, root):
+                yield root + "/T2", {"name": episode, "type": "file"}
+                yield root + "/T2-copia", {"name": episode, "type": "file"}
+        panel = window.local_group
+        panel._dir_cache = lambda: Index()
+        torrent = {"name": episode, "hash": "b" * 40, "state": "moving",
+                   "save_path": "/mnt/series/T2"}
+        window._fill_torrents([torrent])
+        proposal = panel._proposed_destination("Serie", "Tierra de Mafiosos", 2)
+        self.assertEqual(proposal.destination, "/mnt/series/T2-copia")
+        self.assertEqual(proposal.confidence, "alta")
+        window._fill_torrents([dict(torrent, state="uploading", save_path="/mnt/series/final")])
+        self.assertEqual(panel._proposed_destination("Serie", "Tierra de Mafiosos", 2).destination,
+                         "/mnt/series/final")
 
     def test_remote_movie_year_without_parentheses_matches(self):
         from qbt.local_review import _remote_destination

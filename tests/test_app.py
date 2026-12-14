@@ -1677,7 +1677,7 @@ class MainWindowTests(unittest.TestCase):
         # El registro sustituye a «Probar conexión»: no hay consulta de versión
         # ni duplicado del botón «Test conexión» de la ventana principal.
         self.route("/api/v2/app/version", "v5.3.0")
-        self.window.connection_config_button.click()
+        self.window.directory_config_button.click()
         dialog = self.window._setup_dialog
         assert dialog is not None
         self.assertFalse(hasattr(dialog, "test_button"))

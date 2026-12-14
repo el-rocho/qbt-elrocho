@@ -37,6 +37,82 @@ class SetupTests(unittest.TestCase):
             window.deleteLater()
         QApplication.processEvents()
 
+    def test_unified_settings_tabs_save_together_for_draft_server(self):
+        from PySide6.QtWidgets import QPushButton
+        a, b = "http://server-a", "http://server-b"
+        old = DirectoryConfig("/old", "Serie", a, True)
+        save(AppConfig(base_url=a, connection_mode="remote", directories=(old,),
+                       setup_completed=True), self.path)
+        window = self.window()
+        window.show()
+        self.assertNotIn("Configuración", [w.text() for w in window.findChildren(QPushButton)])
+        window.directory_config_button.click()
+        dialog = window._setup_dialog
+        tabs = dialog.tabs
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
+                         ["qBitTorrent", "Copia seguridad", "Carpetas descarga"])
+        self.assertEqual(tabs.currentIndex(), 0)
+        for control in (dialog.url_edit, dialog.mode_combo, dialog.access_button,
+                        dialog.username_edit, dialog.password_edit, dialog.auth_check):
+            self.assertTrue(tabs.widget(0).isAncestorOf(control))
+        for control in (dialog.startup_check, dialog.restore_button, dialog.backup_button):
+            self.assertTrue(tabs.widget(1).isAncestorOf(control))
+        tabs.setCurrentIndex(2)
+        self.assertEqual(dialog.directory_editor._collect(), [old])
+        tabs.setCurrentIndex(0)
+        dialog.url_edit.setText(b)
+        tabs.setCurrentIndex(1)
+        dialog.startup_check.setChecked(False)
+        tabs.setCurrentIndex(2)
+        editor = dialog.directory_editor
+        self.assertTrue(tabs.widget(2).isAncestorOf(editor.table))
+        self.assertEqual(editor.table.rowCount(), 0)
+        editor._append_row("/new", "Serie", True)
+        self.assertEqual(load(self.path).directories, (old,))
+        with mock.patch("qbt.app.save_config", wraps=save) as store:
+            dialog.save_button.click()
+        store.assert_called_once()
+        config = load(self.path)
+        self.assertEqual(config.base_url, b)
+        self.assertFalse(config.query_on_startup)
+        self.assertEqual(config.directories, (old, DirectoryConfig("/new", "Serie", b, True)))
+        self.assertEqual(window.directory_tabs.count(), 1)
+
+    def test_unified_settings_do_not_reassign_unsaved_folders(self):
+        window = self.window()
+        window.directory_config_button.click()
+        dialog = window._setup_dialog
+        dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("remote"))
+        dialog.url_edit.setText("http://one")
+        dialog.tabs.setCurrentIndex(2)
+        dialog.directory_editor._append_row("/one", "Serie", True)
+        dialog.tabs.setCurrentIndex(0)
+        dialog.url_edit.setText("http://two")
+        dialog.save_button.click()
+        self.assertIn("otro servidor", dialog.status_label.text())
+        self.assertFalse(self.path.exists())
+        dialog.url_edit.setText("http://one")
+        dialog.tabs.setCurrentIndex(2)
+        dialog.save_button.click()
+        self.assertEqual(load(self.path).directories,
+                         (DirectoryConfig("/one", "Serie", "http://one", True),))
+
+    def test_unified_settings_invalid_folder_and_cancel_leave_no_changes(self):
+        window = self.window()
+        window.directory_config_button.click()
+        dialog = window._setup_dialog
+        dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("local"))
+        dialog.tabs.setCurrentIndex(2)
+        dialog.directory_editor._append_row("relativa", "Serie")
+        dialog.tabs.setCurrentIndex(1)
+        dialog.save_button.click()
+        self.assertEqual(dialog.tabs.currentIndex(), 2)
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(dialog.folder_error.text())
+        dialog.later_button.click()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(window._app_config.directories, ())
+
     def test_save_connection_config_writes_json_exactly_once(self):
         window = self.window()
         window.startup_query()
@@ -65,7 +141,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(window._app_config.connection_mode, "offline")
         self.assertEqual(window._app_config.directories, ())
         self.assertEqual(window.directory_tabs.count(), 0)
-        self.assertEqual(window.connection_config_button.toolTip(), str(self.path))
+        self.assertIn(str(self.path), window.directory_config_button.toolTip())
         with mock.patch("qbt.app.QBittorrentClient") as client:
             window.startup_query()
         client.assert_not_called()
@@ -109,7 +185,7 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(reopened.version_button.isEnabled())
         self.assertFalse(reopened.url_edit.isEnabled())
         self.assertTrue(reopened.local_group.isEnabled())
-        reopened.connection_config_button.click()
+        reopened.directory_config_button.click()
         self.assertTrue(reopened._setup_dialog.isVisible())
 
     def test_header_url_edit_does_not_complete_setup(self):
@@ -130,13 +206,13 @@ class SetupTests(unittest.TestCase):
         window = self.window()
         self.assertIn("configuración", window.config_status_label.text().lower())
         self.assertEqual(window.url_edit.text(), "")
-        self.assertFalse(window.directory_config_button.isEnabled())
+        self.assertTrue(window.directory_config_button.isEnabled())
         with mock.patch("qbt.app.QBittorrentClient") as client:
             window.startup_query()
         client.assert_not_called()
         self.assertIsNone(window._setup_dialog)
         window.url_edit.setText("http://localhost:9090")
-        window.connection_config_button.click()
+        window.directory_config_button.click()
         dialog = window._setup_dialog
         dialog.save_button.click()
         self.assertTrue(dialog.isVisible())
@@ -169,10 +245,11 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(saved.query_on_startup)
         window.url_edit.setText("http://localhost:9090")
         self.assertFalse(load(self.path).query_on_startup)
-        with mock.patch("qbt.app.DirectoryConfigDialog") as factory:
-            factory.return_value.exec.return_value = 1
-            factory.return_value.directories.return_value = [DirectoryConfig("/library", "Libro")]
-            window._open_directory_config()
+        window.directory_config_button.click()
+        dialog = window._setup_dialog
+        dialog.tabs.setCurrentIndex(2)
+        dialog.directory_editor._append_row("/library", "Libro")
+        dialog.save_button.click()
         saved = load(self.path)
         self.assertFalse(saved.query_on_startup)
         self.assertTrue(saved.setup_completed)
@@ -259,9 +336,10 @@ class SetupTests(unittest.TestCase):
                     window.startup_query()
                 client.assert_not_called()
                 window.url_edit.setText("http://localhost:9999")
-                with mock.patch("qbt.app.DirectoryConfigDialog") as factory:
-                    window._open_directory_config()
-                factory.assert_not_called()
+                window.directory_config_button.click()
+                self.assertFalse(window._setup_dialog.tabs.isTabEnabled(2))
+                self.assertTrue(window._setup_dialog.tabs.isTabEnabled(1))
+                window._setup_dialog.reject()
                 self.assertEqual(self.path.read_bytes(), original)
                 window.close()
 

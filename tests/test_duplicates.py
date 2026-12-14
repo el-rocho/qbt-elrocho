@@ -440,6 +440,29 @@ class DuplicateAnalysisTests(unittest.TestCase):
         self.assertIn("parte de los archivos", message)
         self.assertIn("1 de 2", message)
 
+    def test_moving_windows_file_does_not_invalidate_its_siblings(self):
+        path = self.write(v1_info("demo.iso", length=10), "a.torrent")
+        local = record(path, *self._hashes(path))
+        remote = {"state": "moving", "save_path": r"D:\Media", "name": "alias",
+                  "files": [{"name": "demo.iso", "size": 10}]}
+        locations = {}
+        entries = [(r"d:\media\demo.iso", 10), (r"D:\Media\otra\demo.iso", 10)]
+        analyze([local], [remote], entries, locations=locations)
+        self.assertEqual(locations[str(path)], {r"D:\Media\otra"})
+
+    def test_moving_content_warns_but_only_independent_copy_can_propose(self):
+        path = self.write(v1_info("Serie", files=[("ep01.mkv", 10)]), "a.torrent")
+        local = record(path, *self._hashes(path))
+        remote = {"hash": "f" * 40, "state": "moving", "content_path": "/media/Serie"}
+        locations = {}
+        entries = [("/media/Serie/ep01.mkv", 10)]
+        notes = analyze([local], [remote], entries, locations=locations)
+        self.assertIn("/media/Serie/ep01.mkv", notes[str(path)])
+        self.assertEqual(locations[str(path)], set())
+        entries.append(("/media/copia/Serie/ep01.mkv", 10))
+        analyze([local], [remote], entries, locations=locations)
+        self.assertEqual(locations[str(path)], {"/media/copia"})
+
     def test_files_in_renamed_folder_warn_without_suggesting_wrong_root(self):
         path = self.write(v1_info("Season", files=[("ep01.mkv", 10), ("ep02.mkv", 20)]), "a.torrent")
         local = record(path, *self._hashes(path))

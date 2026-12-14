@@ -20,7 +20,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QVBoxLayout,
+    QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .backup import BackupError, create_backup
@@ -63,8 +63,25 @@ class ConnectionDialog(QDialog):
         self._import_log_path = import_log_path
         self.backup_sources = backup_sources
         self.setWindowTitle("Configurar qBitTorrent")
-        self.setMinimumWidth(580)
-        layout = QVBoxLayout(self)
+        self.resize(820, 560)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        outer = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs, 1)
+        connection = QWidget()
+        backup = QWidget()
+        self.folders = QWidget()
+        self.tabs.addTab(connection, "qBitTorrent")
+        self.tabs.addTab(backup, "Copia seguridad")
+        self.tabs.addTab(self.folders, "Carpetas descarga")
+        self.folder_layout = QVBoxLayout(self.folders)
+        self.folder_error = QLabel()
+        self.folder_error.setTextFormat(Qt.PlainText)
+        self.folder_error.setWordWrap(True)
+        self.folder_layout.addWidget(self.folder_error)
+        self.directory_editor = None
+        layout = QVBoxLayout(connection)
+        backup_layout = QVBoxLayout(backup)
         self.mode_combo = QComboBox()
         for label, value in MODE_OPTIONS:
             self.mode_combo.addItem(label, value)
@@ -101,11 +118,12 @@ class ConnectionDialog(QDialog):
         self.startup_check.setChecked(config.query_on_startup)
         startup_row.addWidget(self.startup_check)
         startup_row.addStretch(1)
-        layout.addLayout(startup_row)
+        backup_layout.addLayout(startup_row)
         self.status_label = QLabel("")
         self.status_label.setTextFormat(Qt.PlainText)
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
+        layout.addStretch(1)
         backup_row = QHBoxLayout()
         self.backup_button = QPushButton("Crear copia")
         self.backup_button.setAccessibleName("Crear copia de seguridad local")
@@ -118,11 +136,12 @@ class ConnectionDialog(QDialog):
             button.setDefault(False)
             backup_row.addWidget(button)
         backup_row.addStretch(1)
-        layout.addLayout(backup_row)
+        backup_layout.addLayout(backup_row)
         self.backup_note = QLabel("")
         self.backup_note.setTextFormat(Qt.PlainText)
         self.backup_note.setWordWrap(True)
-        layout.addWidget(self.backup_note)
+        backup_layout.addWidget(self.backup_note)
+        backup_layout.addStretch(1)
         self.backup_button.setToolTip(self._backup_paths_text())
         row = QHBoxLayout()
         # Mismo visor que el resto de la aplicación: historial real del
@@ -142,7 +161,7 @@ class ConnectionDialog(QDialog):
             button.setAutoDefault(False)
             button.setDefault(False)
             row.addWidget(button)
-        layout.addLayout(row)
+        outer.addLayout(row)
         self._busy = False
         self._restore_pending = False
         self._previous_mode = config.connection_mode
@@ -156,16 +175,16 @@ class ConnectionDialog(QDialog):
         self._update_mode()
 
     def _default_url(self, mode: str) -> str:
-        """Valor por defecto del modo: lo recordado, la URL activa de ese modo
+        """Valor por defecto del modo: la URL activa, lo recordado para el modo
         o la sugerencia de fábrica, en ese orden."""
         if mode == "local":
             remembered = self._config.local_url
             active = self._config.base_url if self._config.connection_mode == "local" else ""
-            return remembered or active or LOCAL_URL_SUGGESTION
+            return active or remembered or LOCAL_URL_SUGGESTION
         if mode == "remote":
             remembered = self._config.remote_url
             active = self._config.base_url if self._config.connection_mode == "remote" else ""
-            return remembered or active or REMOTE_URL_SUGGESTION
+            return active or remembered or REMOTE_URL_SUGGESTION
         return ""
 
     def clear_credentials(self):
@@ -314,6 +333,7 @@ class ConnectionDialog(QDialog):
 
     def set_busy(self, busy):
         self._busy = busy
+        self.folders.setEnabled(not busy)
         self.mode_combo.setEnabled(not busy)
         self.save_button.setEnabled(not busy and not self._restore_pending)
         self._update_mode()

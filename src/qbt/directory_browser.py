@@ -264,7 +264,7 @@ class DirectoryBrowserDialog(QDialog):
             return
         message = str(error)
         if getattr(error, "status_code", None) in {401, 403}:
-            message += " Abra Configuración para comprobar el acceso o iniciar sesión de nuevo."
+            message += " Abra «Configurar» para comprobar el acceso o iniciar sesión de nuevo."
         self.status_label.setText(f"Error: {message}")
 
     def _on_finished(self, request_id: str) -> None:

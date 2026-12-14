@@ -20,6 +20,8 @@ from .catalog import Catalog, CatalogError, LocalRecord, SendRecord
 from .classification import Proposal, classify
 from .destinations import (
     DestinationProposal,
+    MovingContent,
+    is_moving,
     _file_destinations,
     _file_title_matches,
     _has_parent_reference,
@@ -162,6 +164,16 @@ def import_log_path_for(settings=None, catalog_path=None) -> Path | None:
             return None
         catalog_path = Path(settings.fileName()).with_suffix(".sqlite3")
     return log_path_for_catalog(catalog_path)
+
+
+class _ImportProgress(QProgressDialog):
+    """El lote no admite cancelación ni cierre durante el volcado a la tabla."""
+
+    def reject(self):
+        pass
+
+    def closeEvent(self, event):
+        event.ignore()
 
 
 class ImportLogDialog(QDialog):
@@ -553,7 +565,7 @@ def _remote_destination(
     fallback: list[str] = []
     other_season = False
     for torrent in torrents:
-        if not isinstance(torrent, dict):
+        if not isinstance(torrent, dict) or is_moving(torrent):
             continue
         metadata = _remote_metadata(torrent)
         destination = _remote_save_path(torrent.get("save_path"), compatible)
@@ -665,6 +677,7 @@ class LocalReviewPanel(QGroupBox):
         self._sends: list[SendRecord] = []
         self._send_indexes: dict[str, IdentityIndex] = {}
         self._remote_snapshot = RemoteSnapshot(None)
+        self._moving = MovingContent(None)
         # Identidades enviadas con éxito después de la última fotografía remota
         # fiable. Ninguna de esas identidades puede calificarse de presente ni
         # de ausente con una lista anterior al envío.
@@ -1454,8 +1467,23 @@ class LocalReviewPanel(QGroupBox):
         for filename in files:
             self._log_import(str(Path(filename).expanduser().resolve()), event, reason)
 
+    def _stable_records(self):
+        for record in self._records:
+            if record.server != self._server():
+                continue
+            if self._moving.active and self._remote_server == record.server and (
+                self._moving.identities.may_be_identity(record.info_hash_v1, record.info_hash_v2)
+                or self._moving.contains(record.destination)
+            ):
+                continue
+            yield record
+
+    def _proposal_cache(self):
+        cache = self._dir_cache()
+        return self._moving.filtered(cache) if self._remote_server == self._server() else cache
+
     def _destination_options(self, kind: str) -> list[str]:
-        options = candidate_destinations(kind, self._directories(), self._records, self._server())
+        options = candidate_destinations(kind, self._directories(), self._stable_records(), self._server())
         return [option for option in options if _valid_destination(option)]
 
     def _compatible_roots(self, kind: str, server: str) -> list[str]:
@@ -1492,7 +1520,7 @@ class LocalReviewPanel(QGroupBox):
         if len(matches) != 1:
             return None
         torrent = matches[0]
-        if torrent.get("state") == "moving":
+        if is_moving(torrent):
             return None
         destination = torrent.get("save_path")
         if (not isinstance(destination, str) or not destination
@@ -1514,6 +1542,8 @@ class LocalReviewPanel(QGroupBox):
         """
         if (v1 is None and v2 is None) or self._catalog is None or not server:
             return None
+        if self._remote_server == server and self._moving.identities.may_be_identity(v1, v2):
+            return None
         fresh = self._fresh_import_destination(server, v1, v2)
         if fresh is not None:
             # La fotografía manda sobre la observación anterior: se conserva
@@ -1522,6 +1552,8 @@ class LocalReviewPanel(QGroupBox):
             observed = fresh
         else:
             observed = self._catalog.last_observed_location(server, v1, v2)
+            if observed and self._remote_server == server and self._moving.contains(observed):
+                return None
         if observed is None:
             return None
         if not _valid_destination(observed) or _has_parent_reference(observed):
@@ -1558,24 +1590,20 @@ class LocalReviewPanel(QGroupBox):
                                   and (metadata := _remote_metadata(torrent)) is not None
                                   and metadata[2] == season]
                 if _remote_destination(current_season, kind, title, season, roots) is None:
-                    indexed = _file_destinations(kind, title, roots, self._dir_cache(), season)
+                    indexed = _file_destinations(kind, title, roots, self._proposal_cache(), season)
                     if indexed:
                         return DestinationProposal(indexed[0], "alta" if len(indexed) == 1 else "baja")
             return remote
         prior_records = [
-            record for record in self._records
-            if not (
-                exclude_source is not None
-                and record.source == exclude_source
-                and record.server == self._server()
-            )
+            record for record in self._stable_records() if record.source != exclude_source
         ]
+        cache = self._proposal_cache()
         destination = propose_destination(
-            kind, title, roots, prior_records, self._dir_cache(), season,
+            kind, title, roots, prior_records, cache, season,
             self._server(),
         )
         confidence = propose_destination_with_confidence(
-            kind, title, roots, prior_records, self._dir_cache(), season,
+            kind, title, roots, prior_records, cache, season,
             self._server(),
         ).confidence
         return DestinationProposal(destination, confidence)
@@ -1631,7 +1659,7 @@ class LocalReviewPanel(QGroupBox):
         if root is None:
             return chosen
         proposed = propose_destination(
-            root.kind, record.title, [root], (), self._dir_cache(), record.season,
+            root.kind, record.title, [root], (), self._proposal_cache(), record.season,
             record.server,
         )
         return proposed or None
@@ -1657,14 +1685,15 @@ class LocalReviewPanel(QGroupBox):
         imported: list[str] = []
         unchanged: list[str] = []
         outcomes: dict[str, tuple[str, str]] = {}
-        progress = QProgressDialog(
-            f"Importando {len(files)} archivo(s)…", "", 0, len(files), self
+        progress = _ImportProgress(
+            f"Importando {len(files)} archivo(s)…", "", 0, len(files) + 1, self
         )
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setCancelButton(None)
         progress.setWindowTitle("Importando")
         progress.setMinimumDuration(400)
-        progress.setAutoClose(True)
+        progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        progress.setAutoClose(False)
         progress.setAutoReset(False)
         try:
             # Una transacción, no un fsync por archivo. Releer bajo el bloqueo
@@ -1688,18 +1717,28 @@ class LocalReviewPanel(QGroupBox):
             self._reject(str(exc))
             self._log_imports(files, EVENT_ERROR, "catalog_write_failed")
             return
+        else:
+            progress.setLabelText("Actualizando el catálogo local…")
+            progress.setValue(len(files))
+            progress.repaint()
+            # Un corte por fallo deja sin intentar los archivos restantes; se
+            # registran como omitidos en vez de desaparecer del diagnóstico.
+            for filename in files:
+                source = str(Path(filename).expanduser().resolve())
+                outcomes.setdefault(source, (EVENT_SKIPPED, "aborted"))
+            self._reload_sends()
+            self._reconcile_locks()
+            self._render()
+            self._report_import_outcome(imported, unchanged, outcomes)
+            if progress.isVisible():
+                # Consumir los clics acumulados mientras el diálogo aún es
+                # modal y la tabla ya está completa, nunca entre dos filas.
+                self.table.viewport().repaint()
+                QApplication.processEvents()
+            return set(imported + unchanged)
         finally:
-            progress.close()
-        # Un corte por fallo deja sin intentar los archivos restantes; se
-        # registran como omitidos en vez de desaparecer del diagnóstico.
-        for filename in files:
-            source = str(Path(filename).expanduser().resolve())
-            outcomes.setdefault(source, (EVENT_SKIPPED, "aborted"))
-        self._reload_sends()
-        self._reconcile_locks()
-        self._render()
-        self._report_import_outcome(imported, unchanged, outcomes)
-        return set(imported + unchanged)
+            progress.hide()
+            progress.deleteLater()
 
     def _import_into_batch(
         self, files: list[str], imported: list[str], unchanged: list[str],
@@ -2531,7 +2570,7 @@ class LocalReviewPanel(QGroupBox):
             return
         self._render()
 
-    def _sync_destinations(self) -> bool:
+    def _sync_destinations(self, previous_moves: MovingContent | None) -> bool:
         """Guarda la ubicación observada y actualiza la de las enviadas.
 
         Una respuesta parcial, ambigua o de otro servidor no corrige nada. La
@@ -2540,10 +2579,10 @@ class LocalReviewPanel(QGroupBox):
 
         La observación se guarda por servidor e identidad aunque la revisión no
         se haya enviado, para poder recuperarla al reimportar. El destino de la
-        revisión solo se reescribe si ya consta como enviada: una propuesta
-        pendiente no se sustituye por la ruta remota. No se escribe si la
-        ubicación guardada ya coincide, para que una consulta repetida no abra
-        una transacción de escritura.
+        revisión solo se actualiza si se envió o acaba de terminar un traslado
+        dentro de las raíces compatibles. Una elección manual pendiente se
+        conserva. Las consultas repetidas sin cambios no abren transacciones
+        de escritura.
         """
         if (self._catalog is None or self._restore_locked
                 or not self._remote_checked or not self._remote_snapshot.complete
@@ -2551,12 +2590,23 @@ class LocalReviewPanel(QGroupBox):
             return True
         if not self._reload_records():
             return False
+        proposals: dict[LocalRecord, DestinationProposal] = {}
         updates: list[tuple[LocalRecord, str, bool]] = []
         for record in self._visible_records():
             matches = self._remote_snapshot.matching(
                 record.info_hash_v1, record.info_hash_v2,
             )
-            if len(matches) != 1 or matches[0].get("state") == "moving":
+            # Añadir puede haber usado la última observación antes de que
+            # termine la lectura fresca. Retirar solo propuestas automáticas.
+            if (record.confidence != "manual" and not self._is_sent(record)
+                    and (self._moving.contains(record.destination)
+                         or any(is_moving(torrent) for torrent in matches))):
+                proposal = self._proposed_destination(
+                    record.kind, record.title, record.season, exclude_source=record.source,
+                )
+                if proposal.destination != record.destination or record.confidence == "servidor":
+                    proposals[record] = proposal
+            if len(matches) != 1 or is_moving(matches[0]):
                 continue
             destination = matches[0].get("save_path")
             if (not isinstance(destination, str) or not destination
@@ -2571,15 +2621,24 @@ class LocalReviewPanel(QGroupBox):
                 )
                 if record.server else None
             )
-            update_record = (
-                self._is_sent(record) and destination != record.destination
+            moved = (
+                record.confidence != "manual" and previous_moves is not None and previous_moves.active
+                and previous_moves.identities.has_identity(record.info_hash_v1, record.info_hash_v2)
+                and bool(_remote_save_path(destination, self._compatible_roots(record.kind, record.server)))
             )
+            update_record = destination != record.destination and (self._is_sent(record) or moved)
             if update_record or (record.server and observed != destination):
                 updates.append((record, destination, update_record))
-        if not updates:
+        if not updates and not proposals:
             return True
         try:
             with self._catalog.batch():
+                if proposals:
+                    current = set(self._catalog.list_records())
+                    for record, proposal in proposals.items():
+                        if record in current:
+                            self._catalog.save(replace(record, destination=proposal.destination,
+                                                       confidence=proposal.confidence))
                 for record, destination, update_record in updates:
                     if record.server:
                         self._catalog.remember_observed_location(
@@ -2611,8 +2670,9 @@ class LocalReviewPanel(QGroupBox):
         y única actualiza el destino desde ``save_path`` (excepto al mover).
         Esa misma coincidencia guarda la última ubicación observada por
         servidor e identidad, aunque la revisión no se haya enviado, para
-        recuperarla si la ficha se elimina y se reimporta. Los destinos
-        pendientes de envío se conservan. Se desmarca «Incluir» en las filas
+        recuperarla si la ficha se elimina y se reimporta. Una propuesta
+        automática pendiente puede seguir al mismo hash al terminar un
+        traslado, no una elección manual. Se desmarca «Incluir» en las filas
         presentes o sin ausencia fiable tras un envío, sin alterar el historial.
 
         ``reliable=False`` conserva la lista para proponer destinos, pero el
@@ -2621,6 +2681,7 @@ class LocalReviewPanel(QGroupBox):
         """
         self.commit_edits()
         rejected = self._last_save_error
+        previous_moves = self._moving if self._remote_server == self._server() else None
         self._remote_torrents = torrents
         self._remote_snapshot = RemoteSnapshot(torrents)
         self._remote_server = self._server() if torrents is not None else ""
@@ -2629,6 +2690,12 @@ class LocalReviewPanel(QGroupBox):
             and reliable
             and len(torrents) <= MAX_REMOTE_TORRENTS
         )
+        # La omisión en una respuesta incompleta no confirma el fin del traslado.
+        moving = MovingContent(torrents)
+        if (previous_moves is not None and torrents is not None and not moving.active
+                and not (self._remote_checked and self._remote_snapshot.complete)):
+            moving = previous_moves
+        self._moving = moving
         if torrents is None or self._remote_checked:
             # Una fotografía nueva (o el cambio de servidor) sustituye a la
             # invalidación provocada por los envíos posteriores.
@@ -2637,7 +2704,7 @@ class LocalReviewPanel(QGroupBox):
         if not failed:
             failed = not self._reconcile_locks()
         if not failed:
-            failed = not self._sync_destinations()
+            failed = not self._sync_destinations(previous_moves)
         self._render()
         if not failed and self._catalog is not None:
             self._summary()
