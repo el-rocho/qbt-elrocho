@@ -1737,6 +1737,9 @@ class LocalReviewPanel(QGroupBox):
                 QApplication.processEvents()
             return set(imported + unchanged)
         finally:
+            # Parar también el temporizador que mostraría el diálogo si la
+            # importación terminó antes de su duración mínima.
+            progress.reset()
             progress.hide()
             progress.deleteLater()
 

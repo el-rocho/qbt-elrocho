@@ -3322,6 +3322,9 @@ class MainWindow(QMainWindow):
         self._capabilities = None
         self._discard_setup_session()
         if self._setup_dialog is not None:
+            # Una ventana modal hija no desaparece al cerrar su propietario.
+            if self._setup_dialog.isVisible():
+                self._setup_dialog.reject()
             self._setup_dialog.clear_credentials()
         # Solo en el cierre efectivo (sin trabajos pendientes), también cuando
         # se llega aquí desde el cierre diferido de _on_finished.

@@ -37,6 +37,18 @@ class SetupTests(unittest.TestCase):
             window.deleteLater()
         QApplication.processEvents()
 
+    def test_closing_parent_releases_modal_configuration_and_keyboard(self):
+        window = self.window()
+        window.show()
+        window.directory_config_button.click()
+        dialog = window._setup_dialog
+        QApplication.processEvents()
+        self.assertIs(QApplication.activeModalWidget(), dialog)
+        window.close()
+        QApplication.processEvents()
+        self.assertFalse(dialog.isVisible())
+        self.assertIsNot(QApplication.activeModalWidget(), dialog)
+
     def test_unified_settings_tabs_save_together_for_draft_server(self):
         from PySide6.QtWidgets import QPushButton
         a, b = "http://server-a", "http://server-b"
