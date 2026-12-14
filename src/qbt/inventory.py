@@ -1,0 +1,273 @@
+"""Inventario descartable. Ni las filas ni sus fechas demuestran presencia actual."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from .config import _is_absolute_path
+from .destinations import _has_parent_reference, _is_windows_path, _join_path, _safe_component
+from .directory_index import IndexLimits
+from .status import MAX_REMOTE_TORRENTS, complete_hashes, identities_match
+
+
+SCHEMA = {
+    "remote_torrents": """CREATE TABLE remote_torrents (
+        server TEXT NOT NULL, hash TEXT NOT NULL,
+        infohash_v1 TEXT, infohash_v2 TEXT,
+        name TEXT NOT NULL, state TEXT NOT NULL, progress REAL,
+        save_path TEXT NOT NULL, content_path TEXT NOT NULL, files TEXT,
+        PRIMARY KEY (server, hash)
+    )""",
+    "remote_v1": "CREATE INDEX remote_v1 ON remote_torrents (server, infohash_v1)",
+    "remote_v2": "CREATE INDEX remote_v2 ON remote_torrents (server, infohash_v2)",
+    "physical_entries": """CREATE TABLE physical_entries (
+        server TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL,
+        name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER, observed_at TEXT NOT NULL,
+        PRIMARY KEY (server, root, path)
+    )""",
+    "content_links": """CREATE TABLE content_links (
+        server TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL,
+        PRIMARY KEY (server, root, path, hash)
+    )""",
+    "inventory_sync": """CREATE TABLE inventory_sync (
+        server TEXT NOT NULL, root TEXT NOT NULL,
+        attempted_at TEXT NOT NULL, succeeded_at TEXT, coverage TEXT NOT NULL,
+        failure TEXT NOT NULL, PRIMARY KEY (server, root)
+    )""",
+}
+
+
+def _missing_objects(conn):
+    objects = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL"))
+    for name, sql in SCHEMA.items():
+        if name in objects and objects[name].split() != sql.split():
+            raise sqlite3.DatabaseError(f"Esquema de caché incompatible: {name}")
+    return SCHEMA.keys() - objects.keys()
+
+
+def check_schema(conn):
+    if _missing_objects(conn):
+        raise sqlite3.DatabaseError("Esquema de caché incompleto")
+
+
+def repair_missing(conn, version):
+    """Reparar solo objetos conocidos, sin borrar tablas de otro formato."""
+    if not _missing_objects(conn):
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("PRAGMA user_version").fetchone()[0] != version:
+            raise sqlite3.DatabaseError("El catálogo cambió de versión")
+        missing = _missing_objects(conn)
+        for name, statement in SCHEMA.items():
+            if name in missing:
+                conn.execute(statement)
+        # Una fecha huérfana no demuestra que la lista estuviera vacía.
+        if "inventory_sync" in missing:
+            conn.execute("DELETE FROM remote_torrents")
+            conn.execute("DELETE FROM physical_entries")
+        if "remote_torrents" in missing:
+            conn.execute("DELETE FROM inventory_sync WHERE root = ''")
+        if "physical_entries" in missing:
+            conn.execute("DELETE FROM inventory_sync WHERE root <> ''")
+        if missing & {"inventory_sync", "remote_torrents", "physical_entries"}:
+            conn.execute("DELETE FROM content_links")
+        check_schema(conn)
+
+
+@dataclass(frozen=True)
+class CachedListing:
+    """Una lectura histórica, siempre pendiente de comprobación en vivo."""
+
+    attempted_at: str
+    succeeded_at: str | None
+    coverage: str
+    failure: str
+    rows: list[dict]
+
+
+def _timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _hash(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", value):
+        raise ValueError
+    return value.lower()
+
+
+def _family(row, length, *keys):
+    values = {_hash(row[k]) for k in keys if row.get(k) not in (None, "")}
+    if not values:
+        return None
+    value = values.pop()
+    if values or len(value) != length:
+        raise ValueError
+    return value
+
+
+def _remote(row):
+    key = _hash(row["hash"])
+    v1 = _family(row, 40, "infohash_v1", "info_hash_v1", "info_hash")
+    v2 = _family(row, 64, "infohash_v2", "info_hash_v2")
+    # El identificador de 40 caracteres sin familia podría ser un prefijo v2.
+    if len(key) == 64:
+        if v2 and key != v2:
+            raise ValueError
+        v2 = key
+    elif (v1 and key != v1) or (not v1 and v2 and key != v2[:40]):
+        raise ValueError
+    fields = [row.get(k, "") for k in ("name", "state", "save_path", "content_path")]
+    if not all(isinstance(v, str) for v in fields) or not fields[0].strip():
+        raise ValueError
+    if any(path and (not _is_absolute_path(path) or _has_parent_reference(path))
+           for path in fields[2:]):
+        raise ValueError
+    progress = row.get("progress")
+    if progress is not None and (type(progress) not in (int, float) or not 0 <= progress <= 1):
+        raise ValueError
+    files = row.get("files")
+    if files is not None:
+        if not isinstance(files, list):
+            raise ValueError
+        files = json.dumps([_file_metadata(item) for item in files])
+    return key, v1, v2, fields[0], fields[1], progress, fields[2], fields[3], files
+
+
+def _file_metadata(item):
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+        raise ValueError
+    size = item.get("size")
+    if size is not None and (type(size) is not int or not 0 <= size < 2**63):
+        raise ValueError
+    return {k: item[k] for k in ("name", "size") if k in item}
+
+
+def _physical(root, row, at):
+    item = _file_metadata(row)
+    name = item["name"]
+    if not name or _safe_component(name, windows=_is_windows_path(root)) != name:
+        raise ValueError
+    if row["type"] not in ("dir", "file"):
+        raise ValueError
+    return _join_path(root, name), name, row["type"], item.get("size"), at
+
+
+class Inventory:
+    """La raíz vacía identifica la API; las demás, listados de un solo nivel."""
+
+    def __init__(self, catalog):
+        self.catalog = catalog
+
+    def _connection(self, server):
+        self.catalog._ensure_open()
+        if not server or not server.strip():
+            raise ValueError("El inventario necesita servidor")
+        return self.catalog._conn
+
+    def fail(self, server, reason, root="", *, coverage="failed", at=None):
+        db = self._connection(server)
+        with self.catalog.batch():
+            db.execute("""INSERT INTO inventory_sync VALUES (?, ?, ?, NULL, ?, ?)
+                          ON CONFLICT(server, root) DO UPDATE SET
+                          attempted_at=excluded.attempted_at, coverage=excluded.coverage,
+                          failure=excluded.failure""",
+                       (server, root, at or _timestamp(), coverage, reason))
+
+    def store(self, server, rows, root="", *, at=None):
+        db = self._connection(server)
+        at = at or _timestamp()
+        links = []
+        try:
+            limit = IndexLimits().max_entries if root else MAX_REMOTE_TORRENTS
+            if not isinstance(rows, list) or len(rows) > limit:
+                raise ValueError
+            if root and (not _is_absolute_path(root) or _has_parent_reference(root)):
+                raise ValueError
+            data = []
+            seen = set()
+            families = set()
+            for row in rows:
+                entry = _physical(root, row, at) if root else _remote(row)
+                if entry[0] in seen:
+                    raise ValueError
+                seen.add(entry[0])
+                if root:
+                    links.extend((server, root, entry[0], _hash(h)) for h in set(row.get("hashes", ())))
+                    data.append((server, root, *entry))
+                else:
+                    for identity in entry[1:3]:
+                        if identity:
+                            if identity in families:
+                                raise ValueError
+                            families.add(identity)
+                    data.append((server, *entry))
+        except (KeyError, TypeError, ValueError):
+            self.fail(server, "Lectura incompleta o ambigua", root, coverage="partial", at=at)
+            return False
+        with self.catalog.batch():
+            if root:
+                db.execute("DELETE FROM content_links WHERE server=? AND root=?", (server, root))
+                db.execute("DELETE FROM physical_entries WHERE server=? AND root=?", (server, root))
+                db.executemany("INSERT INTO physical_entries VALUES (?,?,?,?,?,?,?)", data)
+                db.executemany("INSERT INTO content_links VALUES (?,?,?,?)", links)
+            else:
+                db.execute("DELETE FROM remote_torrents WHERE server=?", (server,))
+                db.executemany("INSERT INTO remote_torrents VALUES (?,?,?,?,?,?,?,?,?,?)", data)
+                db.execute("""DELETE FROM content_links WHERE server=? AND hash NOT IN
+                              (SELECT hash FROM remote_torrents WHERE server=?)""", (server, server))
+            db.execute("INSERT OR REPLACE INTO inventory_sync VALUES (?,?,?,?,?,?)",
+                       (server, root, at, at, "level" if root else "complete", ""))
+        return True
+
+    def load(self, server, root=""):
+        db = self._connection(server)
+        if db.execute("PRAGMA user_version").fetchone()[0] < 7:
+            return None  # catálogo v6 abierto en modo de solo lectura
+        # Una sola lectura: no mezclar la fecha y las filas de dos ventanas.
+        join = ("physical_entries t ON s.server=t.server AND s.root=t.root" if root
+                else "remote_torrents t ON s.server=t.server")
+        result = db.execute("SELECT s.attempted_at,s.succeeded_at,s.coverage,s.failure,t.* "
+                            "FROM inventory_sync s LEFT JOIN " + join +
+                            " WHERE s.server=? AND s.root=? ORDER BY t.rowid", (server, root))
+        rows = []
+        listing = None
+        for record in result:
+            if listing is None:
+                listing = CachedListing(*record[:4], rows)
+            if record["server"] is not None:
+                item = dict(zip(record.keys()[4:], record[4:]))
+                if item.get("files") is not None:
+                    item["files"] = json.loads(item["files"])
+                rows.append(item)
+        return listing
+
+    def linked_hashes(self, server, root, path):
+        """Una lista vacía significa asociación desconocida, no ausencia."""
+        rows = self._connection(server).execute(
+            "SELECT hash FROM content_links WHERE server=? AND root=? AND path=? ORDER BY hash",
+            (server, root, path),
+        )
+        return [row[0] for row in rows]
+
+    def match(self, server, v1, v2):
+        hashes = complete_hashes(v1, v2)
+        if (v1 and "v1" not in hashes) or (v2 and "v2" not in hashes):
+            return None
+        rows = self._connection(server).execute(
+            """SELECT hash, infohash_v1, infohash_v2 FROM remote_torrents
+               WHERE (server=? AND infohash_v1=?) OR (server=? AND infohash_v2=?) LIMIT 2""",
+            (server, hashes.get("v1"), server, hashes.get("v2"))).fetchall()
+        if len(rows) == 1 and identities_match(v1, v2, rows[0][1], rows[0][2]):
+            return rows[0][0]
+        return None
+
+    def clear(self, server):
+        db = self._connection(server)
+        with self.catalog.batch():
+            for table in ("content_links", "physical_entries", "remote_torrents", "inventory_sync"):
+                db.execute(f"DELETE FROM {table} WHERE server=?", (server,))

@@ -232,7 +232,7 @@ class ObservedLocationMigrationTests(unittest.TestCase):
             columns = [row[1] for row in conn.execute(
                 "PRAGMA table_info(observed_locations)"
             )]
-        self.assertEqual(version, 6)
+        self.assertEqual(version, 7)
         self.assertIn("observed_locations", self._tables(path))
         self.assertEqual(
             columns, ["server", "info_hash_v1", "info_hash_v2", "destination"]
@@ -254,18 +254,18 @@ class ObservedLocationMigrationTests(unittest.TestCase):
         self.assertIn("observed_locations", self._tables(path))
         with closing(sqlite3.connect(path)) as conn:
             self.assertEqual(
-                conn.execute("PRAGMA user_version").fetchone()[0], 6
+                conn.execute("PRAGMA user_version").fetchone()[0], 7
             )
 
     def test_future_schema_is_still_rejected(self):
         path = self.dir / "futuro.sqlite3"
         make_v5_catalog(path)
         with closing(sqlite3.connect(path)) as conn, conn:
-            conn.execute("PRAGMA user_version=7")
+            conn.execute("PRAGMA user_version=8")
 
         with self.assertRaises(CatalogError) as caught:
             Catalog(path)
-        self.assertIn("7", str(caught.exception))
+        self.assertIn("8", str(caught.exception))
 
 
 class ObservedLocationReviewTests(unittest.TestCase):

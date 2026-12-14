@@ -1,6 +1,7 @@
 """Interfaz de revisión local, consulta y envío a qBittorrent."""
 
 import ctypes
+import sqlite3
 import sys
 import threading
 from dataclasses import replace
@@ -1043,6 +1044,7 @@ class MainWindow(QMainWindow):
 
         torrents_page = QWidget()
         torrents_layout = QVBoxLayout(torrents_page)
+        self._cached_torrents_note = ""
         self.torrents_status_label = QLabel(IDLE_TORRENTS_TEXT)
         self.torrents_status_label.setWordWrap(True)
         self.torrents_status_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1108,7 +1110,12 @@ class MainWindow(QMainWindow):
         self.directory_index_label.hide()
         directory_layout.addWidget(self.directory_index_label)
 
+        self.directory_cache_label = QLabel()
+        self.directory_cache_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.directory_cache_label.hide()
+        directory_layout.addWidget(self.directory_cache_label)
         self.directory_tabs = QTabWidget()
+        self.directory_tabs.currentChanged.connect(self._directory_cache_note)
         self.directory_tabs.setObjectName("directoryTabs")
         # Las pestañas de cada carpeta pueden recolocarse arrastrándolas.
         self.directory_tabs.setMovable(True)
@@ -1122,6 +1129,7 @@ class MainWindow(QMainWindow):
         self.table = self.local_table  # compatibilidad con la etapa anterior
         self._restore_column_widths()
         self._set_busy(False)
+        self._show_cached_inventory()
         _hide_windows_caption_icon(self)
 
     def showEvent(self, event):
@@ -1442,6 +1450,8 @@ class MainWindow(QMainWindow):
         return self.connection_label
 
     def _show(self, label: QLabel, style: str, message: str) -> None:
+        if label is self.torrents_status_label and self._cached_torrents_note:
+            message = (message + " " + self._cached_torrents_note).strip()
         label.setStyleSheet(style)
         label.setText(message)
 
@@ -1591,6 +1601,7 @@ class MainWindow(QMainWindow):
         self._recursive_index = None
         self._set_index_label("")
         self.local_group.set_remote_torrents(None)
+        self._cached_torrents_note = ""
         self.torrents_table.setRowCount(0)
         self._directory_cache.clear()
         for table in self.directory_tables.values():
@@ -2133,6 +2144,11 @@ class MainWindow(QMainWindow):
         if server != self._current_server() or roots != tuple(d.path for d in self._directories()):
             return
         panel = self.local_group
+        # La revisión actual ya trae manifiestos. Aprovecharlos sin otra petición.
+        if any(t.get("files") is not None for t in torrents):
+            warning = self._cache_result("torrents", torrents, server=server)
+            if warning:
+                self._show_warning(warning.strip(), "torrents")
         self._row_notes(marked, notes)
         panel.set_remote_torrents(torrents)
         if importing:
@@ -3053,11 +3069,13 @@ class MainWindow(QMainWindow):
             # puede corregir rutas persistidas y nunca debe alcanzar otra URL.
             if self._active_server != self._current_server():
                 return
+            self._cached_torrents_note = ""
             self._fill_torrents(payload)
+            warning = self._cache_result(context, payload)
             noun = "torrent" if len(payload) == 1 else "torrents"
             received = "recibido" if len(payload) == 1 else "recibidos"
             self._show_status(
-                f"{len(payload)} {noun} {received} en modo solo lectura.", context
+                f"{len(payload)} {noun} {received} en modo solo lectura.{warning}", context
             )
             self._record_batch_outcome(True, context, f"{len(payload)} {noun}")
         elif context.startswith("send:"):
@@ -3116,10 +3134,13 @@ class MainWindow(QMainWindow):
                 )
         elif context.startswith("directory:"):
             path = context.split(":", 1)[1]
+            if self._active_server != self._current_server():
+                return
+            warning = self._cache_result(context, payload)
             self._directory_cache[path] = payload
             self._fill_directory(path, payload)
             self._show_status(
-                f"{len(payload)} entrada(s) en {path} (solo el nivel inmediato).", context
+                f"{len(payload)} entrada(s) en {path} (solo el nivel inmediato).{warning}", context
             )
             self._record_batch_outcome(True, context, f"{len(payload)} entrada(s)")
 
@@ -3132,6 +3153,9 @@ class MainWindow(QMainWindow):
         if (self._closing or self._cancel_requested) and not context.startswith("send:"):
             return
         message = str(error)
+        if context == "torrents" or context.startswith(DIRECTORY_CONTEXT):
+            reason = "Acceso rechazado" if _is_auth_error(error) else "Error de consulta"
+            message += self._cache_result(context, reason=reason)
         if context == "setup_access":
             self._discard_setup_session()
         elif _is_auth_error(error):
@@ -3179,6 +3203,8 @@ class MainWindow(QMainWindow):
         send_stopped = self._send_cancelled
         cancelled = self._cancel_requested or send_stopped
         context = self._active_context or "version"
+        if cancelled and context and (context == "torrents" or context.startswith(DIRECTORY_CONTEXT)):
+            self._cache_result(context, reason="Consulta cancelada")
         if cancelled and context == "torrents":
             # El resultado descartado no puede sostener presencia ni ausencia,
             # tampoco cuando la consulta forma parte de un lote.
@@ -3234,12 +3260,65 @@ class MainWindow(QMainWindow):
                 "Consulta cancelada; no se muestran datos de esa consulta.", context
             )
 
+    def _directory_cache_note(self) -> None:
+        table = self.directory_tabs.currentWidget()
+        note = table.property("cacheNote") if table is not None else ""
+        self.directory_cache_label.setText(note or "")
+        self.directory_cache_label.setVisible(bool(note))
+
+    def _show_cached_inventory(self) -> None:
+        # Solo presentación. No alimentar la revisión, el índice ni los envíos
+        # con datos históricos, ni siquiera si la última consulta fue completa.
+        catalog = self.local_group._catalog
+        server = self._current_server()
+        if catalog is None or not server:
+            return
+        for root in ("", *self.directory_tables):
+            context = DIRECTORY_CONTEXT + root if root else "torrents"
+            try:
+                cached = catalog.inventory.load(server, root)
+                if cached is None or not cached.succeeded_at:
+                    continue
+                date = datetime.fromisoformat(cached.succeeded_at).astimezone()
+                note = f"Caché del {date:%Y-%m-%d %H:%M:%S} · pendiente de actualizar"
+                if cached.failure:
+                    note += " · última consulta incompleta o fallida"
+                if root:
+                    self._fill_directory(root, cached.rows)
+                    table = self.directory_tables[root]
+                    table.setProperty("cacheNote", note)
+                    self._directory_cache_note()
+                else:
+                    self._render_torrents(cached.rows)
+                    self._cached_torrents_note = note
+                    self._show_neutral("", context)
+            except (CatalogError, sqlite3.Error, ValueError, TypeError, OverflowError, OSError):
+                self._show_warning("No se pudo leer la caché. Pulse Actualizar.", context)
+
+    def _cache_result(self, context, payload=None, *, server=None, reason="Error de consulta"):
+        catalog = self.local_group._catalog
+        server = self._active_server if server is None else server
+        if not catalog or self._restore_pending or not server or server != self._current_server():
+            return ""
+        root = context.removeprefix(DIRECTORY_CONTEXT) if context != "torrents" else ""
+        try:
+            if payload is None:
+                catalog.inventory.fail(server, reason, root)
+            elif not catalog.inventory.store(server, payload, root):
+                return " Lectura incompleta o ambigua; caché no actualizada."
+        except (CatalogError, sqlite3.Error, ValueError, OverflowError):
+            return " No se pudo guardar la caché local."
+        return ""
+
     def _fill_torrents(self, torrents: list[dict]) -> None:
         # Una respuesta por encima del límite no se considera una fotografía
         # completa; la tabla puede mostrarla, pero el estado no afirma ausencia.
         self.local_group.set_remote_torrents(
             torrents, reliable=len(torrents) <= MAX_REMOTE_TORRENTS
         )
+        self._render_torrents(torrents)
+
+    def _render_torrents(self, torrents: list[dict]) -> None:
         sorting_enabled = self.torrents_table.isSortingEnabled()
         self.torrents_table.setSortingEnabled(False)
         self.torrents_table.setRowCount(0)
@@ -3261,6 +3340,8 @@ class MainWindow(QMainWindow):
         table = self.directory_tables.get(path)
         if table is None:
             return
+        table.setProperty("cacheNote", "")
+        self._directory_cache_note()
         sorting_enabled = table.isSortingEnabled()
         table.setSortingEnabled(False)
         table.setRowCount(0)

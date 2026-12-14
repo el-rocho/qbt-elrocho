@@ -10,9 +10,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
+from . import backup, inventory
 from .status import identities_match
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 _SIDECARS = ("-wal", "-shm", "-journal")
 # Nombre fijo del SAVEPOINT por operación. Los lotes no se anidan, así que una
 # sola pila de un nivel basta; se reutiliza el mismo nombre en cada escritura.
@@ -276,6 +277,10 @@ class Catalog:
             self.path = str(Path(raw).expanduser())
             try:
                 Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+                # Fijar el destino antes de abrir: SQLite y la copia previa
+                # deben usar el mismo archivo aunque cambie el enlace.
+                if Path(self.path).is_symlink():
+                    self.path = str(Path(self.path).resolve(strict=True))
             except OSError as exc:
                 raise CatalogError(
                     f"No se pudo crear la carpeta del catálogo: {exc}"
@@ -300,6 +305,7 @@ class Catalog:
             raise CatalogError(f"No se pudo abrir el catálogo: {exc}") from None
         self._conn.row_factory = sqlite3.Row
         self._initialize()
+        self.inventory = inventory.Inventory(self)
 
     def _ensure_open(self) -> None:
         if self._closed or self._conn is None:
@@ -475,7 +481,9 @@ class Catalog:
                 # consolidar ni migrar. La lectura es válida solo si el
                 # esquema ya está al día; si no, se falla sin tocar el archivo.
                 version = self._wait_for_version(conn, deadline)
-                if version == SCHEMA_VERSION:
+                if version in (6, SCHEMA_VERSION):
+                    if version == SCHEMA_VERSION:
+                        inventory.check_schema(conn)
                     self._ensure_observed_locations(conn)
                     return
                 self._reject_unknown_version(version)
@@ -487,13 +495,18 @@ class Catalog:
             self._check_compatible_before_journal(conn, deadline)
             self._single_file_journal(conn)
             version = self._wait_for_version(conn, deadline)
+            if version == 6 and not _is_memory(self.path) and _is_readonly_file(Path(self.path)):
+                self._ensure_observed_locations(conn)
+                return
             if version == SCHEMA_VERSION:
+                inventory.repair_missing(conn, SCHEMA_VERSION)
                 self._ensure_observed_locations(conn)
                 return
             self._reject_unknown_version(version)
             while True:
                 try:
                     self._migrate(conn)
+                    inventory.check_schema(conn)
                     self._ensure_observed_locations(conn)
                     return
                 except sqlite3.OperationalError as exc:
@@ -502,6 +515,7 @@ class Catalog:
                     # Mientras esperábamos, otra ventana pudo completar la
                     # migración: la versión ya basta para no repetir el DDL.
                     if self._version_or_none(conn) == SCHEMA_VERSION:
+                        inventory.check_schema(conn)
                         self._ensure_observed_locations(conn)
                         return
                     time.sleep(self._MIGRATION_POLL_SECONDS)
@@ -634,7 +648,7 @@ class Catalog:
 
     @staticmethod
     def _reject_unknown_version(version: int) -> None:
-        if version not in (0, 1, 2, 3, 4, 5):
+        if version not in (0, 1, 2, 3, 4, 5, 6):
             raise CatalogError(
                 f"Versión de esquema desconocida: {version} "
                 f"(se esperaba {SCHEMA_VERSION}); no se modifica el catálogo"
@@ -656,7 +670,20 @@ class Catalog:
                 conn.execute("ROLLBACK")
                 return
             self._reject_unknown_version(version)
+            if version == 6 and not _is_memory(self.path):
+                existing = {row[0].lower() for row in conn.execute("SELECT name FROM sqlite_master")}
+                if existing.intersection(inventory.SCHEMA):
+                    raise CatalogError("El catálogo v6 ya contiene objetos reservados de la caché")
+                # Bajo el bloqueo de escritor y antes del primer cambio de página.
+                try:
+                    backup.create_backup(Path(self.path).parent, catalog_path=self.path)
+                except backup.BackupError as exc:
+                    raise CatalogError(f"Falló la copia previa a la migración: {exc}") from None
             self._upgrade(conn, version)
+            self._ensure_observed_locations(conn)
+            for statement in inventory.SCHEMA.values():
+                conn.execute(statement)
+            inventory.check_schema(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.execute("COMMIT")
         except BaseException:

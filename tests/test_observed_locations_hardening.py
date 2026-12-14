@@ -230,7 +230,7 @@ class ObservedSchemaTests(_CatalogCase):
             }
             return version, tables, indexes
 
-    def test_v6_without_the_table_is_repaired_without_bumping_the_version(self):
+    def test_v6_without_the_table_is_repaired_during_migration(self):
         path = self.make_v6()
 
         catalog = Catalog(path)
@@ -248,7 +248,7 @@ class ObservedSchemaTests(_CatalogCase):
         )
 
         version, tables, indexes = self.raw(path)
-        self.assertEqual(version, 6)
+        self.assertEqual(version, 7)
         self.assertIn("observed_locations", tables)
         self.assertIn("observed_locations_v2", indexes)
 

@@ -178,9 +178,10 @@ class InspectBackupTests(RestoreBase):
         self.assertEqual(inspection.created_at, backup.created_at)
         config = inspection.component("config.json")
         catalog = inspection.component("catalog.sqlite3")
+        assert config is not None and catalog is not None
         self.assertEqual(config.size, (backup.path / "config.json").stat().st_size)
         self.assertEqual(config.sha256, sha256(backup.path / "config.json"))
-        self.assertEqual(catalog.schema_version, 6)
+        self.assertEqual(catalog.schema_version, 7)
         self.assertEqual(catalog.records, 2)
         self.assertEqual(catalog.send_history, 1)
         for name in inspection.names:
@@ -344,7 +345,7 @@ class InspectBackupTests(RestoreBase):
                 " quality TEXT, confidence TEXT, destination TEXT, included INTEGER,"
                 " error TEXT)"
             )
-            connection.execute("PRAGMA user_version=7")
+            connection.execute("PRAGMA user_version=8")
         folder = self.manual_backup(
             {"catalog.sqlite3": future.read_bytes()}, name="futuro"
         )

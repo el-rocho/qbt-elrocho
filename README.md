@@ -65,7 +65,16 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión 0.2.17.** Pulsa **Actualizar**, en la barra de acciones de la revisión
+**Versión 0.2.18.** Al abrir la aplicación, la última lectura guardada del
+servidor activo aparece con su fecha y el aviso «pendiente de actualizar». Es una
+referencia histórica, no una comprobación para enviar. Si falla la consulta,
+se conserva la última lectura válida.
+
+Antes de actualizar, crea una copia de seguridad. Al migrar el catálogo de v6
+a v7 se guarda además una copia automática del catálogo junto al original.
+Para volver a la versión anterior necesitarás la copia v6.
+
+Pulsa **Actualizar**, en la barra de acciones de la revisión
 local. Una sola consulta de solo lectura actualiza la lista de torrents y el
 nivel inmediato de todas las carpetas configuradas del servidor activo; también
 actualiza la ubicación que qBittorrent declara para los torrents enviados. La

@@ -272,7 +272,7 @@ historial de envío e «Incluir». Volver a añadirlo en un servidor no traslada
 modifica la revisión del otro, y quitarla o desmarcarla tampoco lo afecta. Las
 filas de otros servidores se conservan y solo se ocultan al cambiar de URL.
 
-**Migración del catálogo.** Un catálogo anterior pasa al esquema 6 al abrir esta
+**Migración del catálogo.** Un catálogo anterior pasa al esquema 7 al abrir esta
 versión, en una única transacción: la tabla `records` se recrea con clave
 primaria (servidor, ruta) si venía de una versión anterior a la 5, se conserva el
 orden visible de las filas y el historial de envíos no se toca. El esquema 6
@@ -282,9 +282,16 @@ caracteres de control ni componentes `..`; si dos filas de la misma identidad
 declaran destinos distintos, no se elige ninguno. Si otra ventana mantiene
 bloqueado el catálogo —al leer la versión o al migrar—, se espera hasta 30 s; un
 fallo deshace la transacción y deja el catálogo en su versión anterior.
-No hay vuelta atrás: una versión anterior no abre un catálogo v6. Cierre la
-aplicación y copie `qbt-elrocho.sqlite3` antes de actualizar o de volver a una
-versión previa.
+Antes de migrar un catálogo v6 en disco, la aplicación guarda una copia verificada
+en `qbt-elrocho-copia-…` junto al catálogo. Si falla la copia, no se migra.
+Conserve la copia v6: la aplicación 0.2.17 no puede abrir el catálogo v7.
+
+El esquema 7 separa los torrents y los listados inmediatos por servidor. Al abrir
+o restaurar, la última lectura válida del servidor activo aparece fechada y
+pendiente de actualizar. No autoriza envíos. Una lectura fallida o ambigua no
+sustituye la última válida. Los límites son 2000 torrents y 20 000 entradas por
+listado de carpeta; un nombre no seguro impide guardar ese listado. No se infieren
+asociaciones entre archivos y torrents a partir de un listado sin identidades.
 
 ### Actualizar torrents y carpetas; índice recursivo
 
@@ -841,7 +848,7 @@ Al confirmar:
    después se preparan: manifiesto con límite de tamaño, aplicación y formato,
    nombres exactos y únicos, tipo, tamaño y SHA-256. La configuración se carga
    con `config.load`. El catálogo se comprueba con la cabecera SQLite,
-   `PRAGMA integrity_check`, versión de esquema admitida (0 a 6), tablas y
+   `PRAGMA integrity_check`, versión de esquema admitida (0 a 7), tablas y
    columnas esperadas —en la versión 6, también `observed_locations`—, y una
    migración de prueba sobre **otra copia** que
    recorre el catálogo con su API real. La copia original no se abre en modo
@@ -919,7 +926,7 @@ Limitaciones y compatibilidad:
   manipulado, enlaces simbólicos, duplicados, nombres no reconocidos y rutas
   que escapan de la carpeta. Las rutas `source` del manifiesto no se usan como
   destino: los destinos se calculan siempre desde el perfil actual.
-- Un catálogo que declare el esquema 6 debe incluir la tabla
+- Un catálogo que declare el esquema 6 o 7 debe incluir la tabla
   `observed_locations` con sus cuatro columnas; si falta, la copia se rechaza
   en lugar de restaurarse y fallar después al guardar o reimportar. Las copias
   del esquema 5 se aceptan tal cual, sin migrar el archivo de origen.
@@ -967,11 +974,10 @@ configuración: no se reconstruye una IP a partir de antiguos valores embebidos.
 
 Antes de actualizar o volver a una versión anterior, cierre la aplicación y haga
 una copia del JSON, del catálogo y del INI; puede crear la del JSON y el catálogo
-con **Configuración → Crear copia** antes de cerrar, y copiar aparte el INI y el
-registro de importaciones si desea conservarlo. El formato de configuración versión 6 y el
-esquema de catálogo 6 no son compatibles con versiones anteriores: para volver a
-ellas restaure la copia compatible en lugar de cambiar el número de versión o el
-esquema a mano. Un catálogo v6 no se abre con una versión anterior. No comparta
+con **Configurar → Copia seguridad → Crear copia** antes de cerrar, y copiar aparte el INI y el
+registro de importaciones si desea conservarlo. La configuración sigue en versión 6
+y el catálogo usa el esquema 7. Para volver a una versión anterior, restaure una
+copia compatible en lugar de cambiar los números de versión a mano. No comparta
 su catálogo sin revisar rutas y metadatos personales.
 
 ## Si algo falla
@@ -1021,7 +1027,7 @@ copia. El progreso no modal y el almacén seguro opcional de credenciales son
 fases posteriores. El aislamiento de destinos por servidor, la importación de la
 carpeta del servidor, el envío con aprobación por lote, la casilla de
 subcarpeta por directorio (JSON versión 6 y migración desde la versión 5) y el
-catálogo con esquema 6 e identidad (servidor, ruta), con ubicaciones observadas
+catálogo con esquema 7 e identidad (servidor, ruta), con ubicaciones observadas
 persistentes, están implementados y
 cubiertos por pruebas automáticas; no se ha repetido una comprobación manual
 completa en Windows.
