@@ -8,7 +8,7 @@ import posixpath
 import re
 import sqlite3
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .config import _is_absolute_path
 from .destinations import _has_parent_reference, _is_windows_path, _join_path, _safe_component
@@ -94,6 +94,18 @@ class CachedListing:
 
 def _timestamp():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _remote_stamp(db, server, at):
+    # Dentro de BEGIN IMMEDIATE: ni dos ventanas ni un reloj de baja
+    # resolución deben reutilizar la versión de una fotografía anterior.
+    row = db.execute("SELECT succeeded_at FROM inventory_sync WHERE server=? AND root=''",
+                     (server,)).fetchone()
+    if row and row[0]:
+        previous = datetime.fromisoformat(row[0])
+        if datetime.fromisoformat(at) <= previous:
+            return (previous + timedelta(microseconds=1)).isoformat()
+    return at
 
 
 class InvalidInventory(ValueError):
@@ -233,7 +245,7 @@ class Inventory:
                               (SELECT hash FROM remote_torrents WHERE server=?)""", (server, server))
             db.executemany("INSERT INTO remote_torrents VALUES (?,?,?,?,?,?,?,?,?,?)",
                            ((server, *row) for row in entries if row[0] in added or row[0] in changed))
-            at = _timestamp()
+            at = _remote_stamp(db, server, _timestamp())
             db.execute("INSERT OR REPLACE INTO inventory_sync VALUES (?,?,?,?,?,?)",
                        (server, "", at, at, "complete", ""))
         return at, len(added), len(changed), len(removed)
@@ -346,6 +358,7 @@ class Inventory:
                 db.executemany("INSERT INTO physical_entries VALUES (?,?,?,?,?,?,?)", data)
                 db.executemany("INSERT INTO content_links VALUES (?,?,?,?)", links)
             else:
+                at = _remote_stamp(db, server, at)
                 db.execute("DELETE FROM remote_torrents WHERE server=?", (server,))
                 db.executemany("INSERT INTO remote_torrents VALUES (?,?,?,?,?,?,?,?,?,?)", data)
                 db.execute("""DELETE FROM content_links WHERE server=? AND hash NOT IN

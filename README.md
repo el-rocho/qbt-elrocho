@@ -65,7 +65,7 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
-**Versión 0.2.23.** Al iniciar o pulsar **Actualizar**, el inventario distingue los torrents registrados de los archivos que siguen en disco. Si una carpeta no se puede comprobar, su historial se conserva sin contar los archivos anteriores como presentes.
+**Versión 0.2.24.** Al iniciar o pulsar **Actualizar**, el inventario distingue los torrents registrados de los archivos que siguen en disco. Si una carpeta no se puede comprobar, su historial se conserva sin contar los archivos anteriores como presentes.
 
 **Versión 0.2.22.** Al añadir un original, el desplegable **Destino** muestra primero las carpetas compatibles detectadas para esa fila. En series, si una sola coincide en título y temporada, aparece en primer lugar. Con varias copias o un inventario incompleto, elige la ruta manualmente. La sugerencia no confirma la integridad del contenido.
 

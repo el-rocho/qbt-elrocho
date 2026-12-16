@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from qbt.catalog import Catalog
 from qbt.directory_index import IndexLimits, build_directory_index
@@ -104,6 +104,15 @@ class StorageTests(unittest.TestCase):
             self.assertFalse(scan.links)
             self.assertEqual(scan.unobserved, 1)
         self.assertEqual(self.scan(None).unchecked, {'/r/show/one'})
+
+    @patch("qbt.inventory._timestamp", return_value="2026-01-01T00:00:00+00:00")
+    def test_same_clock_tick_cannot_revalidate_old_scan(self, clock):
+        first = self.scan([ROW])
+        second = self.scan([])
+        self.scan([ROW])
+        for stale in (first, second):
+            with self.assertRaisesRegex(ValueError, "inventario remoto cambió"):
+                self.cache.publish_storage(stale)
 
     def test_rollback_and_stale_remote_snapshot(self):
         self.cache.publish_storage(self.scan())
