@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import threading
 from concurrent.futures import Future
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -48,7 +48,10 @@ from .config import (
     validate_directories,
 )
 from .connection_dialog import ConnectionDialog, URL_PLACEHOLDER
-from .destinations import _has_parent_reference, _join_path, _path_within, is_moving
+from .destinations import (
+    DestinationProposal, MovingContent, _file_destinations, _has_parent_reference,
+    _join_path, _path_within, is_moving, propose_destination_with_confidence,
+)
 from .directory_browser import DirectoryBrowserDialog
 from .directory_dialog import DirectoryConfigDialog
 from .directory_index import (
@@ -59,7 +62,9 @@ from .directory_index import (
     merge_cached_entries,
     merge_indexes,
 )
-from .local_review import LocalReviewPanel, import_log_path_for
+from .local_review import (
+    LocalReviewPanel, _remote_destination, _remote_save_path, _valid_destination, import_log_path_for,
+)
 from .instance_lock import (
     InstanceAlreadyActive,
     InstanceLock,
@@ -81,7 +86,7 @@ from .restore import (
     startup_recovery_hint,
 )
 from .style import HIGHLIGHTED_ACTION_QSS, TABLE_SELECTION_QSS
-from .status import MAX_REMOTE_TORRENTS, identities_match
+from .status import MAX_REMOTE_TORRENTS, RemoteSnapshot, identities_match
 from .sync import synchronize
 from .torrent import MAX_TORRENT_BYTES, TorrentError, identify_torrent
 
@@ -713,15 +718,151 @@ def _catalog_path_for(settings, catalog_path) -> Path | None:
     return Path(text).expanduser()
 
 
+@dataclass(frozen=True)
+class _Evidence:
+    index: DirectoryIndex
+    torrents: list[dict] | None
+    snapshot: RemoteSnapshot
+    moving: MovingContent
+    live: bool
+
+
 class _HistoryAwareReviewPanel(LocalReviewPanel):
     """Muestra la ubicación actual del catálogo sin ocultar el envío histórico.
 
     El destino auditado queda en el tooltip y nunca sustituye a una ubicación
     observada o corregida después. Los envíos aceptados sin auditoría se marcan
-    «(no registrado)». Esta capa de presentación no escribe en el catálogo.
+    «(no registrado)». Las propuestas solo modifican las fichas nuevas del lote.
     """
 
     review_notes = None
+
+    _batch_evidence: _Evidence | None = None
+
+    def __init__(self, *args, **kwargs):
+        self._proposal_notes = {}
+        super().__init__(*args, **kwargs)
+
+    def _evidence(self):
+        if self._batch_evidence is not None:
+            return self._batch_evidence
+        server = self._server()
+        roots = tuple(d.path for d in self._directories())
+        if not server or not self._catalog:
+            return None
+        live = self._remote_server == server and self._remote_checked
+        try:
+            inventory = self._catalog.inventory
+            cached = None if live else inventory.load(server)
+            index = inventory.storage_index(server, roots)
+            manual = self._dir_cache()
+            if not index.entries and not index.failed_paths and isinstance(manual, DirectoryIndex):
+                index = manual
+        except (sqlite3.Error, ValueError, TypeError) as exc:
+            raise CatalogError("No se pudo leer el inventario local.") from exc
+        torrents = self._remote_torrents if live else (
+            cached.rows if cached and cached.succeeded_at else None
+        )
+        return _Evidence(index, torrents, self._remote_snapshot if live else RemoteSnapshot(torrents),
+                         self._moving if live else MovingContent(torrents), live)
+
+    def _observed_import_destination(self, server, v1, v2, kind, sent):
+        # Una observación antigua no es una entrada del inventario activo.
+        if not self._batch_evidence:
+            return None
+        matches = self._batch_evidence.snapshot.matching(v1, v2)
+        if self._batch_evidence.live and not self._batch_evidence.snapshot.complete:
+            return None
+        if len(matches) != 1 or is_moving(matches[0]):
+            return None
+        path = matches[0].get("save_path")
+        if (sent and isinstance(path, str) and _valid_destination(path)
+                and not _has_parent_reference(path)):
+            return path or None
+        return _remote_save_path(path, self._compatible_roots(kind, server)) or None
+
+    def _proposed_destination(self, kind, title, season=None, exclude_source=None):
+        try:
+            evidence = self._evidence()
+        except CatalogError:
+            # Nunca sustituir una propuesta por una ruta del historial si
+            # durante una edición no podemos consultar la caché.
+            return DestinationProposal("", "baja")
+        if not evidence:
+            return super()._proposed_destination(kind, title, season, exclude_source)
+        roots = self._directories()
+        cache = evidence.moving.filtered(evidence.index)
+        remote = _remote_destination(evidence.torrents, kind, title, season, roots)
+        if evidence.live and not evidence.snapshot.complete:
+            remote = None
+        if remote is not None and remote.confidence == "alta":
+            result = remote
+            reason = ("Torrent de la misma serie y temporada." if kind == "Serie" and season is not None
+                      else "Torrent con título compatible.")
+        elif files := _file_destinations(kind, title, roots, cache, season):
+            result = DestinationProposal(files[0], "alta" if len(files) == 1 else "baja")
+            reason = "Carpeta con archivos del mismo título."
+        elif remote:
+            result = remote
+            reason = "Coincidencia aproximada o varias rutas de torrents."
+        else:
+            result = propose_destination_with_confidence(
+                kind, title, roots, (), cache, season, self._server(),
+            )
+            fallback = propose_destination_with_confidence(
+                kind, title, roots, (), None, season, self._server(),
+            )
+            reason = ("Carpeta existente con título compatible." if result != fallback
+                      else "Regla de tipo y subcarpeta.")
+        if exclude_source:
+            if not evidence.index.complete:
+                reason += " Inventario físico incompleto."
+            if not evidence.live:
+                reason += " Lectura anterior o sin comprobar."
+            self._proposal_notes[self._server(), exclude_source] = (result.destination, reason)
+        return result
+
+    def _import_into_batch(self, files, imported, unchanged, outcomes, progress):
+        self._batch_evidence = self._evidence()
+        try:
+            super()._import_into_batch(files, imported, unchanged, outcomes, progress)
+            if self._batch_evidence:
+                self._review_cached(set(imported), set(unchanged))
+        finally:
+            self._batch_evidence = None
+
+    def _review_cached(self, new, unchanged):
+        assert self._catalog is not None and self._batch_evidence is not None
+        evidence = self._batch_evidence
+        index, torrents = evidence.index, evidence.torrents
+        records = self._visible_records()
+        sources = new | unchanged
+        marked = [r for r in records if r.source in sources and not r.error]
+        if not marked or (not index.entries and torrents is None):
+            return
+        notes, locations = _review_findings(records, marked, torrents, index)
+        self.review_notes = dict(self.review_notes or {})
+        self._warning_snapshot = None
+        for r in marked:
+            self.review_notes[r.server, r.source] = (
+                (r.info_hash_v1, r.info_hash_v2), notes.get(r.source, ""),
+            )
+            if (r.source in new and not self._is_sent(r)
+                    and len(evidence.snapshot.matching(r.info_hash_v1, r.info_hash_v2)) > 1):
+                self._catalog.save(replace(r, destination="", confidence="baja", included=False))
+                continue
+            paths = locations.get(r.source, set())
+            self.set_detected_paths(r, paths)
+            if (not paths or r.source not in new
+                    or evidence.snapshot.has_identity(r.info_hash_v1, r.info_hash_v2)):
+                continue
+            choices, _ = self._row_paths(r)
+            if index.complete and len(paths) == len(choices) == 1:
+                updated = replace(r, destination=choices[0], confidence="archivo", included=False)
+            else:
+                updated = replace(r, destination="", confidence="baja", included=False)
+            if updated != r:
+                self._catalog.save(updated)
 
     def _review_note(self, record):
         note = (self.review_notes or {}).get((record.server, record.source))
@@ -824,6 +965,20 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
                                 "\nUbicación del contenido declarada por qBitTorrent: "
                                 + _display_text(content, limit=None)
                             )
+                    if record.confidence == "archivo":
+                        note += "\nCaché: estructura y tamaños coincidentes; integridad no comprobada."
+                    if record.confidence == "servidor":
+                        note += "\nIdentidad coincidente en el inventario de torrents."
+                    elif record.confidence == "manual":
+                        note += "\nDestino elegido manualmente."
+                    elif record.confidence != "archivo":
+                        path, reason = self._proposal_notes.get((record.server, record.source), (None, ""))
+                        if path == record.destination and path:
+                            note += "\n" + reason
+                        elif not record.destination:
+                            note += "\nSin propuesta segura. Revise las ubicaciones y la cobertura."
+                    if not self._remote_checked and "Lectura anterior" not in note:
+                        note += "\nLectura anterior o sin comprobar. Pulse Actualizar."
                     destination.setToolTip(note)
                     editor = destination.lineEdit()
                     if editor is not None:
@@ -953,7 +1108,7 @@ class MainWindow(QMainWindow):
         local_group = _HistoryAwareReviewPanel(
             self._settings, self._directories, self._dir_cache, catalog_path,
             self._current_server, browser_opener=self._open_directory_browser,
-            send_callback=self._preflight, after_add=self._review_added,
+            send_callback=self._preflight,
             restore_locked=self._restore_pending,
             force_start=self._app_config.force_start,
         )
@@ -2115,18 +2270,7 @@ class MainWindow(QMainWindow):
             return
         self._start_review(marked)
 
-    def _review_added(self, sources):
-        panel = self.local_group
-        marked = [r for r in panel._visible_records() if r.source in sources and not r.error]
-        if not marked:
-            return
-        if (self.busy or not self._current_server()
-                or self.url_edit.text().rstrip("/") != self._current_server()):
-            panel._reject("Archivos no comprobados: revise la conexión y vuelva a añadirlos.")
-            return
-        self._start_review(marked, importing=True)
-
-    def _start_review(self, marked, *, importing=False):
+    def _start_review(self, marked):
         panel = self.local_group
         server = self._current_server()
         self._review_result = None
@@ -2136,13 +2280,8 @@ class MainWindow(QMainWindow):
         limits = self._index_limits
         cancel = self._review_cancel = threading.Event()
 
-        # Añadir reutiliza la última lectura de esta sesión. El envío exige
-        # una comprobación independiente incluso con una caché recién creada.
-        snapshot = (panel._remote_torrents if panel._remote_checked
-                    and panel._remote_server == server else None)
-
         def review(client):
-            torrents = snapshot if importing else client.torrents_info(include_files=True)
+            torrents = client.torrents_info(include_files=True)
             if torrents is not None and len(torrents) > MAX_REMOTE_TORRENTS:
                 raise QBittorrentError("Lista de torrents incompleta")
             index = build_directory_index(
@@ -2152,7 +2291,7 @@ class MainWindow(QMainWindow):
             if cancel.is_set():
                 return None
             notes, locations = _review_findings(records, marked, torrents, index)
-            return server, marked, torrents, notes, roots, importing, locations, index.complete
+            return server, marked, torrents, notes, roots, locations, index.complete
 
         self._start_query(review, "preflight", "Comprobando posibles duplicados…")
 
@@ -2198,20 +2337,14 @@ class MainWindow(QMainWindow):
         panel._reload_records()
         panel._render()
 
-    def _finish_review(self, server, marked, torrents, notes, roots, importing, locations, complete=True):
+    def _finish_review(self, server, marked, torrents, notes, roots, locations, complete=True):
         if server != self._current_server() or roots != tuple(d.path for d in self._directories()):
             return
         panel = self.local_group
         self._row_notes(marked, notes)
         # Los hallazgos parciales sirven para elegir, no para aprobar una ruta.
         verified = locations if complete else dict.fromkeys(locations, ())
-        if importing:
-            if not panel._reconcile_locks():
-                return
-            for record in marked:
-                panel.set_detected_paths(record, locations.get(record.source, ()))
-            self._apply_locations(marked, verified)
-            return
+
         panel.set_remote_torrents(torrents)
         if any(panel._remote_present(r) is None for r in marked):
             panel._reject("Servidor no comprobado: faltan identidades fiables. No se envió nada.")
@@ -3389,8 +3522,8 @@ class MainWindow(QMainWindow):
         self.directory_cache_label.setVisible(bool(note))
 
     def _show_cached_inventory(self) -> None:
-        # Solo presentación. No alimentar la revisión, el índice ni los envíos
-        # con datos históricos, ni siquiera si la última consulta fue completa.
+        # Solo presentación. Las propuestas leen SQLite por separado, sin
+        # promover la caché a una comprobación de presencia para el envío.
         catalog = self.local_group._catalog
         server = self._current_server()
         if catalog is None or self._config_load_error:

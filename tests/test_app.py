@@ -2049,50 +2049,77 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(history[b_url].destination, "/srv/b/series/season-1")
         self.assertEqual({s.result for s in history.values()}, {"ok"})
 
-    def test_add_button_runs_parallel_fresh_http_review_and_does_not_send(self):
+    def test_cached_external_identity_is_not_a_live_snapshot(self):
         source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
         make_torrent(source)
-        self.window._fill_torrents([])
-        for root in DEFAULT_PATHS:
-            self.route(self.dir_route(root), json.dumps([
-                {"name": f"DEMO-{i}", "type": "dir"} for i in range(10)
-            ]), delay=.02)
-            for i in range(10):
-                values = [{"name": "DEMO Serie", "type": "file", "size": 1}]
-                self.route(self.dir_route(root + f"/DEMO-{i}"),
-                           json.dumps(values if (root, i) == ("/library/series", 9) else []),
-                           delay=.02)
-        client = self.window._client_for_url(self.base_url)
-        read = client.directory_content
-        lock = threading.Lock()
-        active = peak = 0
+        panel = self.window.local_group
+        catalog = panel._catalog
+        assert catalog is not None
+        key = read_torrent(source).info_hash_v1
+        row = dict(hash=key, infohash_v1=key, name="Externo", save_path="/library/series/Real")
+        self.assertTrue(catalog.inventory.store(self.base_url, [row]))
+        catalog.inventory.fail(self.base_url, "sin acceso")
+        self._add_from_dialog(source)
+        record = panel._records[0]
+        self.assertEqual(record.destination, row["save_path"])
+        self.assertIsNone(panel._remote_present(record))
+        self.assertTrue(panel._send_locked(record))
+        self.assertFalse(record.included)
+        combo = self.window.local_table.cellWidget(0, 5)
+        assert combo is not None
+        self.assertIn("anterior", combo.toolTip())
+        self.assertEqual(self.requests(), [])
 
-        def observe(*args, **kwargs):
-            nonlocal active, peak
-            with lock:
-                active += 1
-                peak = max(peak, active)
-            try:
-                return read(*args, **kwargs)
-            finally:
-                with lock:
-                    active -= 1
+    def test_cached_episode_without_torrent_beats_history(self):
+        source = Path(self.prefs.name) / "DEMO.Serie.S02E02.torrent"
+        make_torrent(source, name="Nuevo.mkv")
+        panel = self.window.local_group
+        catalog = panel._catalog
+        assert catalog is not None
+        key = read_torrent(source).info_hash_v1
+        catalog.remember_observed_location(self.base_url, key, None, "/library/series/Retirada")
+        inv = catalog.inventory
+        self.assertTrue(inv.store(self.base_url, []))
+        self.assertTrue(inv.store(self.base_url, [dict(type="dir", name="Original")], "/library/series"))
+        path = "/library/series/Original"
+        self.assertTrue(inv.store(self.base_url, [dict(type="file", name="DEMO.Serie.S02E01.mkv", size=3)], path))
+        self._add_from_dialog(source)
+        record = panel._records[0]
+        self.assertEqual(record.destination, path)
+        panel._change(record.source, destination="/library/series/Manual")
+        self._add_from_dialog(source)
+        panel._change(record.source, title="Cambio")
+        self.assertEqual(panel._records[0].destination, "/library/series/Manual")
+        self.assertEqual(self.requests(), [])
 
-        with mock.patch.object(client, "directory_content", side_effect=observe):
-            self._add_from_dialog(source)
-        self.assertFalse(any("torrents/info" in r["path"] for r in self.requests()))
-        self.assertGreater(peak, 1)
-        self.assertLessEqual(peak, 8)
-        self.assertEqual(active, 0)
-        queries = [r for r in self.requests() if "getDirectoryContent?" in r["path"]]
-        self.assertEqual(len(queries), len(DEFAULT_PATHS) * 11)
-        self.assertFalse(any(r["method"] == "POST" for r in self.requests()))
-        record = self.window.local_group._visible_records()[0]
+    def test_add_button_and_edit_use_only_cached_storage(self):
+        source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source)
+        self.route(self.TORRENTS_PATH, "[]")
+        for path in DEFAULT_PATHS:
+            self.route(self.dir_route(path), "[]")
+        self.route(self.dir_route("/library/series"), '[{"type":"dir","name":"DEMO-9"}]')
+        self.route(self.dir_route("/library/series/DEMO-9"),
+                   '[{"type":"file","name":"DEMO Serie","size":1}]')
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        before = len(self.requests())
+        self.assertGreater(before, 0)
+        self._add_from_dialog(source)
+        panel = self.window.local_group
+        record = panel._visible_records()[0]
+        self.assertEqual(self.requests()[before:], [])
         self.assertEqual(record.destination, "/library/series/DEMO-9")
         self.assertEqual(record.confidence, "archivo")
         self.assertFalse(record.included)
+        panel._change(record.source, title="Otro")
+        self.assertEqual(panel._records[0].destination, record.destination)
+        self.assertEqual(self.requests()[before:], [])
+        combo = self.window.local_table.cellWidget(0, 5)
+        assert combo is not None
+        self.assertIn("estructura", combo.toolTip())
 
-    def test_import_review_reads_independent_folders_concurrently_and_fresh(self):
+    def test_preflight_reads_independent_folders_concurrently_and_fresh(self):
         source = self._import_included()
         records = self.window.local_group._visible_records()
         tree = {}
@@ -2125,13 +2152,13 @@ class MainWindowTests(unittest.TestCase):
                         self.active -= 1
 
         with mock.patch.object(self.window, "_start_query") as start:
-            self.window._start_review(records, importing=True)
+            self.window._start_review(records)
         client = DelayedClient()
         operation = start.call_args.args[0]
         result = operation(client)
         self.assertGreater(client.peak, 1, "La revisión serializa todas las lecturas de carpetas")
         self.assertLessEqual(client.peak, 8)
-        self.assertFalse(hasattr(client, "include_files"))
+        self.assertTrue(client.include_files)
         self.assertCountEqual(client.calls, tree)
         self.assertEqual(len(client.calls), len(set(client.calls)))
         *_, locations, complete = result
@@ -2216,6 +2243,62 @@ class MainWindowTests(unittest.TestCase):
             ask.assert_not_called()
         self.assertIn("no comprobado", self.window.local_status_label.text())
 
+    def _refresh_then_add(self, source, *, reliable=True):
+        self.route(self.TORRENTS_PATH, "[]" if reliable else "", status=200 if reliable else 500)
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        before = len(self.requests())
+        self._add_from_dialog(source)
+        self.assertEqual(self.requests()[before:], [])
+
+    def test_cached_batch_distinguishes_partial_matches_and_keeps_manual_path(self):
+        panel = self.window.local_group
+        catalog = panel._catalog
+        assert catalog is not None
+        root = "/library/series"
+        self.set_directories([DirectoryConfig(root, "Serie")])
+        path = root + "/Real"
+        remote = dict(hash="b" * 40, infohash_v1="b" * 40, name="DEMO.Serie.S02E10",
+                      save_path=path, files=[dict(name="uno.mkv", size=1), dict(name="dos.mkv", size=2)])
+        self.window._fill_torrents([remote])
+        sources = [Path(self.prefs.name) / f"DEMO.Serie.S02E0{i}.torrent" for i in [1, 2]]
+        make_torrent(sources[0], name="uno.mkv")
+        make_torrent(sources[1], name="nuevo.mkv", byte=b"z")
+        self.window.import_files(list(map(str, sources)))
+        first, second = panel._visible_records()
+        self.assertIn("coincidente", panel._review_note(first) or "")
+        self.assertEqual(len(panel.included_records()), 2)
+        self.assertEqual(second.destination, path)
+        combo = self.window.local_table.cellWidget(1, 5)
+        assert combo is not None
+        self.assertIn("temporada", combo.toolTip())
+        panel._choose_destination(second.source, self.base_url, path)
+        self.assertEqual(panel._records[1].confidence, "manual")
+        panel._change(second.source, title="Nuevo título")
+        self.assertEqual(panel._records[1].destination, path)
+        self.assertEqual(self.requests(), [])
+
+    def test_cached_stale_branch_is_not_recovered_by_manual_index(self):
+        root = "/library/series"
+        self.set_directories([DirectoryConfig(root, "Serie")])
+        self.route(self.TORRENTS_PATH, "[]")
+        self.route(self.dir_route(root), '[{"type":"dir","name":"Old"}]')
+        self.route(self.dir_route(root + "/Old"), '[{"type":"file","name":"Episode.mkv","size":1}]')
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        panel = self.window.local_group
+        catalog = panel._catalog
+        assert catalog is not None
+        self.assertTrue(catalog.inventory.storage_index(self.base_url, (root,)).complete)
+        catalog.inventory.fail(self.base_url, "inaccesible", root)
+        source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source, name="Episode.mkv")
+        before = len(self.requests())
+        self._add_from_dialog(source)
+        self.assertEqual(self.requests()[before:], [])
+        self.assertEqual(panel._records[0].destination, root)
+        self.assertNotIn("Episode.mkv", panel._review_note(panel._records[0]) or "")
+
     def _add_from_dialog(self, source):
         with mock.patch("qbt.local_review.QFileDialog.getOpenFileNames",
                         return_value=([str(source)], "")):
@@ -2238,7 +2321,7 @@ class MainWindowTests(unittest.TestCase):
         for path in DEFAULT_PATHS:
             files = [{"type": "file", "name": name, "size": 1}]
             self.route(self.dir_route(path), json.dumps(files if path == "/library/movies" else []))
-        self._add_from_dialog(source)
+        self._refresh_then_add(source)
         table = self.window.local_table
         destination = table.cellWidget(0, 5)
         status, include, warnings = (table.item(0, col) for col in (6, 7, 8))
@@ -2268,7 +2351,7 @@ class MainWindowTests(unittest.TestCase):
         for path in paths:
             self.route(self.dir_route(path), json.dumps([dict(type="file", name=episode, size=1)]))
         self.route(self.dir_route("/otra"), "", status=500)
-        self._add_from_dialog(source)
+        self._refresh_then_add(source)
         panel = self.window.local_group
         combo = self.window.local_table.cellWidget(0, 5)
         assert isinstance(combo, QComboBox)
@@ -2300,7 +2383,7 @@ class MainWindowTests(unittest.TestCase):
         self.route(self.dir_route("/series"), '[{"type":"dir","name":"Show"}]')
         self.route(self.dir_route("/series/Show"), '[{"type":"file","name":"Episode.mkv","size":1}]')
         self.window._fill_torrents([])
-        self._add_from_dialog(source)
+        self._refresh_then_add(source)
         panel = self.window.local_group
         before = panel._records[0]
         self.assertIn("Episode.mkv", panel._review_note(before) or "")
@@ -2313,13 +2396,13 @@ class MainWindowTests(unittest.TestCase):
         assert index is not None
         self.assertEqual(index.entries["/series"][0]["name"], "Show")
 
-    def test_add_scans_new_files_and_never_chooses_between_copies(self):
+    def test_add_reads_cached_files_and_never_chooses_between_copies(self):
         source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
         make_torrent(source, name="Episode.mkv")
         self.window._fill_torrents([])
         for path in DEFAULT_PATHS:
             self.route(self.dir_route(path), '[{"type":"file","name":"Episode.mkv","size":1}]')
-        self._add_from_dialog(source)
+        self._refresh_then_add(source)
         row = self.window.local_group._records[0]
         self.assertFalse(row.included)
         self.assertFalse(row.destination)
@@ -2327,13 +2410,16 @@ class MainWindowTests(unittest.TestCase):
         assert warning is not None
         self.assertIn("Varias ubicaciones", warning.text())
         self.assertIn("/library/series", warning.text())
+        panel = self.window.local_group
+        panel._change(row.source, title="Nueva clasificación")
+        self.assertFalse(panel._records[0].destination)
 
     def test_add_partial_inventory_does_not_guess_even_with_one_match(self):
         source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
         make_torrent(source, name="Episode.mkv")
         self.window._fill_torrents([])
         self.route(self.dir_route("/library/series"), '[{"type":"file","name":"Episode.mkv","size":1}]')
-        self._add_from_dialog(source)
+        self._refresh_then_add(source)
         row = self.window.local_group._records[0]
         warning = self.window.local_table.item(0, 8)
         assert warning is not None
@@ -2375,7 +2461,7 @@ class MainWindowTests(unittest.TestCase):
             self.route(self.dir_route(path), "[]")
         route = self.dir_route("/library/movies")
         self.route(route, '[{"type":"file","name":"antiX.iso","size":1}]')
-        self._add_from_dialog(source)
+        self._refresh_then_add(source)
         panel = self.window.local_group
         self.assertEqual(panel._records[0].destination, "/library/movies")
         self.assertFalse(panel._records[0].included)
@@ -2432,7 +2518,7 @@ class MainWindowTests(unittest.TestCase):
         for path in DEFAULT_PATHS:
             self.route(self.dir_route(path), "[]")
         self.route(self.dir_route("/library/movies"), '[{"type":"file","name":"antiX.iso","size":1}]')
-        self._add_from_dialog(source)
+        self._refresh_then_add(source, reliable=False)
         panel = self.window.local_group
         record = panel._records[0]
         self.assertFalse(record.included)

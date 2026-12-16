@@ -224,7 +224,7 @@ class InventoryTests(unittest.TestCase):
             window._batch = True
             window._on_success(1, "torrents", [dict(self.row, name="Actual")])
             window._batch = False
-            window._finish_review(A, [], [dict(self.row, name="Solo revisión")], {}, ("/media",), True, {})
+            window._finish_review(A, [], [dict(self.row, name="Solo revisión")], {}, ("/media",), {})
         finally:
             window.close()
             app.processEvents()

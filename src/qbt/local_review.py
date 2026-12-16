@@ -640,7 +640,7 @@ class _ReviewTable(QTableWidget):
 class LocalReviewPanel(QGroupBox):
     def __init__(self, settings, directories, dir_cache, catalog_path=None, server=None,
                  browser_opener=None, send_callback=None, restore_locked=False,
-                 force_start=False, after_add=None) -> None:
+                 force_start=False) -> None:
         super().__init__()
         # La sección ya no muestra rótulo visible: el título ocupaba una fila
         # entera y la barra de acciones identifica el área. El nombre se
@@ -652,7 +652,6 @@ class LocalReviewPanel(QGroupBox):
         self._server = server if server is not None else (lambda: "")
         self._browser_opener = browser_opener
         self._send_callback = send_callback
-        self._after_add = after_add
         self._rendering = False
         self._warning_snapshot = None
         self._local_matches = MatchIndex()
@@ -1457,9 +1456,7 @@ class LocalReviewPanel(QGroupBox):
         files, _ = QFileDialog.getOpenFileNames(
             self, "Seleccionar torrents", "", "Archivos torrent (*.torrent)"
         )
-        added = self.import_files(files)
-        if added and self._after_add:
-            self._after_add(added)
+        self.import_files(files)
 
     def _log_import(self, source: str, event: str, reason: str = "") -> None:
         """Anota un resultado; un fallo del registro no afecta a la importación."""
@@ -1701,7 +1698,7 @@ class LocalReviewPanel(QGroupBox):
         """
         if chosen is None:
             server, chosen = None, server
-        self._change(source, server, destination=chosen or "")
+        self._change(source, server, destination=chosen or "", chosen_explicitly=True)
 
     def import_files(self, files: list[str]) -> set[str] | None:
         if self._restore_locked:
@@ -2356,7 +2353,8 @@ class LocalReviewPanel(QGroupBox):
             self.table.setSortingEnabled(sorting_enabled)
             self._rendering = False
 
-    def _change(self, source: str, server: str | None = None, **changes) -> None:
+    def _change(self, source: str, server: str | None = None, *,
+                chosen_explicitly=False, **changes) -> None:
         if self._rendering or self._catalog is None:
             return
         if self._restore_locked:
@@ -2427,6 +2425,9 @@ class LocalReviewPanel(QGroupBox):
                 # temporada), solo se descarta el destino repetido: perder esa
                 # otra edición sería un fallo silencioso.
                 if set(changes) == {"destination"}:
+                    if chosen_explicitly and target and record.confidence != "manual":
+                        self._save(replace(record, confidence="manual"))
+                        self._render()
                     return
                 del changes["destination"]
                 explicit_destination = False
@@ -2445,30 +2446,24 @@ class LocalReviewPanel(QGroupBox):
             new_kind = changes.get("kind", record.kind)
             new_title = changes.get("title", record.title)
             new_season = changes.get("season", record.season)
-            old_proposal = self._proposed_destination(
-                record.kind, record.title, record.season, exclude_source=source
-            )
-            # Un destino automático se recalcula aunque la evidencia haya
-            # cambiado (por ejemplo, al llegar torrents remotos o un índice
-            # nuevo). Una corrección manual solo se recalcula si el destino
-            # sigue siendo el que produce la política de una raíz elegida;
-            # una ruta escrita a mano se conserva. Un destino indicado en esta
-            # misma edición es explícito y manda: recalcularlo lo descartaría.
-            automatic = (record.confidence != "manual"
-                         or record.destination == old_proposal.destination)
-            if (not self._is_sent(record) and not explicit_destination and automatic
-                    and (record.destination or record.confidence != "manual")):
+            # Una elección explícita puede coincidir con la sugerencia. No
+            # deducir su procedencia comparando rutas con la caché de hoy.
+            automatic = record.confidence not in ("manual", "archivo", "servidor")
+            if not target and record.confidence == "manual" and record.destination:
+                # Sin conexión se conserva la política de la raíz seleccionada.
+                automatic = record.destination == self._proposed_destination(
+                    record.kind, record.title, record.season, exclude_source=source,
+                ).destination
+            if not record.destination and self._row_paths(record)[0]:
+                # El título no resuelve una recuperación con copias o cobertura parcial.
+                automatic = False
+            if automatic and not self._is_sent(record) and not explicit_destination:
                 new_proposal = self._proposed_destination(
                     new_kind, new_title, new_season, exclude_source=source
                 )
                 changes["destination"] = new_proposal.destination
-                # La confianza califica la certeza del destino recalculado. Una
-                # corrección de título, tipo o temporada mantiene «manual» solo
-                # si el destino es inequívoco; si sigue siendo ambiguo conserva
-                # «baja» (o «media»), para que otra temporada no lo herede como
-                # «alta».
                 changes["confidence"] = (
-                    "manual" if new_proposal.confidence == "alta"
+                    "manual" if not target and new_proposal.confidence == "alta"
                     else new_proposal.confidence
                 )
         if "destination" in changes:

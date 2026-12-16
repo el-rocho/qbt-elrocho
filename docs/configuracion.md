@@ -250,8 +250,8 @@ Si las opciones son demasiado similares, no adopta un título automáticamente; 
 destino se decide aparte y, si hay empate de rutas, se elige la primera con
 confianza `baja`.
 
-Sin directorios configurados puede consultar torrents y revisar archivos. Los
-destinos del catálogo anterior siguen siendo candidatos; eliminar una raíz no
+Sin directorios configurados puede consultar torrents y revisar archivos.
+En desarrollo, una ruta antigua por sí sola ya no se propone; eliminar una raíz no
 borra los destinos de las filas. Cada directorio y cada destino se asocian a la
 URL con la que se definieron: al cambiar de servidor solo se ofrecen y consultan
 los del servidor activo. Las revisiones guardadas con un catálogo v1 o v2 no
@@ -392,38 +392,22 @@ tipo queda «Sin determinar».
 
 ## Destino propuesto y confianza
 
-La propuesta automática nunca impone una ruta. Primero utiliza las rutas de los
-`torrents` consultados en qBitTorrent que coinciden y están dentro de una raíz
-compatible. Si no encuentra una, considera la corrección manual aplicable del
-catálogo local, las carpetas o archivos descargados ya consultados o indexados,
-y después el resto del catálogo local y las raíces. El índice recursivo se crea
-expresamente con **Consultar/Actualizar (recursiva tres niveles)** en «Archivos
-descargados»; es temporal, se limita a tres niveles, 20 000 entradas y 60 s de
-presupuesto global por pasada, y se descarta al cambiar de URL o de carpetas. Una
-búsqueda parcial no demuestra que no exista una coincidencia. Las consultas no
-reescriben los destinos ya guardados.
+**Versión de prueba 0.2.25.** Una elección manual se conserva. Para un
+original nuevo, primero se comprueba su identidad en el inventario de torrents.
+Después se busca una ubicación física única compatible con todos sus archivos,
+aunque el torrent anterior se haya retirado. Si no hay una copia completa,
+se consideran torrents estables de la misma serie y temporada, archivos del
+mismo título, carpetas existentes y reglas de tipo y subcarpeta. El historial
+por sí solo no sirve para proponer una ruta. Corregir metadatos no mueve datos.
 
-Ante varias candidatas equivalentes —varios destinos previos distintos, varias
-carpetas coincidentes con destinos distintos o varias raíces del mismo tipo— se
-elige la primera en el orden configurado o de listado y la confianza es `baja`;
-no se deja el destino vacío por el empate. Una única evidencia de destino es
-`alta`, salvo que el destino previo reutilizado ya estuviera marcado `baja`: en
-ese caso se conserva `baja`. Un único directorio «Sin determinar» de respaldo o
-un único destino previo del tipo sin raíz concreta es `media`. El destino queda
-vacío, también con confianza `baja`, solo cuando no hay ninguna candidata,
-cuando el título no permite una subcarpeta segura y la raíz aplicable la tiene
-activada (separadores de ruta, `..`, caracteres no válidos para la plataforma
-de la raíz o de control, nombre reservado de Windows, punto final o más de 255
-bytes) o cuando la ruta aplicable declara opciones de subcarpeta contradictorias.
-Sin subcarpeta, un título no seguro no impide proponer la raíz. En un empate de
-raíces no se salta a la siguiente si la primera no puede producir una ruta
-segura: el destino queda vacío.
+Con varias propuestas ordinarias equivalentes se sugiere la primera con
+confianza baja. En cambio, con varias copias físicas no se elige ninguna para
+recuperación. Un título no apto para subcarpeta (por ejemplo, con separadores
+de ruta o `..`) puede dejar vacío el destino. Revisa la ruta antes de enviar.
 
-Cada raíz aplica su propia casilla de subcarpeta. Si ninguna raíz concreta tiene
-la subcarpeta activada, los destinos ya guardados del mismo tipo también cuentan
-como raíces adicionales, siempre después de las raíces configuradas. Con la
-casilla activada se añade el nombre real de la carpeta encontrada o, si no la
-hay, el título como subcarpeta segura; la aplicación no crea la carpeta ni mueve
+Cada raíz aplica su propia casilla de subcarpeta. Si está activada se añade el
+nombre real de la carpeta encontrada o, si no la hay, el título como subcarpeta
+segura. La aplicación no crea la carpeta ni mueve
 archivos. La política de la raíz se aplica también cuando se elige una raíz
 configurada en el desplegable o en el explorador; cualquier otra ruta escrita a
 mano se guarda tal cual. Películas, series y libros usan el título como carpeta
@@ -431,14 +415,10 @@ cuando la raíz lo indica; no se usa el autor ni se crean subcarpetas de
 temporada.
 
 La columna **Confianza** de **Archivos locales** muestra solo tres niveles,
-`Alta`, `Media` o `Baja`, que resumen la confianza del destino. La procedencia
-interna no se muestra, pero se conserva en el catálogo:
-`Alta` = una sola evidencia de destino (un único destino previo que no herede
-`baja`, una única carpeta coincidente o una única raíz del tipo) o un destino
-elegido por el usuario;
-`Media` = evidencia indirecta (único respaldo «Sin determinar» o único destino
-previo del tipo sin raíz concreta); `Baja` = empate resuelto por orden, ausencia de
-destino, título no apto para subcarpeta o raíz con opciones contradictorias.
+`Alta`, `Media` o `Baja`. Una raíz única del tipo o una elección manual pueden
+dar `Alta`; una raíz de respaldo, `Media`; un empate de propuestas ordinarias o
+la ausencia de destino, `Baja`. La ayuda de **Destino** explica la propuesta
+durante la revisión. El nivel califica el destino, no la identidad del torrent.
 Sin destino la etiqueta es siempre `Baja`, aunque el usuario lo haya borrado a
 mano. La detección de un libro por `Libros`/`Books` no produce por sí misma el
 nivel `Media`. Una confianza alta no garantiza que la carpeta exista ni que
@@ -597,17 +577,15 @@ Esa misma consulta guarda la última ubicación observada por servidor e identid
 aunque la revisión no se haya enviado. Vive en una tabla propia, independiente de
 las revisiones y del historial: eliminar la ficha o limpiar el catálogo no la
 borra, y el destino del historial no se reescribe. Al volver a añadir el mismo
-`.torrent` se recupera por identidad completa y servidor: primero manda una
-consulta fiable más reciente; si no la hay, se usa la observación guardada. Una
-revisión que todavía puede enviarse solo adopta la observación si queda dentro de
-una raíz compatible; una ya enviada la muestra aunque esté fuera, con aviso. Si
-no hay observación, el Destino queda vacío y el aviso muestra, separado, el
-destino del envío registrado, que no acredita dónde está hoy el torrent.
+`.torrent`, la propuesta utiliza la identidad completa del inventario de ese
+servidor, no una observación histórica aislada. Una ruta externa a las raíces
+compatibles no se autoriza como destino automático de una nueva descarga.
+El destino auditado se conserva por separado y no acredita la ubicación actual.
 
 En una ficha enviada, la nueva ubicación se guarda en la ficha local; el historial no se reescribe.
 La ayuda de **Destino** conserva la ruta original auditada y muestra `content_path`
 cuando la consulta permite identificarlo: puede ser un archivo o la raíz del
-contenido, y no sustituye a `save_path`. No se guarda la lista remota ni la presencia:
+contenido, y no sustituye a `save_path`. La lista guardada no acredita presencia actual:
 al reabrir, la fila enviada vuelve a **Sin comprobar**, conservando la última ruta.
 
 **Edición selectiva.** **Tipo, Título y Temporada** se pueden corregir después del
@@ -634,30 +612,23 @@ Si dos observaciones compatibles con la misma identidad declaran rutas distintas
 se usa ninguna. Las observaciones no se borran al quitar fichas ni al limpiar el
 catálogo; solo desaparecen si se elimina la base.
 
-**Recuperación dentro del envío normal (desde 0.2.13).** Al pulsar
-**Añadir archivos .torrent** se revisa el catálogo y se consulta el servidor.
-Se muestran las coincidencias de identidad, de nombre y tamaño y de archivos
-comunes. Aunque el torrent no figure en el servidor, se recorren sus carpetas
-configuradas con los límites del índice. Una propuesta basada en archivos exige
-una única carpeta compatible con toda la estructura y los tamaños declarados.
-Con varias ubicaciones o un inventario incompleto, revisa los avisos y elige tú.
+**Revisión y recuperación (prueba 0.2.25).** Al añadir o editar, la
+aplicación lee metadatos locales y el inventario guardado para el servidor activo.
+No sincroniza, no mueve descargas ni envía torrents. La versión publicada 0.2.24
+todavía consulta las carpetas al añadir. El navegador manual sí consulta el nivel
+que se abre. Si la biblioteca ha cambiado, pulsa **Actualizar** antes de importar.
 
-**Tiempo de revisión.** Desde 0.2.13 también se busca en las carpetas al añadir,
-no solo antes del envío. La revisión puede tener muchas consultas aunque añadas
-un solo `.torrent`. La optimización posterior, en el código de desarrollo y sin
-nueva release estable, evita sumar la espera de todas ellas al solapar hasta
-**ocho lecturas** de carpetas, con resultados combinados en el mismo orden y
-límites que el recorrido secuencial. Todas las rutas se leen de nuevo: no se
-sustituye una comprobación actual por un inventario guardado. La duración real
-sigue dependiendo del servidor, la red y el número de carpetas; no hay una
-promesa de uno o dos segundos para cualquier biblioteca.
+**Avisos** distingue identidad de similitud. Una coincidencia de identidad bloquea
+el alta duplicada. Compartir archivos con otro torrent solo genera un aviso.
+Una lectura anterior no demuestra ausencia. Una propuesta de recuperación exige
+una sola ubicación compatible con la estructura y los tamaños declarados y
+cobertura completa. Si hay varias copias o falta cobertura, revisa el desplegable.
+La coincidencia no demuestra integridad.
 
-Cancelar deja de programar lecturas y descarta el resultado. No interrumpe las
-peticiones HTTP que ya estaban iniciadas, y la ventana espera a que terminen.
-Un error de sesión invalida toda la revisión, incluso si llega mientras se
-recogen esas últimas respuestas. Esta optimización afecta a la revisión al
-añadir y enviar; no convierte **Actualizar** en una exploración recursiva ni
-cambia la acción recursiva manual de **Archivos descargados**.
+**Antes de enviar** se consultan de nuevo los torrents y las carpetas, con hasta
+ocho lecturas de carpetas en paralelo. Cancelar descarta la revisión y detiene la
+programación de nuevas consultas, pero no interrumpe peticiones HTTP en curso.
+Una sesión inválida impide el envío.
 
 Un envío anterior queda desmarcado. Si la ausencia es fiable, elige el destino,
 marca **Incluir** y pulsa **Enviar a qBitTorrent**. Revisa el resumen: los reenvíos

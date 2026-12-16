@@ -126,14 +126,14 @@ class FreshSnapshotPreferenceTests(_WindowCase):
         reimported = self.saved()
         self.assertEqual(reimported.destination, fresh)
         self.assertEqual(reimported.confidence, "servidor")
-        # La observación también se refresca: la foto es más reciente.
-        self.assertEqual(self.observation(), fresh)
+        # Añadir no publica observaciones: solo lee el inventario.
+        self.assertEqual(self.observation(), ROOT + "/vieja")
 
-    def _assert_snapshot_is_ignored(self, torrents):
+    def _assert_snapshot_is_ignored(self, torrents, expected=ROOT):
         self._observe_and_delete()
         self.window._fill_torrents(torrents)
         self.window.import_files([str(self.source)])
-        self.assertEqual(self.saved().destination, "/library/series/vieja")
+        self.assertEqual(self.saved().destination, expected)
         self.assertEqual(self.observation(), "/library/series/vieja")
 
     def test_moving_suspends_old_observation_until_stable_refresh(self):
@@ -153,6 +153,7 @@ class FreshSnapshotPreferenceTests(_WindowCase):
 
     def test_moving_read_after_import_withdraws_previously_suggested_path(self):
         self._observe_and_delete()
+        self.window._fill_torrents([self.remote(ROOT + "/vieja")])
         self.window.import_files([str(self.source)])
         self.assertEqual(self.saved().destination, ROOT + "/vieja")
         self.window._fill_torrents([self.remote(ROOT + "/temporal", state="moving")])
@@ -183,7 +184,7 @@ class FreshSnapshotPreferenceTests(_WindowCase):
     def test_ambiguous_snapshot_is_ignored(self):
         self._assert_snapshot_is_ignored([
             self.remote("/library/series/a"), self.remote("/library/series/b"),
-        ])
+        ], expected="")
 
     def test_incomplete_snapshot_is_ignored(self):
         self._assert_snapshot_is_ignored([
@@ -197,7 +198,7 @@ class FreshSnapshotPreferenceTests(_WindowCase):
 
         self.window.import_files([str(self.source)])
 
-        self.assertEqual(self.saved().destination, "/library/series/vieja")
+        self.assertEqual(self.saved().destination, ROOT)
 
     def test_relative_snapshot_path_is_ignored(self):
         self._assert_snapshot_is_ignored([self.remote("relative/ruta")])
@@ -214,9 +215,8 @@ class FreshSnapshotPreferenceTests(_WindowCase):
         self.window.import_files([str(self.source)])
 
         pending = self.saved()
-        # La foto es fresca y se conserva como observación, pero una revisión
-        # pendiente que aún puede enviarse no adopta una ruta fuera de raíces.
-        self.assertEqual(self.observation(), "/etc/torrents")
+        # La consulta orienta la revisión sin escribir nuevas observaciones.
+        self.assertEqual(self.observation(), ROOT + "/vieja")
         self.assertEqual(pending.destination, ROOT)
         self.assertNotEqual(pending.destination, "/etc/torrents")
 
@@ -261,7 +261,7 @@ class OutOfRootsObservationTests(_WindowCase):
             self.server, self.v1, None, "/fuera/de/raices"
         )
         self.remove_review()
-
+        self.window._fill_torrents([self.remote("/fuera/de/raices")])
         self.window.import_files([str(self.source)])
 
         reimported = self.saved()

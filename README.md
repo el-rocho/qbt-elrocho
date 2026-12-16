@@ -131,15 +131,15 @@ La copia puede contener rutas y direcciones personales. La configuración se cop
 
 - Solo se incorporan los `.torrent` que seleccionas. La aplicación no vigila carpetas ni añade archivos automáticamente.
 - Quitar revisiones de la lista no borra los `.torrent` originales. La aplicación tampoco mueve ni borra tus descargas existentes.
-- **Desde 0.2.13:** al añadir archivos y antes de enviar se buscan coincidencias en las carpetas configuradas. El nombre y el tamaño son indicios, no prueban integridad. La aplicación propone una carpeta si hay una única ubicación compatible y se ha podido completar el recorrido.
-- **Optimización del código en desarrollo, sin nueva release:** la revisión al añadir y enviar solapa hasta ocho lecturas de carpetas. Siempre consulta datos frescos: no utiliza un inventario antiguo para confirmar ausencias o proponer destinos. Mantiene los límites del recorrido y espera a las peticiones iniciadas al cancelar.
+- **Versión de prueba 0.2.25:** añadir o editar usa el inventario local del servidor elegido. No hace consultas de red ni envía nada. Si cambió la biblioteca, pulsa **Actualizar** antes de añadir los originales.
+- Pasa el ratón por **Destino** para ver el motivo de la sugerencia. **Avisos** señala posibles duplicados. Que coincidan algunos archivos no bloquea el alta por sí solo. Antes de enviar se vuelven a consultar el servidor y las carpetas.
 - Si el torrent ya se envió y está ausente, revisa **Destino**, marca **Incluir** y pulsa **Enviar a qBitTorrent**. Los reenvíos se identifican en el resumen y se solicitan detenidos, incluso con inicio forzado. Comprueba los datos en qBittorrent antes de iniciar. El historial original se conserva.
 - La contraseña y la sesión no se guardan en disco. Si el servidor exige credenciales, tendrás que volver a comprobar el acceso al abrir la aplicación; por ello, la consulta automática al inicio puede fallar hasta que inicies sesión.
 - **Forzar inicio (F)**, en la barra de acciones de la revisión local, es opcional y está desactivado por defecto. Los nuevos torrents enviados con esta opción ignoran la cola y los límites de ratio y tiempo de siembra, por lo que pueden compartir indefinidamente. No modifica torrents existentes. Requiere qBittorrent 5.1 o posterior y compatibilidad de su API; si no está disponible, los torrents se envían normalmente y la aplicación lo avisa.
 
 ## Límites y más información
 
-**Desde v0.2.19:** al iniciar con conexión o pulsar **Actualizar** se sincroniza el inventario del servidor y se muestran altas, cambios y bajas. Al añadir originales se reutiliza la consulta de la sesión; todavía se leen las carpetas y antes de enviar se vuelve a comprobar el servidor.
+**Desde v0.2.19:** al iniciar con conexión o pulsar **Actualizar** se sincroniza el inventario del servidor y se muestran altas, cambios y bajas. En la versión publicada 0.2.24, añadir originales aún vuelve a leer las carpetas.
 
 Si falla la consulta, **Añadir** no la repite. Pulsa **Actualizar** para volver a comprobar duplicados y destinos en el servidor.
 

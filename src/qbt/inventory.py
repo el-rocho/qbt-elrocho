@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from .config import _is_absolute_path
 from .destinations import _has_parent_reference, _is_windows_path, _join_path, _safe_component
-from .directory_index import IndexLimits, _is_within, _path_key
+from .directory_index import DirectoryIndex, IndexLimits, _is_within, _path_key
 from .status import MAX_REMOTE_TORRENTS, complete_hashes, identities_match
 
 
@@ -396,6 +396,49 @@ class Inventory:
                     item["files"] = json.loads(item["files"])
                 rows.append(item)
         return listing
+
+    def storage_index(self, server, roots):
+        """Reconstruye únicamente niveles accesibles desde las raíces configuradas."""
+        db = self._connection(server)
+        levels = {}
+        stale = set()
+        for path, coverage, name, kind, size in db.execute("""
+                SELECT s.root, s.coverage, p.name, p.type, p.size FROM inventory_sync s
+                LEFT JOIN physical_entries p ON p.server=s.server AND p.root=s.root
+                  AND s.coverage='level'
+                WHERE s.server=? AND s.root<>'' ORDER BY p.rowid""", (server,)):
+            if coverage != "level":
+                stale.add(_path_key(path))
+                continue
+            entries = levels.setdefault(_path_key(path), [])
+            if name is not None:
+                entries.append(dict(name=name, type=kind, size=size))
+        pending = list(roots)
+        failed = []
+        visited = set()
+        found = {}
+        complete = bool(roots)
+        folders = files = 0
+        for path in pending:
+            key = _path_key(path)
+            if key in visited:
+                continue
+            visited.add(key)
+            if key in stale or key not in levels:
+                if key in stale:
+                    failed.append(path)
+                complete = False
+                continue
+            found[path] = tuple(levels[key])
+            for entry in found[path]:
+                child, _, kind, _, _ = _physical(path, entry, None)
+                if kind == "dir":
+                    pending.append(child)
+                    folders += 1
+                else:
+                    files += 1
+        return DirectoryIndex(server, tuple(roots), found, complete, False, (), tuple(failed),
+                              len(found), folders + files, folders, files)
 
     def linked_hashes(self, server, root, path):
         """Una lista vacía significa asociación desconocida, no ausencia."""

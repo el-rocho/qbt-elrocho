@@ -441,7 +441,7 @@ class ObservedLocationResendTests(unittest.TestCase):
         self.window.deleteLater()
         QApplication.processEvents()
 
-    def test_reimport_recovers_observation_and_stays_sendable(self):
+    def test_reimport_ignores_historical_observation_and_stays_sendable(self):
         observed = "/library/series/Observada"
         self.window._fill_torrents([{
             "hash": self.pending.info_hash_v1, "name": DEMO_NAME,
@@ -465,7 +465,8 @@ class ObservedLocationResendTests(unittest.TestCase):
         self.window.import_files([str(self.source)])
         reimported = next(r for r in self.catalog.list_records()
                           if r.server == self.server)
-        self.assertEqual(reimported.destination, observed)
+        self.assertEqual(reimported.destination, self.pending.destination)
+        self.assertNotEqual(reimported.destination, observed)
         self.assertTrue(reimported.included)
         self.assertIn(reimported, self.group.included_records())
         self.assertIsNotNone(self.group.send_record(reimported.source, self.server))
