@@ -12,8 +12,8 @@ listado y la marca con confianza `baja`; el destino solo queda vacío cuando no
 hay candidata, el título no permite una subcarpeta segura o la raíz aplicable
 declara opciones contradictorias. El destino se revisa siempre antes de enviar.
 El botón **Actualizar** de la barra de acciones de la revisión local consulta en
-un solo lote los torrents y el nivel inmediato de todas las carpetas
-configuradas; la consulta normal de carpetas sigue siendo de un nivel. El índice
+un solo lote los torrents y el árbol de las carpetas configuradas, igual que al iniciar.
+El navegador manual solo consulta el nivel solicitado. El índice
 recursivo de tres niveles es una acción expresa separada para mejorar las
 propuestas. Véase «Límites del índice recursivo».
 
@@ -234,12 +234,8 @@ contenedor, la ruta interna puede ser distinta de la del anfitrión aunque la
 WebUI se abra con `localhost`. No convierta automáticamente una ruta en otra.
 
 El diálogo valida el formato absoluto, no la existencia ni los permisos de
-escritura. **Actualizar** solo lee el nivel inmediato de las carpetas, además de
-la lista de torrents; no comprueba si qBitTorrent puede escribir. La aplicación
-no crea carpetas. La propuesta de destino usa ese listado temporal de primer
-nivel: si el nivel no se ha consultado, no reconoce carpetas existentes con el
-mismo título. Para buscar en niveles anidados use **Consultar/Actualizar
-(recursiva tres niveles)**.
+escritura. **Actualizar** lee la lista de torrents y recorre las carpetas, pero
+no comprueba si qBitTorrent puede escribir. La aplicación no crea carpetas.
 
 Al añadir una temporada nueva, la aplicación compara el título con todo el
 catálogo del servidor sin distinguir mayúsculas, acentos, guiones, puntos u otros
@@ -290,8 +286,12 @@ El esquema 7 separa los torrents y los listados inmediatos por servidor. Al abri
 o restaurar, la última lectura válida del servidor activo aparece fechada y
 pendiente de actualizar. No autoriza envíos. Una lectura fallida o ambigua no
 sustituye la última válida. Los límites son 10 000 torrents y 20 000 entradas por
-listado de carpeta; un nombre no seguro impide guardar ese listado. No se infieren
-asociaciones entre archivos y torrents a partir de un listado sin identidades.
+recorrido. Un nombre inseguro impide guardar ese nivel. Solo se asocia un archivo
+observado si coincide en ruta y tamaño con un manifiesto estable. Varios torrents
+pueden compartirlo. No se leen los bytes de las descargas ni se calcula su hash.
+Una carpeta inaccesible, truncada o antes ocupada que ahora devuelve un listado
+vacío conserva sus datos históricos, fuera de las coincidencias actuales. Un
+listado completo no vacío del padre permite retirar ramas desaparecidas.
 
 ### Actualizar torrents y carpetas; índice recursivo
 
@@ -305,11 +305,11 @@ actualizar torrents o el nivel inmediato; la consulta recursiva conserva el suyo
 en **Archivos descargados**.
 
 - **Actualizar** consulta en un único lote de solo lectura la lista de torrents
-  y el **nivel inmediato** de **todos** los directorios configurados del
+  y el **árbol** de **todos** los directorios configurados del
   servidor activo; muestra cada carpeta en su pestaña interna. Es el sustituto
   de los antiguos botones «Actualizar» (en **Archivos .torrent**) y
-  «Consultar/Actualizar carpetas» (en **Archivos descargados**). No es
-  recursiva, no crea, mueve ni borra nada y no añade torrents al catálogo local.
+  «Consultar/Actualizar carpetas» (en **Archivos descargados**). No crea,
+  mueve ni borra descargas y no añade torrents a la revisión local.
   Si ya se conoce que la Web API no admite una de las dos consultas, actualiza
   la otra y avisa. Si aún no se conocen las capacidades, se intentan ambas y
   los posibles fallos se muestran en el resumen del lote. Necesita conexión,
@@ -330,7 +330,7 @@ Límites del índice recursivo:
 
 | Límite | Valor |
 |---|---|
-| Profundidad | 3 niveles de subcarpetas bajo cada raíz configurada |
+| Profundidad | 32 niveles al iniciar o actualizar; 3 en la consulta manual |
 | Carpetas | Sin tope específico por pasada |
 | Entradas | 20 000 en total |
 | Tiempo | 60 s de presupuesto global por pasada, comprobado entre peticiones |
@@ -339,8 +339,12 @@ El presupuesto de 60 s sustituye al antiguo tope global de 30 s, y ya no hay
 tope de 1000 carpetas. El tiempo se comprueba **entre** peticiones: no
 interrumpe una petición HTTP ya iniciada ni limita cada operación por separado,
 de modo que una pasada puede exceder 60 s si una petición en curso tarda en
-volver; si entonces quedan carpetas pendientes, se termina y se marca parcial. Se
-mantienen la profundidad de tres niveles y el máximo global de 20 000 entradas.
+volver; si entonces quedan carpetas pendientes, se termina y se marca parcial.
+Se realizan hasta ocho lecturas en paralelo. Cancelar descarta la pasada física
+hasta que empieza la confirmación de los cambios en SQLite. A partir de ese momento
+se muestra el resultado del guardado. No se deshace la sincronización de torrents
+ya confirmada. Las raíces retiradas de la configuración dejan de consultarse,
+pero su historial puede permanecer en el catálogo local.
 El índice muestra la duración de la última pasada. Con la versión previa sin
 presupuesto global, Javier comunicó 1342 carpetas, 5472 subcarpetas y 9675
 archivos en 18 s; el nuevo límite se ha elegido después de esa medición.
@@ -618,7 +622,7 @@ de las raíces configuradas se muestra y se advierte, sin cambiar esas raíces n
 autorizar envíos. Rutas relativas, con controles o `..`, identidades ambiguas y
 consultas parciales no sustituyen el destino. Un error o cancelación conserva la
 última ruta y deja el estado sin comprobar. **Actualizar** consulta los torrents
-y el nivel inmediato de las carpetas, pero no recorre niveles anidados ni
+y las carpetas, incluidos los niveles anidados, pero no
 comprueba la integridad: retirar un torrent no demuestra que se hayan borrado
 sus datos, y un cambio desde el explorador puede no ser conocido por qBitTorrent.
 

@@ -4,6 +4,7 @@ import ctypes
 import sqlite3
 import sys
 import threading
+from concurrent.futures import Future
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,8 +36,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .storage import StorageScan, associate
 from .backup import BackupSources
-from .catalog import CatalogError, LocalRecord
+from .catalog import Catalog, CatalogError, LocalRecord, _is_memory
 from .config import (
     AppConfig,
     ConfigError,
@@ -453,7 +455,29 @@ def _format_progress(progress: float | None) -> str:
     return f"{progress * 100:.1f} %".replace(".", ",")
 
 
+def _review_findings(records, marked, torrents, index):
+    from .duplicates import analyze
+
+    files = [(_join_path(path, entry["name"]), entry.get("size"))
+             for path, children in index.entries.items()
+             for entry in children if entry["type"] == "file"]
+    locations = {}
+    analysis = analyze(records, torrents, files if index.roots else None, locations=locations)
+    notes = {source: _display_text(text, limit=None) for source, text in analysis.items()}
+    for source, paths in locations.items():
+        if len(paths) > 1:
+            notes[source] += " Varias ubicaciones posibles: " + _display_text(
+                ", ".join(sorted(paths)[:4]), limit=None,
+            )
+    if not index.complete or not index.roots:
+        for record in marked:
+            notes[record.source] = (notes.get(record.source, "") +
+                                    " · Inventario completo no comprobado").strip(" ·")
+    return notes, locations
+
+
 class _QuerySignals(QObject):
+    storage_progress = Signal(int, int, int)
     succeeded = Signal(int, str, object)
     failed = Signal(int, str, object)
     finished = Signal(int)
@@ -866,7 +890,9 @@ class MainWindow(QMainWindow):
         self._cancel_requested = False
         self._active_id: int | None = None
         self._active_context: str | None = None
+        self._storage_commit = Future()
         self._active_server = ""
+        self._sync_at = None
         self._request_id = 0
         self._tasks: dict[int, _QueryTask] = {}
         self._batch = False
@@ -1707,7 +1733,44 @@ class MainWindow(QMainWindow):
         signals.succeeded.connect(self._on_success)
         signals.failed.connect(self._on_failure)
         signals.finished.connect(self._on_finished)
-        task = _QueryTask(request_id, lambda: operation(client), context, signals)
+        if context == DIRECTORY_CONTEXT:
+            signals.storage_progress.connect(self._storage_progress)
+            commit = self._storage_commit = Future()
+            at = self._sync_at
+            torrents = self.local_group._remote_torrents if at else None
+            catalog = self.local_group._catalog
+            path = catalog.path if catalog and not self._restore_pending else None
+            cancel = self._review_cancel
+            records = self.local_group._visible_records()
+            reviewed = [r for r in records if self.local_group._review_note(r) is not None]
+
+            def progress(_path, folders, entries):
+                if folders == 1 or folders % 10 == 0:
+                    signals.storage_progress.emit(request_id, folders, entries)
+
+            def work():
+                index = operation(client, progress)
+                if cancel.is_set() or index.cancelled:
+                    return None
+                scan = associate(index, torrents, at)
+                notes, locations = _review_findings(records, reviewed, torrents, scan.index) if reviewed else ({}, {})
+                if not path or _is_memory(path):
+                    return scan, reviewed, notes, locations
+                try:
+                    worker = Catalog(path)
+                    try:
+                        scan = worker.inventory.publish_storage(
+                            scan, cancelled=cancel.is_set, begin_commit=commit.set_running_or_notify_cancel,
+                        )
+                        return scan, reviewed, notes, locations
+                    finally:
+                        worker.close()
+                except (CatalogError, ValueError, sqlite3.Error, OverflowError) as exc:
+                    raise QBittorrentError("No se pudo guardar el inventario físico.") from exc
+        else:
+            def work():
+                return operation(client)
+        task = _QueryTask(request_id, work, context, signals)
         self._tasks[request_id] = task
         self._active_id = request_id
         # El contexto se captura al iniciar: los mensajes posteriores vuelven a
@@ -1737,30 +1800,32 @@ class MainWindow(QMainWindow):
     def _refresh_items(self) -> list[tuple]:
         """Consultas de la actualización unificada, según capacidades.
 
-        Incluye la lista de torrents y el nivel inmediato de cada carpeta del
-        servidor activo. Si una función no es compatible, se omite en vez de
-        fallar el lote completo. El índice recursivo no forma parte de esta
-        acción: sigue siendo una consulta expresa y separada.
+        Un recorrido compartido por todas las raíces mantiene el presupuesto
+        global y evita volver a consultar el primer nivel.
         """
         capabilities = self._capabilities
         items = []
+        self._sync_at = None
+        cancel = self._review_cancel = threading.Event()
         if capabilities is None or capabilities.torrents:
-            cancel = self._review_cancel = threading.Event()
             items.append((
                 "torrents",
                 lambda client: synchronize(client, cancel.is_set),
                 "Consultando torrents (solo lectura)…",
             ))
-        if capabilities is None or capabilities.directories:
-            for directory in self._directories():
-                path = directory.path
-                items.append((
-                    f"directory:{path}",
-                    (lambda client, path=path: client.directory_content(
-                        path, with_metadata=True
-                    )),
-                    f"Consultando el nivel inmediato de {path}…",
-                ))
+        roots = tuple(d.path for d in self._directories())
+        if roots and (capabilities is None or capabilities.directories):
+            # El botón manual conserva sus tres niveles. La sincronización
+            # alcanza árboles profundos con el mismo presupuesto de tiempo y filas.
+            limits = replace(self._index_limits, max_depth=32)
+
+            def scan(client, progress):
+                return build_directory_index(
+                    client, roots, server=client.base_url, limits=limits,
+                    is_cancelled=cancel.is_set, on_progress=progress, max_workers=MAX_INDEX_WORKERS,
+                )
+
+            items.append((DIRECTORY_CONTEXT, scan, "Consultando almacenamiento…"))
         return items
 
     def _report_no_refresh_items(self) -> None:
@@ -2086,23 +2151,7 @@ class MainWindow(QMainWindow):
             )
             if cancel.is_set():
                 return None
-            files = [(_join_path(path, entry["name"]), entry.get("size"))
-                     for path, children in index.entries.items()
-                     for entry in children if entry["type"] == "file"]
-            from .duplicates import analyze
-
-            locations = {}
-            analysis = analyze(records, torrents, files if roots else None, locations=locations)
-            notes = {source: _display_text(text, limit=None) for source, text in analysis.items()}
-            for source, paths in locations.items():
-                if len(paths) > 1:
-                    notes[source] += " Varias ubicaciones posibles: " + _display_text(
-                        ", ".join(sorted(paths)[:4]), limit=None,
-                    )
-            if not index.complete or not roots:
-                for record in marked:
-                    notes[record.source] = (notes.get(record.source, "") +
-                                            " · Inventario completo no comprobado").strip(" ·")
+            notes, locations = _review_findings(records, marked, torrents, index)
             return server, marked, torrents, notes, roots, importing, locations, index.complete
 
         self._start_query(review, "preflight", "Comprobando posibles duplicados…")
@@ -2862,6 +2911,8 @@ class MainWindow(QMainWindow):
             self._batch_outcomes.append((ok, context, text))
 
     def _batch_item_label(self, context: str) -> str:
+        if context == DIRECTORY_CONTEXT:
+            return "Almacenamiento"
         if context == "torrents":
             return "Torrents"
         if context.startswith("directory:"):
@@ -3008,6 +3059,12 @@ class MainWindow(QMainWindow):
         """Descarta el resultado sin liberar la ventana hasta que el hilo termine."""
         if not self.busy or self._cancel_requested:
             return
+        # La cancelación y el comienzo del COMMIT compiten de forma atómica.
+        # Si ganó SQLite, hay que recibir el resultado aunque la señal siga en cola.
+        if self._active_context == DIRECTORY_CONTEXT and not self._storage_commit.cancel():
+            if self._batch_dialog:
+                self._batch_dialog.set_text("Finalizando el guardado del inventario…")
+            return
         if (self._active_context or "").startswith("send:"):
             # El POST ya iniciado no se puede deshacer. Se detiene el resto del
             # lote y se espera su resultado para auditarlo antes de liberar.
@@ -3132,6 +3189,8 @@ class MainWindow(QMainWindow):
                     else "El envío llegó al servidor, pero no se pudo guardar "
                          "su historial",
                 )
+        elif context == DIRECTORY_CONTEXT:
+            self._publish_storage(request_id, *payload)
         elif context.startswith("directory:"):
             path = context.split(":", 1)[1]
             if self._active_server != self._current_server():
@@ -3260,6 +3319,48 @@ class MainWindow(QMainWindow):
                 "Consulta cancelada; no se muestran datos de esa consulta.", context
             )
 
+    @Slot(int, int, int)
+    def _storage_progress(self, request_id, folders, entries):
+        if request_id == self._active_id and self._batch_dialog and not self._cancel_requested:
+            self._batch_dialog.set_text(f"Almacenamiento: {folders} carpetas, {entries} entradas…")
+
+    def _publish_storage(self, request_id, scan: StorageScan, reviewed, notes, locations):
+        index = scan.index
+        roots = tuple(d.path for d in self._directories())
+        if index.cancelled or not index.valid_for(self._current_server(), roots):
+            return
+        catalog = self.local_group._catalog
+        try:
+            if catalog is None or self._restore_pending:
+                raise CatalogError("Catálogo no disponible")
+            if _is_memory(catalog.path):
+                scan = catalog.inventory.publish_storage(scan)
+                index = scan.index
+        except (CatalogError, ValueError, sqlite3.Error, OverflowError):
+            self._on_failure(request_id, DIRECTORY_CONTEXT, "No se pudo guardar el inventario físico.")
+            return
+        self._recursive_index = index
+        self._directory_cache.clear()
+        if reviewed:
+            self._row_notes(reviewed, notes)
+            for record in reviewed:
+                self.local_group.set_detected_paths(record, locations.get(record.source, ()))
+            self.local_group._render()
+        for path in roots:
+            if path in index.entries:
+                rows = list(index.entries[path])
+                self._directory_cache[path] = rows
+                self._fill_directory(path, rows)
+            elif path in self.directory_tables:
+                self.directory_tables[path].setProperty("cacheNote", "Lectura anterior · sin comprobar")
+        self._directory_cache_note()
+        self._set_index_label(self._index_message(index), "" if index.complete else "color: #9a6700;")
+        message = scan.summary()
+        (self._show_status if index.complete else self._show_warning)(message, DIRECTORY_CONTEXT)
+        failures = "\n".join(f"{path}: {error}" for path, error in index.failures)
+        self._record_batch_outcome(not failures, DIRECTORY_CONTEXT,
+                                   failures or self._index_message(index) + " " + message)
+
     def _publish_sync(self, request_id, rows):
         catalog = self.local_group._catalog
         try:
@@ -3269,6 +3370,7 @@ class MainWindow(QMainWindow):
         except (CatalogError, ValueError, sqlite3.Error, OverflowError):
             self._on_failure(request_id, "torrents", "No se pudo guardar el inventario completo.")
             return
+        self._sync_at = at
         self._cached_torrents_note = ""
         self._fill_torrents(rows)
         date = datetime.fromisoformat(at).astimezone()
@@ -3333,6 +3435,8 @@ class MainWindow(QMainWindow):
         catalog = self.local_group._catalog
         server = self._active_server if server is None else server
         if not catalog or self._restore_pending or not server or server != self._current_server():
+            return ""
+        if context == DIRECTORY_CONTEXT:
             return ""
         root = context.removeprefix(DIRECTORY_CONTEXT) if context != "torrents" else ""
         try:

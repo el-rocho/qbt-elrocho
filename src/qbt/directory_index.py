@@ -150,7 +150,7 @@ def _sanitize_entries(raw, windows: bool) -> tuple[list[dict], int, list[str]]:
         if not isinstance(name, str) or not name.strip() or entry_type not in ("dir", "file"):
             invalid += 1
             continue
-        if not _safe_component(name, windows=windows):
+        if _safe_component(name, windows=windows) != name:
             unsafe.append(name)
             continue
         kept.append(entry)
@@ -186,6 +186,7 @@ class DirectoryIndex:
     failures: tuple[tuple[str, str], ...] = ()
     # Tiempo de la pasada más reciente, no de los listados conservados.
     elapsed_seconds: float = 0.0
+    partial_paths: tuple[str, ...] = ()
 
     def valid_for(self, server: str, roots) -> bool:
         """El índice corresponde al servidor y a las raíces actuales."""
@@ -237,6 +238,7 @@ def build_directory_index(
     entries: dict[str, tuple[dict, ...]] = {}
     reasons: list[str] = []
     failed_paths: list[str] = []
+    partial_paths: list[str] = []
     failures: list[tuple[str, str]] = []
     unsafe_names: list[str] = []
     invalid_entries = 0
@@ -348,6 +350,8 @@ def build_directory_index(
                 entry_truncated = True
                 reasons.append(f"límite de {limits.max_entries} entradas")
 
+            if invalid or unsafe or entry_truncated:
+                partial_paths.append(path)
             entries[path] = tuple(kept)
             directories_read += 1
             entry_count += len(kept)
@@ -419,6 +423,7 @@ def build_directory_index(
         limits=limits,
         failures=tuple(failures),
         elapsed_seconds=max(0.0, clock() - started),
+        partial_paths=tuple(partial_paths),
     )
 
 

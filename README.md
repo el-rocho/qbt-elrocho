@@ -44,7 +44,7 @@ Las rutas de destino son las del equipo donde se ejecuta qBittorrent, no necesar
 ## Uso habitual
 
 1. Descarga los archivos `.torrent` como haces normalmente.
-2. Pulsa **Actualizar**, en la barra de acciones de la revisión local, para consultar los torrents y el nivel inmediato de todas las carpetas configuradas del servidor.
+2. Si has hecho cambios desde el inicio, pulsa **Actualizar** para volver a consultar los torrents y recorrer las carpetas configuradas del servidor.
 3. Pulsa **Añadir archivos .torrent** y selecciona los que quieras gestionar. En lotes grandes espera a que termine «Actualizando el catálogo local…» antes de continuar.
 4. Revisa el título, el tipo, la temporada y el destino; corrígelos si es necesario.
 5. Marca **Incluir** en los torrents que quieras enviar.
@@ -65,6 +65,8 @@ La aplicación recuerda tus correcciones y envíos. Puedes buscar por nombre del
 
 ### Mantener actualizado el catálogo
 
+**Versión 0.2.23.** Al iniciar o pulsar **Actualizar**, el inventario distingue los torrents registrados de los archivos que siguen en disco. Si una carpeta no se puede comprobar, su historial se conserva sin contar los archivos anteriores como presentes.
+
 **Versión 0.2.22.** Al añadir un original, el desplegable **Destino** muestra primero las carpetas compatibles detectadas para esa fila. En series, si una sola coincide en título y temporada, aparece en primer lugar. Con varias copias o un inventario incompleto, elige la ruta manualmente. La sugerencia no confirma la integridad del contenido.
 
 Desde la versión 0.2.20, la sincronización reconoce los torrents híbridos identificados por su hash v1 o por el prefijo del v2 declarado. Si una entrada no es válida, el aviso indica la fase, la fila y el motivo sin mostrar nombres ni rutas privadas.
@@ -79,8 +81,8 @@ a v7 se guarda además una copia automática del catálogo junto al original.
 Para volver a v0.2.17 necesitarás la copia v6. La v0.2.18 ya utiliza v7.
 
 Pulsa **Actualizar**, en la barra de acciones de la revisión
-local. Una sola consulta de solo lectura actualiza la lista de torrents y el
-nivel inmediato de todas las carpetas configuradas del servidor activo; también
+local. Un lote de solo lectura actualiza la lista de torrents y el
+inventario de carpetas y archivos del servidor activo; también
 actualiza la ubicación que qBittorrent declara para los torrents enviados. La
 consulta recursiva de tres niveles sigue siendo una acción separada en
 **Archivos descargados**. No cambia los destinos que ya revisaste para los
@@ -103,7 +105,7 @@ no encontrar un torrent en qBittorrent no demuestra que sus descargas se hayan b
 
 ## Consultas al servidor
 
-Además de preparar `.torrent` en la revisión local, la ventana principal permite consultar la información que ya existe en qBittorrent. **Actualizar**, en la barra de acciones de esa revisión, es común a las dos pestañas: consulta torrents y el nivel inmediato de las carpetas en un solo lote. Estas vistas no modifican los archivos del servidor y los resultados consultados no se conservan como inventario al cerrar la aplicación.
+Al iniciar y al pulsar **Actualizar**, la aplicación guarda por separado lo que declara qBittorrent y lo que observa en las carpetas de cada servidor. Retirar un torrent no elimina del inventario un archivo que sigue en disco. La coincidencia de ruta y tamaño no demuestra que su contenido esté íntegro.
 
 ### Archivos .torrent
 
@@ -113,7 +115,7 @@ Esta pestaña muestra los torrents del servidor, su estado, el progreso y el des
 
 ### Archivos descargados
 
-Esta pestaña permite revisar el contenido de cada carpeta de descarga configurada. **Actualizar**, en la barra de acciones de la revisión local, muestra el contenido inmediato de todas ellas; la consulta recursiva, con su propio botón en esta pestaña, explora hasta tres niveles de subcarpetas y puede tardar más. Si alcanza sus límites o encuentra errores, el resultado puede ser parcial.
+Las tablas muestran el nivel inmediato de cada raíz. El resumen incluye también las subcarpetas recorridas y distingue archivos asociados, compartidos, sin asociación y sin comprobar. Si una carpeta antes ocupada aparece vacía o no responde, se conserva su historial sin contar sus archivos como observados. El botón manual de tres niveles sigue siendo una consulta independiente.
 
 ![Pestaña Archivos descargados: consulta del contenido de carpetas del servidor (captura de la interfaz anterior, con los botones de consulta dentro de la pestaña)](docs/capturas/qbt_ui_pestana_archivos.png)
 

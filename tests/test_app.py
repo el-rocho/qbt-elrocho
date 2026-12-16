@@ -944,13 +944,85 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(len(paths), 43)
         self.assertIn("Altas: 2001", self.window.torrents_status_label.text())
 
+    def test_storage_late_cancel_displays_committed_rows(self):
+        from qbt.inventory import Inventory
+
+        self.set_directories([DirectoryConfig("/r", "Serie")])
+        self.route(self.TORRENTS_PATH, "[]")
+        self.route(self.dir_route("/r"), '[{"name":"f","type":"file","size":3}]')
+        committed = threading.Event()
+        release = threading.Event()
+        publish = Inventory.publish_storage
+
+        def delayed(*args, **kwargs):
+            result = publish(*args, **kwargs)
+            committed.set()
+            release.wait(10)
+            return result
+
+        with mock.patch.object(Inventory, "publish_storage", delayed):
+            self.window.refresh_button.click()
+            try:
+                self.assertTrue(wait_until(committed.is_set, timeout=30))
+                self.window.cancel_query()
+            finally:
+                release.set()
+            self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        self.assertEqual(self.window.directory_tables["/r"].rowCount(), 1)
+        self.assertIsNotNone(self.window._recursive_index)
+
+    def test_storage_refresh_descends_beyond_manual_limit(self):
+        self.set_directories([DirectoryConfig('/r', 'Serie')])
+        self.route(self.TORRENTS_PATH, '[]')
+        path = '/r'
+        for _ in range(5):
+            self.route(self.dir_route(path), '[{"name":"x","type":"dir"}]')
+            path += '/x'
+        self.route(self.dir_route(path), '[{"name":"f","type":"file","size":3}]')
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        index = self.window._recursive_index
+        catalog = self.window.local_group._catalog
+        assert index is not None and catalog is not None
+        self.assertTrue(index.complete)
+        self.assertEqual(catalog.inventory.load(self.base_url, path).rows[0]['name'], 'f')
+        self.assertEqual(self.window.directory_tables['/r'].rowCount(), 1)
+
+    def test_storage_refresh_keeps_shared_file_after_both_torrents_leave(self):
+        self.set_directories([DirectoryConfig("/media", "Serie"), DirectoryConfig("/bad", "Serie")])
+        self.route(self.dir_route("/bad"), "", status=500)
+        self.route(self.dir_route("/media"), '[{"name":"Show","type":"dir"}]')
+        self.route(self.dir_route("/media/Show"), '[{"name":"a","size":3,"type":"file"}]')
+        rows = [dict(hash=c * 40, name="Show", save_path="/media", content_path="/media/Show",
+                     files=[dict(name="Show/a", size=3)]) for c in "ab"]
+        self.route(self.TORRENTS_PATH, json.dumps(rows))
+        self.route(self.MANIFEST_PATH, json.dumps(rows))
+        self.window.startup_query()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        cat = self.window.local_group._catalog
+        assert cat is not None
+        cache = cat.inventory
+        self.assertCountEqual(cache.linked_hashes(self.base_url, "/media/Show", "/media/Show/a"),
+                              [r["hash"] for r in rows])
+        self.assertIn("parcial", self.window.directory_index_label.text())
+        self.assertIn("compartido", self.window.directory_status_label.text())
+        self.assertEqual(len(cache.load(self.base_url).rows), 2)
+        self.assertEqual(cache.load(self.base_url, "/bad").coverage, "failed")
+        self.route(self.TORRENTS_PATH, "[]")
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        self.assertEqual(cache.linked_hashes(self.base_url, "/media/Show", "/media/Show/a"), [])
+        self.assertEqual(cache.load(self.base_url, "/media/Show").rows[0]["size"], 3)
+        self.assertIn("sin asociación", self.window.directory_status_label.text())
+
     def test_unified_refresh_queries_torrents_and_every_directory(self):
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
         self.route(self.MANIFEST_PATH, self.TORRENTS_BODY)
         for path in DEFAULT_PATHS:
             self.route(self.dir_route(path), json.dumps(
-                [{"name": f"entrada-{path}", "type": "dir"}]
+                [{"name": "entrada", "type": "dir"}]
             ))
+            self.route(self.dir_route(path + "/entrada"), "[]")
         self.window.refresh_button.click()
         self.assertTrue(wait_until(lambda: not self.window.busy, timeout=15))
         paths = [request["path"] for request in self.requests()]
@@ -1791,6 +1863,7 @@ class MainWindowTests(unittest.TestCase):
         self.route(self.TORRENTS_PATH, self.TORRENTS_BODY)
         self.route(self.MANIFEST_PATH, self.TORRENTS_BODY)
         self.route(self.dir_route(path), json.dumps([{"name": "Carpeta", "type": "dir"}]))
+        self.route(self.dir_route(path + "/Carpeta"), "[]")
         self.window.startup_query()
         self.assertTrue(wait_until(lambda: not self.window.busy))
         self.assertEqual(self.window.torrents_table.rowCount(), 2)
@@ -2218,6 +2291,27 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(combo.currentText(), paths[0])
         self.assertEqual(combo.findText(paths[1]), -1)
         self.assertFalse(any(r["method"] == "POST" for r in self.requests()))
+
+    def test_storage_refresh_rechecks_warnings_without_overwriting_destination(self):
+        source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"
+        make_torrent(source, name="Episode.mkv")
+        self.set_directories([DirectoryConfig("/series", "Serie")])
+        self.route(self.TORRENTS_PATH, "[]")
+        self.route(self.dir_route("/series"), '[{"type":"dir","name":"Show"}]')
+        self.route(self.dir_route("/series/Show"), '[{"type":"file","name":"Episode.mkv","size":1}]')
+        self.window._fill_torrents([])
+        self._add_from_dialog(source)
+        panel = self.window.local_group
+        before = panel._records[0]
+        self.assertIn("Episode.mkv", panel._review_note(before) or "")
+        self.route(self.dir_route("/series/Show"), "[]")
+        self.window.refresh_button.click()
+        self.assertTrue(wait_until(lambda: not self.window.busy, timeout=30))
+        self.assertNotIn("Episode.mkv", panel._review_note(before) or "")
+        self.assertEqual(panel._records[0].destination, before.destination)
+        index = self.window._recursive_index
+        assert index is not None
+        self.assertEqual(index.entries["/series"][0]["name"], "Show")
 
     def test_add_scans_new_files_and_never_chooses_between_copies(self):
         source = Path(self.prefs.name) / "DEMO.Serie.S02E01.torrent"

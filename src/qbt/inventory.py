@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import ntpath
+import posixpath
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from .config import _is_absolute_path
 from .destinations import _has_parent_reference, _is_windows_path, _join_path, _safe_component
-from .directory_index import IndexLimits
+from .directory_index import IndexLimits, _is_within, _path_key
 from .status import MAX_REMOTE_TORRENTS, complete_hashes, identities_match
 
 
@@ -225,14 +227,86 @@ class Inventory:
                        if current[key] != previous[key]}
             db.executemany("DELETE FROM remote_torrents WHERE server=? AND hash=?",
                            ((server, key) for key in removed | changed))
-            db.executemany("DELETE FROM content_links WHERE server=? AND hash=?",
-                           ((server, key) for key in removed))
+            # Evitar recorrer todos los enlaces una vez por torrent modificado.
+            if removed or changed:
+                db.execute("""DELETE FROM content_links WHERE server=? AND hash NOT IN
+                              (SELECT hash FROM remote_torrents WHERE server=?)""", (server, server))
             db.executemany("INSERT INTO remote_torrents VALUES (?,?,?,?,?,?,?,?,?,?)",
                            ((server, *row) for row in entries if row[0] in added or row[0] in changed))
             at = _timestamp()
             db.execute("INSERT OR REPLACE INTO inventory_sync VALUES (?,?,?,?,?,?)",
                        (server, "", at, at, "complete", ""))
         return at, len(added), len(changed), len(removed)
+
+    def publish_storage(self, scan, *, cancelled=lambda: False, begin_commit=lambda: True):
+        """Cada listado conserva su propia fecha. Publicar la pasada de una vez."""
+        index = scan.index
+        server = index.server
+        db = self._connection(server)
+        if index.cancelled or cancelled():
+            raise ValueError("Consulta cancelada")
+        at = _timestamp()
+        entries, links = [], []
+        for folder, children in index.entries.items():
+            for row in children:
+                item = _physical(folder, row, at)
+                entries.append((server, folder, *item))
+                links.extend((server, folder, item[0], key) for key in scan.links.get(item[0], ()))
+        with self.catalog.batch():
+            if scan.remote_at is not None:
+                version = db.execute("SELECT succeeded_at FROM inventory_sync WHERE server=? AND root=''",
+                                     (server,)).fetchone()
+                if not version or version[0] != scan.remote_at:
+                    raise ValueError("El inventario remoto cambió")
+            previous = {r[0] for r in db.execute(
+                "SELECT root FROM inventory_sync WHERE server=? AND root<>''", (server,))
+                if any(_is_within(root, r[0]) for root in index.roots)}
+            # Un [] puede ocultar un error de permisos. Nunca sustituye por sí
+            # solo un listado con datos; la interfaz excluye las filas antiguas.
+            empty = {p for p, rows in index.entries.items() if not rows and p in previous
+                     and db.execute("SELECT 1 FROM physical_entries WHERE server=? AND root=? LIMIT 1",
+                                    (server, p)).fetchone()}
+            if empty:
+                index = replace(index, entries={p: rows for p, rows in index.entries.items() if p not in empty},
+                                complete=False, directories_read=index.directories_read - len(empty),
+                                incomplete_reasons=(*index.incomplete_reasons,
+                                                    f"{len(empty)} vacío(s) sin confirmar"))
+            listed = {_path_key(p) for p, rows in index.entries.items() if rows}
+            children = {_path_key(row[2]) for row in entries if row[4] == "dir"}
+            roots = {_path_key(p) for p in index.roots}
+            missing = set()
+            for path in previous - index.entries.keys():
+                current = _path_key(path)
+                dirname = ntpath.dirname if _is_windows_path(path) else posixpath.dirname
+                while current not in roots:
+                    parent = dirname(current)
+                    if parent == current:
+                        break
+                    if parent in listed:
+                        if current not in children:
+                            missing.add(path)
+                        break
+                    current = parent
+            failed = set(index.failed_paths)
+            stale = (previous | failed | set(index.partial_paths) | set(index.roots)) - index.entries.keys() - missing
+            db.executemany("DELETE FROM content_links WHERE server=? AND root=?",
+                           ((server, p) for p in previous | index.entries.keys()))
+            db.executemany("DELETE FROM physical_entries WHERE server=? AND root=?",
+                           ((server, p) for p in missing | index.entries.keys()))
+            db.executemany("DELETE FROM inventory_sync WHERE server=? AND root=?",
+                           ((server, p) for p in missing))
+            db.executemany("INSERT INTO physical_entries VALUES (?,?,?,?,?,?,?)", entries)
+            db.executemany("INSERT INTO content_links VALUES (?,?,?,?)", links)
+            db.executemany("INSERT OR REPLACE INTO inventory_sync VALUES (?,?,?,?,?,?)",
+                           ((server, path, at, at, "level", "") for path in index.entries))
+            db.executemany("""INSERT INTO inventory_sync VALUES (?, ?, ?, NULL, ?, ?)
+                              ON CONFLICT(server, root) DO UPDATE SET attempted_at=excluded.attempted_at,
+                              coverage=excluded.coverage, failure=excluded.failure""",
+                           ((server, p, at, "failed" if p in failed else "partial",
+                             "Vacío sin confirmar" if p in empty else "Carpeta no comprobada") for p in stale))
+            if cancelled() or not begin_commit():
+                raise ValueError("Consulta cancelada")
+        return replace(scan, index=index)
 
     def store(self, server, rows, root="", *, at=None):
         db = self._connection(server)
