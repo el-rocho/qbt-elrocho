@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import threading
 from concurrent.futures import Future
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -49,7 +49,7 @@ from .config import (
 )
 from .connection_dialog import ConnectionDialog, URL_PLACEHOLDER
 from .destinations import (
-    DestinationProposal, MovingContent, _file_destinations, _has_parent_reference,
+    DestinationProposal, MovingContent, StorageTitleIndex, _file_destinations, _has_parent_reference,
     _join_path, _path_within, is_moving, propose_destination_with_confidence,
 )
 from .directory_browser import DirectoryBrowserDialog
@@ -63,7 +63,8 @@ from .directory_index import (
     merge_indexes,
 )
 from .local_review import (
-    LocalReviewPanel, _remote_destination, _remote_save_path, _valid_destination, import_log_path_for,
+    LocalReviewPanel, RemoteTitleIndex, _remote_destination, _remote_save_path,
+    _valid_destination, import_log_path_for,
 )
 from .instance_lock import (
     InstanceAlreadyActive,
@@ -727,6 +728,13 @@ class _Evidence:
     live: bool
 
 
+@dataclass
+class _BatchProposals:
+    storage: StorageTitleIndex
+    remote: RemoteTitleIndex
+    results: dict[tuple, tuple[DestinationProposal, str]] = field(default_factory=dict)
+
+
 class _HistoryAwareReviewPanel(LocalReviewPanel):
     """Muestra la ubicación actual del catálogo sin ocultar el envío histórico.
 
@@ -738,6 +746,7 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
     review_notes = None
 
     _batch_evidence: _Evidence | None = None
+    _batch_proposals: _BatchProposals | None = None
 
     def __init__(self, *args, **kwargs):
         self._proposal_notes = {}
@@ -790,9 +799,28 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
             return DestinationProposal("", "baja")
         if not evidence:
             return super()._proposed_destination(kind, title, season, exclude_source)
-        roots = self._directories()
-        cache = evidence.moving.filtered(evidence.index)
-        remote = _remote_destination(evidence.torrents, kind, title, season, roots)
+        roots = tuple(self._directories())
+        batch = self._batch_proposals
+        # Solo se comparte la orientación por título. La identidad, las copias
+        # físicas y los avisos se siguen resolviendo por cada original.
+        key = (self._server(), roots, kind, title, season)
+        if batch is None:
+            result, reason = self._title_proposal(
+                evidence, evidence.moving.filtered(evidence.index), evidence.torrents,
+                roots, kind, title, season,
+            )
+        else:
+            if key not in batch.results:
+                batch.results[key] = self._title_proposal(
+                    evidence, batch.storage, batch.remote, roots, kind, title, season,
+                )
+            result, reason = batch.results[key]
+        if exclude_source:
+            self._proposal_notes[self._server(), exclude_source] = (result.destination, reason)
+        return result
+
+    def _title_proposal(self, evidence, cache, torrents, roots, kind, title, season):
+        remote = _remote_destination(torrents, kind, title, season, roots)
         if evidence.live and not evidence.snapshot.complete:
             remote = None
         if remote is not None and remote.confidence == "alta":
@@ -814,21 +842,26 @@ class _HistoryAwareReviewPanel(LocalReviewPanel):
             )
             reason = ("Carpeta existente con título compatible." if result != fallback
                       else "Regla de tipo y subcarpeta.")
-        if exclude_source:
-            if not evidence.index.complete:
-                reason += " Inventario físico incompleto."
-            if not evidence.live:
-                reason += " Lectura anterior o sin comprobar."
-            self._proposal_notes[self._server(), exclude_source] = (result.destination, reason)
-        return result
+        if not evidence.index.complete:
+            reason += " Inventario físico incompleto."
+        if not evidence.live:
+            reason += " Lectura anterior o sin comprobar."
+        return result, reason
 
     def _import_into_batch(self, files, imported, unchanged, outcomes, progress):
         self._batch_evidence = self._evidence()
         try:
+            evidence = self._batch_evidence
+            if evidence and len(files) > 1:
+                self._batch_proposals = _BatchProposals(
+                    StorageTitleIndex(evidence.moving.filtered(evidence.index)),
+                    RemoteTitleIndex(evidence.torrents),
+                )
             super()._import_into_batch(files, imported, unchanged, outcomes, progress)
             if self._batch_evidence:
                 self._review_cached(set(imported), set(unchanged))
         finally:
+            self._batch_proposals = None
             self._batch_evidence = None
 
     def _review_cached(self, new, unchanged):

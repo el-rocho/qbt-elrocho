@@ -131,7 +131,8 @@ La copia puede contener rutas y direcciones personales. La configuración se cop
 
 - Solo se incorporan los `.torrent` que seleccionas. La aplicación no vigila carpetas ni añade archivos automáticamente.
 - Quitar revisiones de la lista no borra los `.torrent` originales. La aplicación tampoco mueve ni borra tus descargas existentes.
-- **Versión de prueba 0.2.25:** añadir o editar usa el inventario local del servidor elegido. No hace consultas de red ni envía nada. Si cambió la biblioteca, pulsa **Actualizar** antes de añadir los originales.
+- **Versión 0.2.26:** para importar muchos `.torrent`, selecciónalos juntos en **Añadir archivos .torrent**. La aplicación prepara las búsquedas una vez por lote y revisa los duplicados por separado para cada archivo.
+- **Desde la prueba 0.2.25:** añadir o editar usa el inventario local del servidor elegido. No hace consultas de red ni envía nada. Si cambió la biblioteca, pulsa **Actualizar** antes de añadir los originales.
 - Pasa el ratón por **Destino** para ver el motivo de la sugerencia. **Avisos** señala posibles duplicados. Que coincidan algunos archivos no bloquea el alta por sí solo. Antes de enviar se vuelven a consultar el servidor y las carpetas.
 - Si el torrent ya se envió y está ausente, revisa **Destino**, marca **Incluir** y pulsa **Enviar a qBitTorrent**. Los reenvíos se identifican en el resumen y se solicitan detenidos, incluso con inicio forzado. Comprueba los datos en qBittorrent antes de iniciar. El historial original se conserva.
 - La contraseña y la sesión no se guardan en disco. Si el servidor exige credenciales, tendrás que volver a comprobar el acceso al abrir la aplicación; por ello, la consulta automática al inicio puede fallar hasta que inicies sesión.

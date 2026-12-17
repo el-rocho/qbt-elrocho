@@ -3,6 +3,7 @@
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
+from functools import cache
 from pathlib import Path, PureWindowsPath
 import re
 import unicodedata
@@ -22,6 +23,8 @@ from .destinations import (
     DestinationProposal,
     MovingContent,
     is_moving,
+    _candidate_keys,
+    _title_key,
     _file_destinations,
     _file_title_matches,
     _has_parent_reference,
@@ -395,15 +398,19 @@ def _catalog_title_key(value: str) -> str:
     return "".join(tokens)
 
 
-def _catalog_title_score(left: str, right: str) -> float:
+def _catalog_features(title: str):
+    year = _FINAL_YEAR.search(title)
+    return (_catalog_title_key(title), year.group(1) if year else None,
+            bool(_BRACKETED_YEAR.search(title)))
+
+
+def _catalog_title_score(left: str, right: str, *, features=_catalog_features, matchers=None) -> float:
     """Puntúa títulos tras normalizar acentos, separadores y año final."""
-    left_year, right_year = _FINAL_YEAR.search(left), _FINAL_YEAR.search(right)
-    left_explicit, right_explicit = _BRACKETED_YEAR.search(left), _BRACKETED_YEAR.search(right)
-    if left_explicit and right_explicit and left_year and right_year and left_year.group(1) != right_year.group(1):
+    normalized_left, left_year, left_explicit = features(left)
+    normalized_right, right_year, right_explicit = features(right)
+    if left_explicit and right_explicit and left_year and right_year and left_year != right_year:
         return 0.0
-    normalized_left = _catalog_title_key(left)
-    normalized_right = _catalog_title_key(right)
-    if left_year and right_year and left_year.group(1) == right_year.group(1):
+    if left_year and right_year and left_year == right_year:
         if left_explicit and not right_explicit:
             normalized_right = normalized_right[:-4]
         elif right_explicit and not left_explicit:
@@ -418,33 +425,46 @@ def _catalog_title_score(left: str, right: str) -> float:
             return 0.0
     if not normalized_left or not normalized_right:
         return 0.0
-    return SequenceMatcher(None, normalized_left, normalized_right).ratio()
+    if matchers is None:
+        return SequenceMatcher(None, normalized_left, normalized_right).ratio()
+    # La propuesta es siempre la segunda secuencia. Solo cambia si al
+    # comparar con un año explícito se excluyen sus cuatro cifras finales.
+    if normalized_right not in matchers:
+        matchers[normalized_right] = SequenceMatcher(None, "", normalized_right)
+    matcher = matchers[normalized_right]
+    matcher.set_seq1(normalized_left)
+    # Ambas cotas son superiores a la similitud real. Por debajo de 0,86
+    # no se alcanza 0,90 ni se disputa el margen de 0,04 del segundo puesto.
+    if matcher.real_quick_ratio() < 0.86 or matcher.quick_ratio() < 0.86:
+        return 0.0
+    return matcher.ratio()
 
 
 def _best_catalog_match(
-    records: list[LocalRecord], proposal: Proposal, server: str,
+    records: list[LocalRecord], proposal: Proposal, server: str, *, features=_catalog_features,
 ) -> LocalRecord | None:
     """Elige una única coincidencia sólida, usando el tipo cuando se conoce."""
-    candidates = [
-        record for record in records
-        if record.source != proposal.source
-        and record.server == server
-        and (proposal.kind == "Sin determinar" or record.kind == proposal.kind)
-    ]
-    # Varias temporadas del mismo título no son identidades competidoras.
-    unique = {}
-    for record in candidates:
-        unique.setdefault((record.kind, record.title), record)
-    ranked = sorted(
-        ((_catalog_title_score(record.title, proposal.title), record) for record in unique.values()),
-        key=lambda item: item[0],
-        reverse=True,
-    )
-    if not ranked or ranked[0][0] < 0.90:
-        return None
-    if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 0.04:
-        return None
-    return ranked[0][1]
+    seen = set()
+    matchers = {}
+    best = None
+    first = second = 0.0
+    for record in records:
+        if record.server != server or record.source == proposal.source:
+            continue
+        if proposal.kind != "Sin determinar" and record.kind != proposal.kind:
+            continue
+        # Las temporadas del mismo título no compiten entre sí.
+        key = record.kind, record.title
+        if key in seen:
+            continue
+        seen.add(key)
+        score = _catalog_title_score(record.title, proposal.title,
+                                     features=features, matchers=matchers)
+        if score > first:
+            best, first, second = record, score, first
+        elif score > second:
+            second = score
+    return best if first >= 0.90 and first - second >= 0.04 else None
 
 
 def _valid_destination(value: str) -> bool:
@@ -524,8 +544,29 @@ def _remote_metadata(torrent: dict) -> tuple[str, str, int | None] | None:
     return proposal.kind, proposal.title, proposal.season
 
 
+def _remote_candidates(torrents):
+    for torrent in torrents or ():
+        if isinstance(torrent, dict) and not is_moving(torrent):
+            metadata = _remote_metadata(torrent)
+            if metadata is not None:
+                yield torrent, metadata
+
+
+class RemoteTitleIndex:
+    """Conserva el orden remoto para desempatar igual que en una edición suelta."""
+
+    def __init__(self, torrents):
+        self._buckets = {}
+        for torrent, metadata in _remote_candidates(torrents):
+            for key in _candidate_keys(metadata[1]):
+                self._buckets.setdefault(key, []).append((torrent, metadata))
+
+    def candidates(self, title):
+        return self._buckets.get(_title_key(title), ())
+
+
 def _remote_destination(
-    torrents: list[dict] | None, kind: str, title: str, season: int | None,
+    torrents: list[dict] | RemoteTitleIndex | None, kind: str, title: str, season: int | None,
     roots=(),
 ) -> DestinationProposal | None:
     """Destino propuesto por los torrents remotos de la última consulta.
@@ -565,12 +606,11 @@ def _remote_destination(
     same_season: list[str] = []
     fallback: list[str] = []
     other_season = False
-    for torrent in torrents:
-        if not isinstance(torrent, dict) or is_moving(torrent):
-            continue
-        metadata = _remote_metadata(torrent)
+    candidates = (torrents.candidates(title) if isinstance(torrents, RemoteTitleIndex)
+                  else _remote_candidates(torrents))
+    for torrent, metadata in candidates:
         destination = _remote_save_path(torrent.get("save_path"), compatible)
-        if metadata is None or not destination:
+        if not destination:
             continue
         remote_kind, remote_title, remote_season = metadata
         if kind != "Sin determinar" and remote_kind != "Sin determinar" and remote_kind != kind:
@@ -1774,6 +1814,8 @@ class LocalReviewPanel(QGroupBox):
     ) -> None:
         """Procesa archivos; el llamador confirma antes de informar resultados."""
         server = self._server()
+        # Vida limitada a esta importación; los registros sí cambian entre filas.
+        features = cache(_catalog_features)
         local_matches = MatchIndex(asdict(r) for r in self._records if r.server == server)
         remote_matches = MatchIndex(
             self._remote_torrents or []
@@ -1843,7 +1885,7 @@ class LocalReviewPanel(QGroupBox):
                                        season=match["season"], quality=match["quality"],
                                        confidence="catálogo")
                 else:
-                    identity = _best_catalog_match(self._records, proposal, server)
+                    identity = _best_catalog_match(self._records, proposal, server, features=features)
                     if identity is not None:
                         proposal = replace(proposal, title=identity.title, kind=identity.kind,
                                            confidence="título")

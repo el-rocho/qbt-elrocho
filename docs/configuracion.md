@@ -612,7 +612,16 @@ Si dos observaciones compatibles con la misma identidad declaran rutas distintas
 se usa ninguna. Las observaciones no se borran al quitar fichas ni al limpiar el
 catálogo; solo desaparecen si se elimina la base.
 
-**Revisión y recuperación (prueba 0.2.25).** Al añadir o editar, la
+**Importación masiva (versión 0.2.26).** Si ha cambiado la biblioteca, pulse
+**Actualizar** y espere a que termine. Seleccione los originales juntos en
+**Añadir archivos .torrent**. El índice de títulos se reutiliza solo en ese lote.
+Los episodios de la misma serie y temporada pueden compartir una sugerencia,
+pero cada original conserva su comprobación de identidad y sus avisos.
+Para comparar tiempos, use el mismo inventario y el mismo estado inicial del
+catálogo: volver a añadir fichas que ya existen no mide una importación nueva.
+No hace falta enviar los torrents para realizar la prueba.
+
+**Revisión y recuperación (desde la prueba 0.2.25).** Al añadir o editar, la
 aplicación lee metadatos locales y el inventario guardado para el servidor activo.
 No sincroniza, no mueve descargas ni envía torrents. La versión publicada 0.2.24
 todavía consulta las carpetas al añadir. El navegador manual sí consulta el nivel

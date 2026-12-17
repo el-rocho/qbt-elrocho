@@ -12,6 +12,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from .classification import classify
 from .status import RemoteSnapshot
 
+_LOOSE_YEAR = re.compile(r"(?<!\w)((?:19|20)\d{2})\s*$")
 _PREFIX = re.compile(r"^(?:\[[^]]+\])+\s*")
 _WHITESPACE = re.compile(r"\s+")
 _TRAILING_YEAR = re.compile(
@@ -266,6 +267,57 @@ def _listed_entries(dir_cache, root: str):
         yield root, entry
 
 
+def _title_key(title: str) -> str:
+    return _comparison_key(_title_parts(title)[0])
+
+
+def _candidate_keys(title: str):
+    """Prefiltro conservador: el comparador final sigue decidiendo sobre el año."""
+    key = _title_key(title)
+    yield key
+    match = _LOOSE_YEAR.search(title)
+    if match:
+        base = _comparison_key(title[:match.start()].strip(" -._"))
+        if base != key:
+            yield base
+
+
+class StorageTitleIndex:
+    """Índice temporal por raíz y obra, en orden de listado y sin mutar el inventario."""
+
+    def __init__(self, cache):
+        self._cache = cache
+        self._roots = {}
+        self._files = {}
+
+    def entries_for(self, root, title):
+        if root not in self._roots:
+            buckets = {}
+            for parent, entry in _listed_entries(self._cache, root):
+                name = entry.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                if entry.get("type") == "file":
+                    if name not in self._files:
+                        self._files[name] = classify(name)
+                    keys = _candidate_keys(self._files[name].title)
+                else:
+                    keys = (_title_key(name),)
+                for key in keys:
+                    buckets.setdefault(key, []).append((parent, entry))
+            self._roots[root] = buckets
+        return self._roots[root].get(_title_key(title), ())
+
+    def file_metadata(self, name):
+        return self._files[name]
+
+
+def _title_entries(cache, root, title):
+    if isinstance(cache, StorageTitleIndex):
+        return cache.entries_for(root, title)
+    return _listed_entries(cache, root)
+
+
 def _folder_matches(title: str, directories, dir_cache) -> list[tuple[str, str, str]]:
     """Carpetas ya listadas cuyo nombre coincide con el título.
 
@@ -280,7 +332,7 @@ def _folder_matches(title: str, directories, dir_cache) -> list[tuple[str, str, 
     matches = []
     seen = set()
     for directory in directories:
-        for parent, entry in _listed_entries(dir_cache, directory.path):
+        for parent, entry in _title_entries(dir_cache, directory.path, title):
             if entry.get("type") != "dir":
                 continue
             name = entry.get("name", "")
@@ -307,21 +359,20 @@ def _file_title_matches(title: str, candidate: str) -> bool:
     title_base, title_year = _title_parts(title)
     if title_year is None:
         return False
-    match = re.search(r"(?<!\w)((?:19|20)\d{2})\s*$", candidate)
+    match = _LOOSE_YEAR.search(candidate)
     if match is None or match.group(1) != title_year:
         return False
     candidate_base = candidate[:match.start()].strip(" -._")
     return bool(candidate_base) and _comparison_key(title_base) == _comparison_key(candidate_base)
 
 
-def _file_matches(title: str, kind: str, name: str) -> bool:
+def _file_matches(title: str, kind: str, candidate) -> bool:
     """El archivo listado pertenece al tipo y obra revisados.
 
     Se clasifica el nombre del archivo con las mismas reglas que un torrent.
     Un tipo conocido y distinto descarta la evidencia; un tipo sin determinar
     no compite y se deja decidir por el título.
     """
-    candidate = classify(name)
     if (kind != "Sin determinar" and candidate.kind != "Sin determinar"
             and candidate.kind != kind):
         return False
@@ -340,7 +391,7 @@ def _file_destinations(kind: str, title: str, directories, dir_cache,
         return []
     proposed: list[str] = []
     for directory in _kind_directories(kind, directories):
-        for parent, entry in _listed_entries(dir_cache, directory.path):
+        for parent, entry in _title_entries(dir_cache, directory.path, title):
             if entry.get("type") != "file":
                 continue
             name = entry.get("name")
@@ -350,10 +401,12 @@ def _file_destinations(kind: str, title: str, directories, dir_cache,
             # la raíz configurada.
             if not _path_within(directory.path, parent):
                 continue
-            if not _file_matches(title, kind, name):
+            candidate = (dir_cache.file_metadata(name) if isinstance(dir_cache, StorageTitleIndex)
+                         else classify(name))
+            if not _file_matches(title, kind, candidate):
                 continue
             if kind == "Serie" and season is not None:
-                file_season = classify(name).season
+                file_season = candidate.season
                 if file_season != season:
                     continue
             destination = parent
