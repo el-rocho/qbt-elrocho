@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ntpath
 import posixpath
+from dataclasses import dataclass
 from pathlib import Path
 from pathlib import PureWindowsPath
 
@@ -280,7 +281,7 @@ def _read_verified(record, target: dict[str, str]) -> tuple[Path, bytes]:
     return path, content
 
 
-def _verify_added(client, target: dict[str, str]) -> None:
+def _verify_added(client, target: dict[str, str]) -> dict:
     """Comprueba que el alta posterior existe una sola vez y está detenida.
 
     Una única consulta fresca, sin sondeos ni esperas: si el torrent no aparece
@@ -327,9 +328,10 @@ def _verify_added(client, target: dict[str, str]) -> None:
             "El torrent no quedó detenido ni en comprobación tras el alta "
             f"(estado: {detail}); no se reintenta"
         )
+    return matches[0]
 
 
-def recover(client, record) -> None:
+def recover(client, record) -> dict:
     """Recupera un torrent ausente dejándolo detenido, o lanza un error.
 
     Pasos, en este orden: valida la identidad completa del registro y que
@@ -345,6 +347,8 @@ def recover(client, record) -> None:
     versión de Web API entiende ``stopped``. La verificación no promete
     integridad de los datos ni que la comprobación haya terminado, solo el
     estado declarado por el servidor. No modifica el catálogo ni el historial.
+    Devuelve la entrada remota verificada (con ``save_path`` y ``state``) para
+    que el llamador registre la ruta efectiva.
     """
     target = _record_hashes(record)
     _check_server(client, record)
@@ -352,4 +356,106 @@ def recover(client, record) -> None:
     path, content = _read_verified(record, target)
     _check_absent(client, target)
     client.add_torrent_stopped(content, path.name, destination)
-    _verify_added(client, target)
+    return _verify_added(client, target)
+
+
+@dataclass(frozen=True)
+class Verification:
+    """Resultado de comprobar por identidad un alta posterior al POST.
+
+    ``confirmed`` es ``True`` solo cuando una consulta fresca encuentra el
+    torrent exactamente una vez (y, si se exige, detenido o comprobando).
+    ``torrent`` es la entrada remota coincidente; ``reason`` explica por qué
+    no se pudo confirmar sin afirmar nada sobre el contenido descargado.
+    """
+
+    confirmed: bool
+    torrent: dict | None = None
+    reason: str | None = None
+
+
+def ensure_not_present(client, record) -> None:
+    """Descarta un duplicado exacto antes de enviar, con una consulta dirigida.
+
+    Consulta ``torrents/info`` filtrada solo por las identidades completas del
+    registro. Si el servidor devuelve una coincidencia exacta, un conflicto o
+    una identidad ambigua, no se puede descartar el duplicado y no se envía:
+    se lanza ``QBittorrentError``. Una respuesta vacía o sin coincidencia no
+    demuestra ausencia por sí sola, pero permite continuar; el ``POST`` y su
+    verificación posterior siguen siendo la autoridad.
+    """
+    target = _record_hashes(record)
+    keys = sorted(set(target.values()))
+    rows = client.torrents_info(include_files=False, hashes=keys)
+    if not isinstance(rows, list):
+        raise QBittorrentError(
+            "Respuesta no válida de qBitTorrent para la comprobación previa"
+        )
+    entries = []
+    for torrent in rows:
+        if not isinstance(torrent, dict):
+            raise QBittorrentError(
+                "Respuesta no válida de qBitTorrent para la comprobación previa"
+            )
+        v1, v2 = torrent_identity(torrent)
+        entries.append((torrent, complete_hashes(v1, v2)))
+    for _torrent, hashes in entries:
+        if _relation(target, hashes) == "match":
+            raise QBittorrentError(
+                "El torrent ya está presente en el servidor; no se envía"
+            )
+    for _torrent, hashes in entries:
+        if _relation(target, hashes) == "conflict":
+            raise QBittorrentError(
+                "La comprobación previa contiene una identidad en conflicto; "
+                "no se envía"
+            )
+    if _ambiguous(rows, target):
+        raise QBittorrentError(
+            "La comprobación previa contiene una identidad ambigua que podría "
+            "ser el torrent; no se envía"
+        )
+
+
+def verify_add(client, record, *, require_stopped: bool = False) -> Verification:
+    """Consulta por identidad tras el alta y confirma (o no) el resultado.
+
+    Una única consulta fresca filtrada por las identidades completas del
+    registro, sin sondeos ni reintentos. Devuelve ``Verification`` con la
+    entrada remota cuando aparece exactamente una vez; en caso contrario,
+    ``confirmed=False`` con el motivo. Un fallo de transporte no se confunde
+    con ausencia: queda como «no confirmado» y el llamador decide. No examina
+    el progreso ni afirma que los datos estén íntegros.
+    """
+    target = _record_hashes(record)
+    keys = sorted(set(target.values()))
+    try:
+        rows = client.torrents_info(include_files=False, hashes=keys)
+    except QBittorrentError as exc:
+        return Verification(False, reason=f"consulta de verificación fallida: {exc}")
+    if not isinstance(rows, list):
+        return Verification(False, reason="respuesta no válida")
+    entries = []
+    for torrent in rows:
+        if not isinstance(torrent, dict):
+            return Verification(False, reason="respuesta no válida")
+        v1, v2 = torrent_identity(torrent)
+        entries.append((torrent, complete_hashes(v1, v2)))
+    for _torrent, hashes in entries:
+        if _relation(target, hashes) == "conflict":
+            return Verification(False, reason="identidad en conflicto")
+    matches = [
+        torrent for torrent, hashes in entries
+        if _relation(target, hashes) == "match"
+    ]
+    if not matches:
+        if _ambiguous(rows, target):
+            return Verification(False, reason="identidad ambigua")
+        return Verification(False, reason="no aparece tras el alta")
+    if len(matches) > 1:
+        return Verification(False, reason="aparece más de una vez")
+    state = matches[0].get("state")
+    if require_stopped and (not isinstance(state, str) or state not in _STOPPED_OR_CHECKING):
+        detail = state if isinstance(state, str) and state else "sin estado"
+        return Verification(False, reason=f"no quedó detenido (estado: {detail})")
+    return Verification(True, torrent=matches[0])

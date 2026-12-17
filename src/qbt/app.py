@@ -378,6 +378,27 @@ def _send_approval_changes(approved: LocalRecord, current: LocalRecord) -> str:
     return f"{verb} {changed}"
 
 
+@dataclass(frozen=True)
+class _SendOutcome:
+    """Resultado de un envío: POST aplicado y verificación posterior al alta.
+
+    ``force_start_applied`` conserva el valor devuelto por el cliente (``None``
+    si no se pidió forzar). ``recovery`` distingue el reenvío detenido del alta
+    normal. ``verified`` es ``True`` solo cuando una consulta por identidad
+    posterior al alta confirmó el torrent exactamente una vez; ``path``,
+    ``state`` y ``torrent`` son los declarados entonces. ``reason`` explica por
+    qué no se confirmó (el POST pudo ser aceptado igualmente).
+    """
+
+    force_start_applied: bool | None
+    recovery: bool
+    verified: bool
+    path: str | None = None
+    state: str | None = None
+    torrent: dict | None = None
+    reason: str | None = None
+
+
 _BIDI_CONTROLS = frozenset({
     "\u061c",
     "\u200e", "\u200f",
@@ -2600,22 +2621,21 @@ class MainWindow(QMainWindow):
             unique.append(record)
         return unique, duplicates
 
-    def _send_one(self, client, source) -> bool:
-        """Lee y sube el archivo, devolviendo si aplicó el inicio forzado.
+    def _send_one(self, client, source) -> _SendOutcome:
+        """Lee y sube el archivo, verificando después el alta por identidad.
 
         ``_send_records`` conserva la copia que el usuario aprobó. Antes de
         llamar aquí, ``_start_next_batch_query`` la compara con la versión
         vigente del catálogo y omite el envío si cambió un campo crítico; por
-        eso nunca se sube una versión distinta de la confirmada.
+        eso nunca se sube una versión distinta de la confirmada. Antes del
+        POST se descarta un duplicado exacto con una consulta filtrada por
+        identidad; después se comprueba el alta y se devuelve la ruta efectiva.
         """
         record = self._send_records.get(source)
         if record is None:
             raise QBittorrentError(
                 "La revisión ya no está disponible; no se envió el torrent"
             )
-        # El cliente se construyó con la URL activa. Si no coincide con el
-        # servidor de la revisión aprobada, se trata de otra instalación y no
-        # se sube el archivo.
         if record.server != client.base_url:
             raise QBittorrentError(
                 "El servidor activo cambió y no coincide con la revisión "
@@ -2623,8 +2643,13 @@ class MainWindow(QMainWindow):
             )
         if source in self._recoveries:
             from .recovery import recover
-            recover(client, record)
-            return False
+            verified = recover(client, record)
+            return _SendOutcome(
+                None, True, True,
+                verified.get("save_path") if isinstance(verified, dict) else None,
+                verified.get("state") if isinstance(verified, dict) else None,
+                verified if isinstance(verified, dict) else None,
+            )
         path = Path(record.source)
         try:
             content = path.read_bytes()
@@ -2636,9 +2661,6 @@ class MainWindow(QMainWindow):
             raise QBittorrentError(
                 f"El archivo supera el límite de {MAX_TORRENT_BYTES} bytes"
             )
-        # El catálogo guardó una identidad concreta. Se calcula sobre los
-        # mismos bytes que se envían para que una sustitución del archivo entre
-        # la lectura y el envío no pueda colar otro contenido.
         try:
             identity = identify_torrent(content)
         except TorrentError as exc:
@@ -2652,10 +2674,24 @@ class MainWindow(QMainWindow):
                 f"La identidad de {path.name} ya no coincide con la revisión "
                 "guardada; vuelva a añadir el archivo antes de enviarlo"
             )
-        return bool(client.add_torrent(
+        from .recovery import ensure_not_present, verify_add
+        ensure_not_present(client, record)
+        force_start_applied = client.add_torrent(
             content, path.name, record.destination,
             force_start=self._send_force_start,
-        ))
+        )
+        verification = verify_add(client, record)
+        if verification.confirmed and isinstance(verification.torrent, dict):
+            return _SendOutcome(
+                force_start_applied, False, True,
+                verification.torrent.get("save_path"),
+                verification.torrent.get("state"),
+                verification.torrent,
+            )
+        return _SendOutcome(
+            force_start_applied, False, False, None, None, None,
+            verification.reason,
+        )
 
     def _record_send(self, record, result: str, message: str = "") -> bool:
         """Escribe una entrada en el historial de envíos (solo hilo principal).
@@ -2673,6 +2709,57 @@ class MainWindow(QMainWindow):
             self.local_group._error(f"No se guardó el historial del envío. {exc}")
             return False
         return True
+
+    def _record_verified_add(self, record: LocalRecord, outcome: _SendOutcome) -> str:
+        """Registra un alta comprobada: ruta efectiva, observación e inventario.
+
+        Actualiza únicamente los datos de esta identidad: la ubicación
+        observada, la foto remota en memoria y la fila de caché del inventario.
+        Devuelve un aviso cuando la ruta efectiva difiere de la aprobada; vacío
+        si coinciden o si la ruta efectiva no viene declarada. Un fallo de
+        caché no deshace el alta ya auditada.
+        """
+        effective = outcome.path
+        if isinstance(effective, str) and effective:
+            server = record.server or self._current_server()
+            catalog = self.local_group._catalog
+            if catalog is not None:
+                try:
+                    catalog.remember_observed_location(
+                        server, record.info_hash_v1, record.info_hash_v2, effective,
+                    )
+                except CatalogError:
+                    pass
+        self._cache_verified_torrent(record, outcome)
+        if (
+            isinstance(effective, str) and effective and record.destination
+            and effective.rstrip("/\\") != record.destination.rstrip("/\\")
+        ):
+            return (
+                "La ruta efectiva del servidor difiere de la aprobada: "
+                f"{_display_text(effective, limit=None)}."
+            )
+        return ""
+
+    def _cache_verified_torrent(self, record: LocalRecord, outcome: _SendOutcome) -> None:
+        """Funde el torrent comprobado en el inventario y en la foto en memoria.
+
+        El inventario persistente se actualiza con una sola fila (sin mover la
+        fecha de la última sincronización) y la foto remota en memoria recibe
+        el torrent, de modo que la siguiente propuesta lo usa sin esperar a
+        «Actualizar». Un fallo de caché no deshace el alta ya auditada.
+        """
+        torrent = outcome.torrent
+        if not isinstance(torrent, dict):
+            return
+        server = record.server or self._current_server()
+        self.local_group.note_verified_torrent(server, torrent)
+        catalog = self.local_group._catalog
+        if catalog is not None and isinstance(torrent.get("save_path"), str) and torrent["save_path"]:
+            try:
+                catalog.inventory.upsert_remote(server, torrent)
+            except (CatalogError, sqlite3.Error, ValueError, OverflowError):
+                pass
 
     def _open_connection_config(self) -> None:
         if self.busy or self._closing:
@@ -3304,19 +3391,41 @@ class MainWindow(QMainWindow):
         elif context.startswith("send:"):
             source = context.split(":", 1)[1]
             record = self._send_records.get(source)
-            if record is not None:
+            outcome = payload if isinstance(payload, _SendOutcome) else None
+            if record is not None and outcome is not None:
                 force_start_not_applied = (
-                    source not in self._recoveries and self._send_force_start and payload is False
+                    not outcome.recovery and self._send_force_start
+                    and outcome.force_start_applied is False
                 )
-                warning = (
-                    FORCE_START_UNAVAILABLE_MESSAGE
-                    if force_start_not_applied else ""
-                )
+                parts = []
                 if force_start_not_applied:
+                    parts.append(FORCE_START_UNAVAILABLE_MESSAGE)
                     self._send_force_start_warning = True
-                if source in self._recoveries:
-                    warning = "Reenvío confirmado: detenido o en comprobación; integridad no comprobada."
+                # La verificación posterior distingue tres estados del alta:
+                # «solicitud aceptada», «alta comprobada» y «resultado no
+                # confirmado». Solo el comprobado registra ruta efectiva y
+                # alimenta el inventario para la siguiente propuesta.
+                if outcome.verified:
+                    if outcome.recovery:
+                        parts.append("Reenvío comprobado: detenido o en comprobación; integridad no comprobada.")
+                    else:
+                        parts.append("Alta comprobada.")
+                    path_warning = self._record_verified_add(record, outcome)
+                    if path_warning:
+                        parts.append(path_warning)
+                else:
+                    reason = outcome.reason or "sin motivo conocido"
+                    parts.append(
+                        f"Solicitud aceptada; resultado no confirmado: {reason}."
+                    )
+                warning = " ".join(parts)
                 audited = self._record_send(record, "ok", warning)
+                if audited and outcome.verified and isinstance(outcome.torrent, dict):
+                    # El alta comprobada ya está en la foto: se retira su
+                    # invalidación para que el estado refleje presencia real.
+                    self.local_group.note_verified_send(
+                        record.server or self._current_server(), outcome.torrent
+                    )
                 if audited:
                     # Desmarcado dirigido: no reescribe otros campos ni
                     # recrea una fila que otra ventana quitó mientras el POST
@@ -3325,11 +3434,10 @@ class MainWindow(QMainWindow):
                     self.local_group._clear_included(record.source, record.server)
                     self.local_group._render()
                 if audited and self.local_group._last_save_error is None:
-                    # Solo la recuperación comprueba el estado posterior al alta.
                     prefix = (
                         f"Enviado. {warning}"
                         if force_start_not_applied else
-                        warning if source in self._recoveries else
+                        warning if outcome.recovery else
                         "Enviado; inicio forzado solicitado"
                         if self._send_force_start else "Enviado"
                     )

@@ -77,6 +77,17 @@ class _Handler(BaseHTTPRequestHandler):
                 {"method": self.command, "path": self.path, "authorization": self.headers.get("Authorization")}
             )
         route = self.server.routes.get(self.path)
+        if route is None and self.path.startswith(
+            "/api/v2/torrents/info?includeFiles=false&hashes="
+        ):
+            # Comprobación previa y verificación posterior del envío: sin una
+            # ruta explícita, la consulta filtrada por identidad no encuentra
+            # coincidencia (el torrent no está en la lista guionada).
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"[]")
+            return
         if route is None:
             self.send_response(404)
             self.end_headers()
@@ -2625,6 +2636,87 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(status.flags() & Qt.ItemIsEditable)
         self.assertTrue(self.window.local_table.item(0, 2).flags() & Qt.ItemIsEditable)
         self.assertFalse(self.window.local_table.item(0, 7).flags() & Qt.ItemIsEnabled)
+
+    def test_send_verifies_add_and_records_effective_path(self):
+        self._import_included()
+        panel = self.window.local_group
+        record = panel._records[0]
+        dest = "/library/series/verificada"
+        self.route("/api/v2/torrents/add", "Ok.")
+        send = _Handler.do_POST
+
+        def add(handler):
+            if handler.path == "/api/v2/torrents/add":
+                # Tras el POST, el servidor declara el torrent añadido en la
+                # consulta filtrada por identidad.
+                self.route(
+                    f"/api/v2/torrents/info?includeFiles=false&hashes={record.info_hash_v1}",
+                    json.dumps([{
+                        "name": record.title,
+                        "infohash_v1": record.info_hash_v1,
+                        "hash": record.info_hash_v1,
+                        "state": "downloading",
+                        "save_path": dest,
+                    }]),
+                )
+            send(handler)
+
+        with mock.patch.object(_Handler, "do_POST", add), \
+             mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        posts = [r for r in self.requests() if r["path"] == "/api/v2/torrents/add"]
+        self.assertEqual(len(posts), 1)
+        catalog = panel._catalog
+        assert catalog is not None
+        latest = catalog.list_sends()[-1]
+        self.assertEqual(latest.result, "ok")
+        self.assertIn("Alta comprobada", latest.message)
+        self.assertEqual(
+            catalog.last_observed_location(
+                self.base_url, record.info_hash_v1, record.info_hash_v2
+            ),
+            dest,
+        )
+        # La caché del inventario incorpora el torrent: la siguiente propuesta
+        # lo ve sin esperar a «Actualizar».
+        self.assertIsNotNone(
+            catalog.inventory.match(
+                self.base_url, record.info_hash_v1, record.info_hash_v2
+            )
+        )
+
+    def test_send_skips_when_identity_appears_between_review_and_post(self):
+        self._import_included()
+        panel = self.window.local_group
+        record = panel._records[0]
+        self.route("/api/v2/torrents/add", "Ok.")
+        self.route(
+            f"/api/v2/torrents/info?includeFiles=false&hashes={record.info_hash_v1}",
+            json.dumps([{
+                "name": record.title,
+                "infohash_v1": record.info_hash_v1,
+                "hash": record.info_hash_v1,
+                "state": "downloading",
+                "save_path": "/library/series",
+            }]),
+        )
+        with mock.patch("qbt.app.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes):
+            self.window._send_torrents()
+            self.assertTrue(wait_until(lambda: not self.window.busy))
+
+        # El duplicado detectado antes del POST impide una segunda alta.
+        self.assertFalse(any(
+            r["path"] == "/api/v2/torrents/add" for r in self.requests()
+        ))
+        catalog = panel._catalog
+        assert catalog is not None
+        latest = catalog.list_sends()[-1]
+        self.assertEqual(latest.result, "error")
+        self.assertIn("presente", latest.message)
 
     def test_send_force_start_warns_in_confirmation_and_posts_forced_true(self):
         self.window.local_group.force_start_check.setChecked(True)

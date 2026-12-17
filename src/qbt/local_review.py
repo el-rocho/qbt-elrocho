@@ -59,6 +59,7 @@ from .status import (
     complete_hashes,
     identities_match,
     status_for,
+    torrent_identity,
 )
 from .style import ACTIONS_BAR_QSS, SEND_BUTTON_QSS
 
@@ -2792,6 +2793,52 @@ class LocalReviewPanel(QGroupBox):
         if rejected and not failed:
             # Un guardado automático de la consulta no debe tapar el rechazo.
             self._reject(rejected)
+
+    def note_verified_torrent(self, server: str, torrent: dict) -> None:
+        """Funde un torrent recién comprobado en la foto remota en memoria.
+
+        No vuelve a consultar el servidor ni reescribe el historial: la
+        verificación posterior al alta ya demostró la presencia. La foto se
+        actualiza para que la siguiente propuesta la use de inmediato, sin
+        esperar a «Actualizar». Solo surte efecto sobre el servidor activo de
+        la foto; una identidad ya presente se sustituye, no se duplica.
+        """
+        if not isinstance(torrent, dict) or server != self._remote_server:
+            return
+        v1, v2 = torrent_identity(torrent)
+        merged = []
+        for entry in self._remote_torrents or ():
+            if not isinstance(entry, dict):
+                continue
+            entry_v1, entry_v2 = torrent_identity(entry)
+            if identities_match(v1, v2, entry_v1, entry_v2):
+                continue
+            merged.append(entry)
+        merged.append(torrent)
+        self._remote_torrents = merged
+        self._remote_snapshot = RemoteSnapshot(merged)
+        self._render()
+
+    def note_verified_send(self, server: str, torrent: dict) -> None:
+        """Retira la invalidación de presencia para un envío ya comprobado.
+
+        La foto remota ya incluye el torrent (``note_verified_torrent``); esta
+        limpieza evita que ``_sent_since_snapshot`` siga marcando la identidad
+        como «sin comprobar» pese a la verificación posterior al alta. Solo
+        surte efecto si la foto es fiable: sin ella, el estado no afirma
+        presencia.
+        """
+        if not isinstance(torrent, dict):
+            return
+        v1, v2 = torrent_identity(torrent)
+        self._sent_since_snapshot = [
+            entry for entry in self._sent_since_snapshot
+            if not (
+                entry[0] == server
+                and identities_match(entry[1], entry[2], v1, v2)
+            )
+        ]
+        self._render()
 
     def close_catalog(self) -> None:
         if self._catalog is not None:

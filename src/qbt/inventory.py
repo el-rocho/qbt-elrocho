@@ -460,6 +460,26 @@ class Inventory:
             return rows[0][0]
         return None
 
+    def upsert_remote(self, server, row):
+        """Inserta o actualiza una única entrada remota verificada.
+
+        Solo toca la fila de esa identidad: no reemplaza la fotografía ni
+        avanza la fecha de la última sincronización. La siguiente
+        sincronización completa reconcilia esta fila con la lista real. Una
+        lectura incompleta no sustituye a la última válida, así que esta fila
+        queda pendiente de confirmar hasta la próxima actualización.
+        """
+        db = self._connection(server)
+        entry = _remote(row)
+        with self.catalog.batch():
+            db.execute("""INSERT INTO remote_torrents VALUES (?,?,?,?,?,?,?,?,?,?)
+                          ON CONFLICT(server, hash) DO UPDATE SET
+                          infohash_v1=excluded.infohash_v1, infohash_v2=excluded.infohash_v2,
+                          name=excluded.name, state=excluded.state, progress=excluded.progress,
+                          save_path=excluded.save_path, content_path=excluded.content_path,
+                          files=excluded.files""",
+                       (server, *entry))
+
     def clear(self, server):
         db = self._connection(server)
         with self.catalog.batch():

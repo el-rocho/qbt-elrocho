@@ -273,7 +273,9 @@ class RecoverTests(RecoveryTestCase):
         client = self.client(self.snapshots("stoppedDL"))
         result = recover(client, self.record)
 
-        self.assertIsNone(result)
+        self.assertIsInstance(result, dict)
+        self.assertEqual(result.get("save_path"), DESTINATION)
+        self.assertEqual(result.get("state"), "stoppedDL")
         self.assertEqual(client.info_calls, 2)
         self.assertEqual(len(client.adds), 1)
         content, filename, save_path = client.adds[0]

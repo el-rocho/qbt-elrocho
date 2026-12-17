@@ -12,7 +12,7 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication, QAbstractItemView, QComboBox, QLineEdit, QMessageBox
 from PySide6.QtTest import QTest
 
-from qbt.app import MainWindow
+from qbt.app import MainWindow, _SendOutcome
 from qbt.local_review import confidence_label
 
 DEFAULT_PATHS = ("/library/movies", "/library/series", "/library/books")
@@ -2386,7 +2386,7 @@ class LocalReviewTests(unittest.TestCase):
         first._send_records = {path: stale}
         first._active_id = 101
 
-        first._on_success(101, f"send:{path}", None)
+        first._on_success(101, f"send:{path}", _SendOutcome(None, False, False))
 
         saved = next(r for r in first.local_group._catalog.list_records() if r.source == path)
         self.assertEqual(saved.destination, "/library/serie-b")
@@ -2408,7 +2408,7 @@ class LocalReviewTests(unittest.TestCase):
         assert second.local_group._catalog is not None
         second.local_group._catalog.delete(path, "http://servidor-a")
 
-        first._on_success(102, f"send:{path}", None)
+        first._on_success(102, f"send:{path}", _SendOutcome(None, False, False))
 
         self.assertEqual(first.local_group._catalog.list_records(), [])
         self.assertEqual(first.local_group._records, [])
